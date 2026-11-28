@@ -32,7 +32,7 @@ Every CE/PE entry carries:
 
 Pre-mapped strike ranges
 ------------------------
-    NIFTY ±1000, BANKNIFTY ±2000, FINNIFTY ±500,
+    NIFTY ±1500, BANKNIFTY ±2000, FINNIFTY ±500,
     MIDCPNIFTY ±300, SENSEX ±3000, BANKEX ±2000.
 
 Expiry discovery
@@ -83,7 +83,7 @@ UNDERLYING_SYMBOL_MAP: Dict[str, str] = {
 }
 
 STRIKE_RANGE_MAP: Dict[str, float] = {
-    "NIFTY":      1000.0,
+    "NIFTY":      1500.0,
     "BANKNIFTY":  2000.0,
     "FINNIFTY":    500.0,
     "MIDCPNIFTY":  300.0,
@@ -223,7 +223,7 @@ def _resolve_symbol(underlying_key: str) -> Optional[str]:
 def _strike_range_for(symbol: str, offset_override: Optional[float]) -> float:
     if offset_override is not None:
         return float(offset_override)
-    return STRIKE_RANGE_MAP.get(symbol, 1000.0)
+    return STRIKE_RANGE_MAP.get(symbol, 1500.0)
 
 
 def _moneyness(opt_type: str, strike: float, spot: float, tolerance: float) -> str:
