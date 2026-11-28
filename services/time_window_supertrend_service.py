@@ -41,6 +41,7 @@ from core.config import (
 from core.logger import get_logger
 from core.token_service import fetch_access_token
 from services.isolated_archive_service import IsolatedArchiveService
+from services.sandbox_order_service import place_sandbox_order_for_final_summary
 from services.isolation_telegram_service import (
     format_option_chart_links,
     send_isolation_notification_results,
@@ -648,7 +649,8 @@ class TimeWindowSupertrendService:
             if now <= retry_deadline and TIME_WINDOW_SUPERTREND_NOTIFICATION_RETRY_MINUTES:
                 day_root = self._day_root(now.date())
                 state = self._load_state(day_root)
-                self._prepare_final_summary(state, now, window_start, window_end)
+                summary = self._prepare_final_summary(state, now, window_start, window_end)
+                sandbox_order_result = place_sandbox_order_for_final_summary(summary)
                 delivered = self._deliver_pending(state, trade_date=now.date())
                 summary_delivered = self._deliver_final_summary(state, trade_date=now.date())
                 _atomic_json(day_root / "signals.json", state)
@@ -663,6 +665,7 @@ class TimeWindowSupertrendService:
                     "state": "notification_retry",
                     "notifications_delivered": delivered,
                     "final_summary_delivered": summary_delivered,
+                    "sandbox_order": sandbox_order_result,
                     "at_ist": _iso(now),
                 }
             return {"state": "outside_window", "at_ist": _iso(now)}
@@ -788,8 +791,10 @@ class TimeWindowSupertrendService:
 
             notifications_sent = self._deliver_pending(state, trade_date=now.date())
             final_summary_delivered = False
+            sandbox_order_result = {"status": "not_finalized"}
             if now >= last_tick:
-                self._prepare_final_summary(state, now, window_start, window_end)
+                summary = self._prepare_final_summary(state, now, window_start, window_end)
+                sandbox_order_result = place_sandbox_order_for_final_summary(summary)
                 final_summary_delivered = self._deliver_final_summary(
                     state, trade_date=now.date()
                 )
@@ -822,6 +827,7 @@ class TimeWindowSupertrendService:
                 "total_signals": len(state["signals"]),
                 "notifications_sent": notifications_sent,
                 "final_summary_delivered": final_summary_delivered,
+                "sandbox_order": sandbox_order_result,
                 "final_summary_notification_status": summary_notification.get("status"),
                 "latest_daily_signal": state.get("latest_daily_signal"),
                 "errors": errors,
