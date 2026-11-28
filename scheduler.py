@@ -152,8 +152,9 @@ def start_scheduler(deferred_until=None) -> BackgroundScheduler:
         coalesce=True,
     )
 
-    # Daily completed-candle Supertrend scan. The service enforces the
-    # exact 15:00–15:40 window; the cron only provides the :10-second cadence.
+    # Daily completed 1-minute Supertrend scan. The service enforces the
+    # exact 15:00–15:38 window, finalizes at 15:38:10, and uses later ticks
+    # only for bounded Telegram notification retries.
     if TIME_WINDOW_SUPERTREND_ENABLED:
         scheduler.add_job(
             run_time_window_supertrend_scan,
@@ -176,7 +177,7 @@ def start_scheduler(deferred_until=None) -> BackgroundScheduler:
             misfire_grace_time=20,
         )
         logger.info(
-            "Time-window Supertrend scheduled @ %02d:%02d:%02d through %02d:%02d:%02d IST",
+            "Time-window Supertrend scheduled @ %02d:%02d:%02d through %02d:%02d:%02d IST (final report at end tick)",
             TIME_WINDOW_SUPERTREND_START_HOUR,
             TIME_WINDOW_SUPERTREND_START_MINUTE,
             TIME_WINDOW_SUPERTREND_SCAN_SECOND,
