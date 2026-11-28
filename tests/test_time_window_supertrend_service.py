@@ -200,3 +200,93 @@ def test_telegram_disabled_destinations_are_reported_as_skipped(monkeypatch):
     monkeypatch.setattr(telegram, "TELEGRAM_ENABLED", False)
     result = telegram.send_isolation_notification_results("group", "private")
     assert result == {"group": None, "private": None}
+
+
+
+def test_final_summary_reports_no_window_signal_and_latest_daily_signal_price(monkeypatch, tmp_path):
+    import services.time_window_supertrend_service as module
+
+    monkeypatch.setattr(
+        module,
+        "format_option_chart_links",
+        lambda isolated, opposite: [],
+    )
+    service = TimeWindowSupertrendService(root=str(tmp_path))
+    now = datetime(2026, 11, 27, 15, 38, 10, tzinfo=IST)
+    window_start = datetime(2026, 11, 27, 15, 0, tzinfo=IST)
+    window_end = datetime(2026, 11, 27, 15, 38, tzinfo=IST)
+    latest = {
+        "signal_id": "daily-last",
+        "signal": "SELL",
+        "leg_role": "opposite",
+        "trading_symbol": "NIFTY TEST PE",
+        "instrument_key": "NSE_FO|456",
+        "signal_time_ist": "2026-11-27T14:52:00+05:30",
+        "close_price": 87.65,
+        "instruments": {
+            "isolated": {"trading_symbol": "NIFTY TEST CE"},
+            "opposite": {"trading_symbol": "NIFTY TEST PE"},
+        },
+    }
+    state = {"signals": [], "latest_daily_signal": latest}
+
+    summary = service._prepare_final_summary(state, now, window_start, window_end)
+    group_message, private_message = service._make_final_summary_notifications(summary)
+
+    assert summary["signal_count"] == 0
+    assert "No Supertrend signal was generated in this window." in group_message
+    assert "Overall day — last signal" in group_message
+    assert "14:52:00" in group_message
+    assert "87.65" not in group_message
+    assert "87.65" in private_message
+    assert "NIFTY TEST PE" in private_message
+
+
+def test_final_summary_lists_all_window_signals_and_hides_prices_from_group(monkeypatch, tmp_path):
+    import services.time_window_supertrend_service as module
+
+    monkeypatch.setattr(
+        module,
+        "format_option_chart_links",
+        lambda isolated, opposite: [],
+    )
+    service = TimeWindowSupertrendService(root=str(tmp_path))
+    now = datetime(2026, 11, 27, 15, 38, 10, tzinfo=IST)
+    start = datetime(2026, 11, 27, 15, 0, tzinfo=IST)
+    end = datetime(2026, 11, 27, 15, 38, tzinfo=IST)
+    signal = {
+        "signal_id": "window-signal",
+        "signal": "BUY",
+        "leg_role": "isolated",
+        "trading_symbol": "NIFTY TEST CE",
+        "instrument_key": "NSE_FO|123",
+        "signal_time_ist": "2026-11-27T15:12:00+05:30",
+        "close_price": 123.45,
+    }
+    state = {"signals": [signal], "latest_daily_signal": signal}
+
+    summary = service._prepare_final_summary(state, now, start, end)
+    group_message, private_message = service._make_final_summary_notifications(summary)
+
+    assert summary["signal_count"] == 1
+    assert "BUY" in group_message
+    assert "15:12:00" in group_message
+    assert "123.45" not in group_message
+    assert "123.45" in private_message
+
+
+def test_final_summary_is_frozen_and_not_duplicated(tmp_path):
+    service = TimeWindowSupertrendService(root=str(tmp_path))
+    now = datetime(2026, 11, 27, 15, 38, 10, tzinfo=IST)
+    start = datetime(2026, 11, 27, 15, 0, tzinfo=IST)
+    end = datetime(2026, 11, 27, 15, 38, tzinfo=IST)
+    state = {"signals": [], "latest_daily_signal": None}
+
+    first = service._prepare_final_summary(state, now, start, end)
+    state["signals"].append({"signal_id": "late", "signal_time_ist": "2026-11-27T15:20:00+05:30"})
+    second = service._prepare_final_summary(
+        state, now + timedelta(minutes=1), start, end
+    )
+
+    assert first is second
+    assert second["signal_count"] == 0
