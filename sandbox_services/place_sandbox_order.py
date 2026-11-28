@@ -31,9 +31,17 @@ def _now_ist() -> datetime:
 
 
 def _format_ist_12hr_sanitized(dt: datetime) -> str:
-    """Format IST datetime as a sanitized 12-hour string (e.g., '02-49-00-AM')."""
+    """Format IST datetime as a sanitized 12-hour string (e.g., '02-53-00-AM')."""
     raw_12hr = dt.astimezone(IST).strftime("%I:%M:%S %p")
     return re.sub(r"[^A-Za-z0-9-]+", "-", raw_12hr).strip("-")
+
+
+def _build_request_payload(order_payload: dict[str, Any], api_token: str) -> dict[str, Any]:
+    """Return a copy of order_payload with api_token included in the body."""
+    payload = copy.deepcopy(order_payload)
+    if not payload.get("api_token"):
+        payload["api_token"] = api_token
+    return payload
 
 
 def _sanitize_payload_for_storage(payload: dict[str, Any]) -> dict[str, Any]:
@@ -139,20 +147,21 @@ def place_sandbox_order(
     timeout: float = 15.0,
 ) -> dict[str, Any] | None:
     """
-    Place an order in the sandbox environment, log the result, and append a
-    sanitized record to sandbox_orders.json inside ISOLATED_DATA_DIR.
+    Place an order in the sandbox environment using api_token in the payload,
+    log the result, and append a sanitized record to sandbox_orders.json.
     """
     if not isinstance(order_payload, dict) or not order_payload:
         logger.error("Invalid or empty order_payload provided; order not placed.")
         return None
 
-    if not SANDBOX_API_KEY:
-        logger.error("SANDBOX_API_KEY is missing; order not placed.")
+    effective_token = order_payload.get("api_token") or SANDBOX_API_KEY
+    if not effective_token:
+        logger.error("SANDBOX_API_KEY and payload api_token are both missing; order not placed.")
         return None
 
+    request_payload = _build_request_payload(order_payload, str(effective_token))
     headers = {
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {SANDBOX_API_KEY}",
     }
 
     order_time = _now_ist()
@@ -162,7 +171,7 @@ def place_sandbox_order(
         response = requests.post(
             ORDER_SANDBOX_URL,
             headers=headers,
-            json=order_payload,
+            json=request_payload,
             timeout=timeout,
         )
         response.raise_for_status()
@@ -175,7 +184,7 @@ def place_sandbox_order(
 
         logger.info("Order placed successfully")
         _append_order_record(
-            request_payload=order_payload,
+            request_payload=request_payload,
             response_json=response_data,
             recorded_at=order_time,
         )
