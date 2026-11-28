@@ -1,4 +1,4 @@
-"""Daily 15:00–15:40 IST Supertrend scan for the active isolated option pair.
+"""Daily 15:00–15:38 IST Supertrend scan for the active isolated option pair.
 
 Historical candles are cached per date/instrument/interval batch. Intraday candles
 are refreshed each cycle. Only completed candles are evaluated and each signal is
@@ -449,6 +449,188 @@ class TimeWindowSupertrendService:
             _atomic_json(day_root / "signals.json", state)
         return delivered
 
+    def _prepare_final_summary(
+        self,
+        state: dict,
+        now: datetime,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> dict:
+        """Freeze the day's window result once; later cycles only retry delivery."""
+        existing = state.get("final_summary")
+        if isinstance(existing, dict):
+            return existing
+
+        window_signals = []
+        for record in state.get("signals", []):
+            try:
+                signal_time = _parse_timestamp(record.get("signal_time_ist"))
+            except (TypeError, ValueError):
+                continue
+            if window_start <= signal_time <= window_end:
+                window_signals.append(record)
+        window_signals.sort(key=lambda item: (
+            item.get("signal_time_ist", ""),
+            item.get("leg_role", ""),
+            item.get("instrument_key", ""),
+        ))
+
+        summary = {
+            "status": "finalized",
+            "generated_at_ist": _iso(now),
+            "window_start_ist": _iso(window_start),
+            "window_end_ist": _iso(window_end),
+            "signal_count": len(window_signals),
+            "signals": window_signals,
+            "latest_daily_signal": state.get("latest_daily_signal"),
+            "notification": {
+                "status": "pending",
+                "attempts": 0,
+                "group_delivered": False,
+                "private_delivered": False,
+                "group_skipped": False,
+                "private_skipped": False,
+            },
+        }
+        state["final_summary"] = summary
+        return summary
+
+    def _make_final_summary_notifications(self, summary: dict) -> tuple[str, str]:
+        signals = summary.get("signals") or []
+        latest = summary.get("latest_daily_signal")
+        start_label = html.escape(
+            _parse_timestamp(summary["window_start_ist"]).strftime("%H:%M")
+        )
+        end_label = html.escape(
+            _parse_timestamp(summary["window_end_ist"]).strftime("%H:%M")
+        )
+
+        if signals:
+            group_lines = []
+            private_lines = []
+            for index, record in enumerate(signals, 1):
+                symbol = html.escape(str(
+                    record.get("trading_symbol") or record.get("instrument_key") or "Unknown"
+                ))
+                role = html.escape(str(record.get("leg_role") or "—"))
+                side = html.escape(str(record.get("signal") or "—"))
+                signal_time = html.escape(str(record.get("signal_time_ist") or "—"))
+                group_lines.append(
+                    f"{index}. <b>{side}</b> — <code>{symbol}</code> ({role}) at {signal_time}"
+                )
+                private_lines.append(
+                    f"{index}. <b>{side}</b> — <code>{symbol}</code> ({role}) at {signal_time}; "
+                    f"close <b>{float(record.get('close_price') or 0):.2f}</b>"
+                )
+            group_signal_block = "\n".join(group_lines)
+            private_signal_block = "\n".join(private_lines)
+        else:
+            group_signal_block = "No Supertrend signal was generated in this window."
+            private_signal_block = "No Supertrend signal was generated in this window."
+
+        if latest:
+            latest_symbol = html.escape(str(
+                latest.get("trading_symbol") or latest.get("instrument_key") or "Unknown"
+            ))
+            latest_role = html.escape(str(latest.get("leg_role") or "—"))
+            latest_side = html.escape(str(latest.get("signal") or "—"))
+            latest_time = html.escape(str(latest.get("signal_time_ist") or "—"))
+            latest_group = (
+                f"<b>{latest_side}</b> — <code>{latest_symbol}</code> ({latest_role}) "
+                f"at {latest_time}"
+            )
+            latest_private = (
+                f"<b>{latest_side}</b> — <code>{latest_symbol}</code> ({latest_role}) "
+                f"at {latest_time}; candle-close price "
+                f"<b>{float(latest.get('close_price') or 0):.2f}</b>"
+            )
+        else:
+            latest_group = "No Supertrend trend flip detected during today's completed session candles."
+            latest_private = latest_group
+
+        instruments = (latest or {}).get("instruments") or {}
+        isolated_leg = instruments.get("isolated") or {}
+        opposite_leg = instruments.get("opposite") or {}
+        chart_links = format_option_chart_links(isolated_leg, opposite_leg)
+        chart_block = "\n" + "\n".join(chart_links) if chart_links else ""
+
+        group_message = (
+            "<b>Daily Time-Window Supertrend Summary</b>\n"
+            f"Signal window: <b>{start_label}–{end_label} IST</b>\n"
+            f"Signals generated: <b>{len(signals)}</b>\n"
+            f"{group_signal_block}\n\n"
+            f"<b>Overall day — last signal</b>\n{latest_group}"
+            f"{chart_block}"
+        )
+        private_message = (
+            "<b>Daily Time-Window Supertrend Summary — Details</b>\n"
+            f"Signal window: <b>{start_label}–{end_label} IST</b>\n"
+            f"Signals generated: <b>{len(signals)}</b>\n"
+            f"{private_signal_block}\n\n"
+            f"<b>Overall day — last signal</b>\n{latest_private}\n"
+            f"Finalized at: {html.escape(str(summary.get('generated_at_ist') or '—'))}\n"
+            f"Intervals: <b>{html.escape(', '.join(TIME_WINDOW_SUPERTREND_INTERVALS))}</b>\n"
+            f"Supertrend: ATR {TIME_WINDOW_SUPERTREND_ATR_PERIOD}, "
+            f"multiplier {TIME_WINDOW_SUPERTREND_MULTIPLIER:g}"
+            f"{chart_block}"
+        )
+        return group_message, private_message
+
+    def _deliver_final_summary(self, state: dict, trade_date: date | None = None) -> bool:
+        summary = state.get("final_summary")
+        if not isinstance(summary, dict):
+            return False
+        notification = summary.setdefault("notification", {
+            "status": "pending",
+            "attempts": 0,
+            "group_delivered": False,
+            "private_delivered": False,
+            "group_skipped": False,
+            "private_skipped": False,
+        })
+        if notification.get("status") in {"delivered", "skipped"}:
+            return notification["status"] == "delivered"
+        if int(notification.get("attempts", 0)) >= TIME_WINDOW_SUPERTREND_MAX_NOTIFICATION_ATTEMPTS:
+            return False
+
+        group_message, private_message = self._make_final_summary_notifications(summary)
+        notification["attempts"] = int(notification.get("attempts", 0)) + 1
+        notification["last_attempt_at_ist"] = _iso(_now())
+        try:
+            outcomes = send_isolation_notification_results(
+                group_message,
+                private_message,
+                send_group=not bool(notification.get("group_delivered")),
+                send_private=not bool(notification.get("private_delivered")),
+            )
+        except Exception:
+            logger.exception("Telegram delivery raised for daily Supertrend summary")
+            outcomes = {"group": False, "private": False}
+
+        for audience in ("group", "private"):
+            outcome = outcomes.get(audience)
+            if outcome is None:
+                notification[f"{audience}_skipped"] = True
+            elif outcome is True:
+                notification[f"{audience}_delivered"] = True
+
+        group_complete = notification.get("group_delivered") or notification.get("group_skipped")
+        private_complete = notification.get("private_delivered") or notification.get("private_skipped")
+        complete = bool(group_complete and private_complete)
+        any_delivered = bool(
+            notification.get("group_delivered") or notification.get("private_delivered")
+        )
+        notification["status"] = (
+            "delivered" if complete and any_delivered
+            else "skipped" if complete
+            else "pending"
+        )
+        notification["updated_at_ist"] = _iso(_now())
+
+        day_root = self._day_root(trade_date or _now().date())
+        _atomic_json(day_root / "signals.json", state)
+        return notification["status"] == "delivered"
+
     def run_cycle(self, now: datetime | None = None) -> dict:
         if not TIME_WINDOW_SUPERTREND_ENABLED:
             return {"state": "disabled"}
@@ -466,15 +648,21 @@ class TimeWindowSupertrendService:
             if now <= retry_deadline and TIME_WINDOW_SUPERTREND_NOTIFICATION_RETRY_MINUTES:
                 day_root = self._day_root(now.date())
                 state = self._load_state(day_root)
+                self._prepare_final_summary(state, now, window_start, window_end)
                 delivered = self._deliver_pending(state, trade_date=now.date())
+                summary_delivered = self._deliver_final_summary(state, trade_date=now.date())
                 _atomic_json(day_root / "signals.json", state)
                 cycle_state = _read_json(day_root / "state.json", {}) or {}
                 cycle_state["last_notification_retry_at_ist"] = _iso(now)
                 cycle_state["notifications_delivered_in_retry"] = delivered
+                cycle_state["final_summary_notification_status"] = (
+                    (state.get("final_summary") or {}).get("notification", {}).get("status")
+                )
                 _atomic_json(day_root / "state.json", cycle_state)
                 return {
                     "state": "notification_retry",
                     "notifications_delivered": delivered,
+                    "final_summary_delivered": summary_delivered,
                     "at_ist": _iso(now),
                 }
             return {"state": "outside_window", "at_ist": _iso(now)}
@@ -497,6 +685,10 @@ class TimeWindowSupertrendService:
             cutoff = now - timedelta(seconds=TIME_WINDOW_SUPERTREND_CANDLE_GRACE_SECONDS)
             new_signals = 0
             errors = []
+            latest_daily_signal = state.get("latest_daily_signal")
+            session_start = datetime.combine(
+                now.date(), dt_time(9, 15), tzinfo=IST
+            )
 
             for role in ("isolated", "opposite"):
                 leg = legs.get(role) or {}
@@ -534,10 +726,6 @@ class TimeWindowSupertrendService:
                             candle = candles[index]
                             candle_start = _parse_timestamp(candle["timestamp"])
                             signal_time = candle_start + timedelta(minutes=int(interval.removesuffix("m")))
-                            window_start = datetime.combine(now.date(), start, tzinfo=IST)
-                            window_end = datetime.combine(now.date(), end, tzinfo=IST)
-                            if not (window_start <= signal_time <= window_end):
-                                continue
                             record = {
                                 "schema_version": 1,
                                 "document_type": "time_window_supertrend_signal",
@@ -565,7 +753,24 @@ class TimeWindowSupertrendService:
                                 },
                                 "notification": {"status": "pending", "attempts": 0},
                             }
-                            if self._persist_signal(day_root, state, record):
+
+                            # Keep the latest completed trend flip from today's session,
+                            # independently of whether it falls inside the 15:00 window.
+                            if (
+                                candle_start.date() == now.date()
+                                and session_start <= signal_time <= window_end
+                                and (
+                                    not latest_daily_signal
+                                    or signal_time > _parse_timestamp(
+                                        latest_daily_signal.get("signal_time_ist")
+                                    )
+                                )
+                            ):
+                                latest_daily_signal = dict(record)
+
+                            # Persist and individually notify only signals inside the
+                            # configured 15:00–15:38 collection window.
+                            if window_start <= signal_time <= window_end and self._persist_signal(day_root, state, record):
                                 new_signals += 1
                                 logger.info(
                                     "Time-window Supertrend signal | %s | %s | %s | %s | close=%.2f",
@@ -578,7 +783,21 @@ class TimeWindowSupertrendService:
                             role, key, interval,
                         )
 
+            if latest_daily_signal:
+                state["latest_daily_signal"] = latest_daily_signal
+
             notifications_sent = self._deliver_pending(state, trade_date=now.date())
+            final_summary_delivered = False
+            if now >= last_tick:
+                self._prepare_final_summary(state, now, window_start, window_end)
+                final_summary_delivered = self._deliver_final_summary(
+                    state, trade_date=now.date()
+                )
+
+            summary_notification = (
+                (state.get("final_summary") or {}).get("notification") or {}
+            )
+            _atomic_json(day_root / "signals.json", state)
             _atomic_json(day_root / "state.json", {
                 "trade_date_ist": now.date().isoformat(),
                 "last_cycle_at_ist": _iso(now),
@@ -587,18 +806,24 @@ class TimeWindowSupertrendService:
                 "signal_count": len(state["signals"]),
                 "new_signals_this_cycle": new_signals,
                 "notifications_delivered_this_cycle": notifications_sent,
+                "latest_daily_signal": state.get("latest_daily_signal"),
+                "finalized": bool(state.get("final_summary")),
+                "final_summary_notification_status": summary_notification.get("status"),
                 "errors": errors,
             })
             logger.info(
-                "Time-window Supertrend cycle completed | instruments=%d intervals=%s new_signals=%d notifications=%d errors=%d",
+                "Time-window Supertrend cycle completed | instruments=%d intervals=%s new_signals=%d notifications=%d errors=%d finalized=%s",
                 len(legs), ",".join(TIME_WINDOW_SUPERTREND_INTERVALS),
-                new_signals, notifications_sent, len(errors),
+                new_signals, notifications_sent, len(errors), bool(state.get("final_summary")),
             )
             return {
-                "state": "completed",
+                "state": "finalized" if state.get("final_summary") else "completed",
                 "new_signals": new_signals,
                 "total_signals": len(state["signals"]),
                 "notifications_sent": notifications_sent,
+                "final_summary_delivered": final_summary_delivered,
+                "final_summary_notification_status": summary_notification.get("status"),
+                "latest_daily_signal": state.get("latest_daily_signal"),
                 "errors": errors,
             }
         finally:
