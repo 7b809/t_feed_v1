@@ -63,20 +63,31 @@ A separate scheduler task scans the active isolated and opposite option instrume
 during the configured afternoon window. It does not replace the WebSocket-based
 sandbox signal workflow.
 
-Defaults are weekdays, 15:00–15:40 IST. The first run is scheduled at 15:00:10;
-subsequent runs execute at ten seconds past each minute. Each cycle refreshes
-today's intraday candles and reuses date/instrument/interval-keyed historical
-batches fetched on the first run. Historical requests are split into three-day
-batches and transient failures are retried on later cycles. Only fully completed
-candles are evaluated, with a configurable publication grace.
+Defaults are weekdays, 15:00–15:38 IST. The first run is scheduled at 15:00:10;
+subsequent runs execute at ten seconds past each minute, with the final scan and
+daily summary finalized at **15:38:10 IST**. The five-second publication grace
+allows the completed 15:37–15:38 candle to be included. Each cycle refreshes
+today's intraday candles and reuses date/instrument-keyed historical batches
+fetched on the first run. Historical requests are split into three-day batches
+and transient failures are retried on later cycles. Only fully completed
+1-minute candles are evaluated.
 
-The default intervals are 1m, 3m, 5m, and 15m. 30m, 45m, and 60m can be enabled
-through configuration. Each isolated/opposite leg and interval is evaluated
-independently. Every trend flip whose candle closes inside the 15:00–15:40 window
-is persisted; deterministic signal IDs prevent duplicate records and alerts when
-the same candles are reprocessed. One instrument/interval failure does not stop
-other scans. Failed Telegram deliveries remain pending for bounded retries, including a five-minute
-notification-only retry period after the 15:40 signal window closes.
+The scanner defaults to **1m only** and evaluates the isolated and opposite legs
+independently. Every 1-minute trend flip whose candle closes inside the
+15:00–15:38 window is persisted; deterministic signal IDs prevent duplicate
+records and alerts when the same candles are reprocessed. The latest trend flip
+from the overall current trading session (09:15 through the final scan cutoff)
+is also retained separately for the end-of-window report. One instrument failure
+does not stop the other leg. Failed individual-signal and final-summary Telegram
+deliveries remain pending for bounded retries, including a five-minute
+notification-only retry period after 15:38:10.
+
+At finalization, the scanner sends a daily summary to the configured Telegram
+group/private destinations. It lists all signals in the 15:00–15:38 window or
+explicitly reports that no signal was generated in that window, and includes
+the overall day's latest signal time, direction, instrument, and candle-close
+price in the private detailed message. The group message follows the existing
+group-safe privacy format and omits candle prices.
 
 Daily files are stored under `data/time_window_supertrend/{YYYYMMDD}/`:
 - `history/` — historical API batches cached for the day.
@@ -98,10 +109,10 @@ TIME_WINDOW_SUPERTREND_ENABLED=true
 TIME_WINDOW_SUPERTREND_START_HOUR=15
 TIME_WINDOW_SUPERTREND_START_MINUTE=0
 TIME_WINDOW_SUPERTREND_END_HOUR=15
-TIME_WINDOW_SUPERTREND_END_MINUTE=40
+TIME_WINDOW_SUPERTREND_END_MINUTE=38
 TIME_WINDOW_SUPERTREND_SCAN_SECOND=10
 TIME_WINDOW_SUPERTREND_CANDLE_GRACE_SECONDS=5
-TIME_WINDOW_SUPERTREND_INTERVALS=1m,3m,5m,15m
+TIME_WINDOW_SUPERTREND_INTERVALS=1m
 TIME_WINDOW_SUPERTREND_ATR_PERIOD=10
 TIME_WINDOW_SUPERTREND_MULTIPLIER=3.0
 TIME_WINDOW_SUPERTREND_USE_ATR=true
