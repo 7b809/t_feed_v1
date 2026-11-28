@@ -409,4 +409,7 @@ TIME_WINDOW_SUPERTREND_DATA_DIR = os.getenv(
 
 SANDBOX_BASE_URL = os.getenv("SANDBOX_BASE_URL", None)
 SANDBOX_API_KEY = os.getenv("SANDBOX_API_KEY", None)
+SANDBOX_ORDERS_ENABLED = (
+    os.getenv("SANDBOX_ORDERS_ENABLED", "false").strip().lower() == "true"
+)
 ISOLATED_DATA_DIR = os.getenv("ISOLATED_DATA_DIR", "data/isolated")
