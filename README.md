@@ -389,12 +389,12 @@ Supported indices and strike steps:
 
 | Index | Underlying key | Strike step |
 |---|---|---:|
-| NIFTY | NSE_INDEX|Nifty 50 | 50 |
-| BANKNIFTY | NSE_INDEX|Nifty Bank | 100 |
-| FINNIFTY | NSE_INDEX|Nifty Fin Service | 50 |
-| MIDCPNIFTY | NSE_INDEX|Nifty Mid Select | 25 |
-| SENSEX | BSE_INDEX|SENSEX | 100 |
-| BANKEX | BSE_INDEX|BANKEX | 100 |
+| NIFTY | NSE_INDEX\|Nifty 50 | 50 |
+| BANKNIFTY | NSE_INDEX\|Nifty Bank | 100 |
+| FINNIFTY | NSE_INDEX\|Nifty Fin Service | 50 |
+| MIDCPNIFTY | NSE_INDEX\|Nifty Mid Select | 25 |
+| SENSEX | BSE_INDEX\|SENSEX | 100 |
+| BANKEX | BSE_INDEX\|BANKEX | 100 |
 
 Strike steps are configured in services/index_registry.py and use nearest-interval half-up rounding.
 
