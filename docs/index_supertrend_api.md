@@ -38,9 +38,9 @@ Omit `expiry` or set it to `null` to auto-resolve the nearest expiry. The resolv
 
 ## Calculation
 
-Fetch current index LTP, normalize spot, resolve nearest-expiry CE and PE contracts at that strike, fetch the preceding 11 calendar days of one-minute historical candles in inclusive batches of at most seven days, fetch current-session intraday candles, merge by timestamp (intraday wins duplicates), sort and discard the unfinished minute.
+Fetch current index LTP, normalize spot, resolve nearest-expiry CE and PE contracts at that strike, and fetch one-minute historical plus current-session intraday candles for the underlying index and both option legs. Historical requests are split into inclusive batches of at most seven days; candles are merged by timestamp (intraday wins duplicates), sorted and unfinished one-minute candles are discarded.
 
-Supertrend uses ATR=10, multiplier=3.0, HL2 source, Wilder/RMA ATR, initial trend +1 and one-minute timeframe. Only each leg's last confirmed trend transition is returned. last_signal contains signal_type, price and time; these are null when no transition exists in the available confirmed data.
+Supertrend uses ATR=10, multiplier=3.0, HL2 source, Wilder/RMA ATR, initial trend +1 and one-minute timeframe for the underlying index, CE and PE. The response returns `underlying.last_signal`, `contracts.CE.last_signal` and `contracts.PE.last_signal`, each containing signal_type, price and time. If index candle retrieval or calculation fails, `underlying.supertrend_status` is `UNAVAILABLE`; the CE/PE results are still returned because the index signal is optional informational data.
 
 Each leg includes contract metadata: instrument_key, trading_symbol when available, instrument_type, exchange, segment, expiry, strike, lot size, tick size, freeze quantity, minimum lot and weekly flag. This API is read-only and never places orders.
 
