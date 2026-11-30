@@ -380,3 +380,49 @@ Example execution request:
 The response includes the chain expiry, underlying spot, all matching contracts, selected contracts, individual placement results and successful/failed counts. If one contract placement fails unexpectedly, the service records the failure and continues with the remaining selected contracts. Partial outcomes are returned with HTTP 207. If all selected order placements fail, the route returns a structured error with per-contract placement details in its context.
 
 Execution is opt-in because it submits real orders when the server is configured for the live Upstox account. Preview first, inspect the selected instrument keys, symbols, strikes, premiums and quantities, then explicitly enable execution. The premium range alone does not calculate total funds or margin required.
+
+## Standalone index spot and ATM CE/PE Supertrend API
+
+The standalone index-data workflow shares the same service functions between internal and external routes.
+
+Supported indices and strike steps:
+
+| Index | Underlying key | Strike step |
+|---|---|---:|
+| NIFTY | NSE_INDEX|Nifty 50 | 50 |
+| BANKNIFTY | NSE_INDEX|Nifty Bank | 100 |
+| FINNIFTY | NSE_INDEX|Nifty Fin Service | 50 |
+| MIDCPNIFTY | NSE_INDEX|Nifty Mid Select | 25 |
+| SENSEX | BSE_INDEX|SENSEX | 100 |
+| BANKEX | BSE_INDEX|BANKEX | 100 |
+
+Strike steps are configured in services/index_registry.py and use nearest-interval half-up rounding.
+
+**Internal routes (no API key):**
+- POST /api/v1/index/spot
+- POST /api/v1/index/supertrend
+
+**External routes (header authentication):**
+- POST /api/external/v1/index/spot
+- POST /api/external/v1/index/supertrend
+
+Set a private secret of at least 32 characters in .env:
+
+    INDEX_SIGNAL_API_KEY=your_private_random_32_character_or_longer_key
+
+Send it in the X-API-Key HTTP header. It is not accepted in the JSON body. These endpoints use separate header authentication and do not change the existing JSON-body api_token authentication for other external routes. Since internal routes intentionally have no API key, keep them behind a trusted network or restrict them at the reverse proxy/firewall.
+
+Request body:
+
+    {
+      "underlying_key": "NSE_INDEX|Nifty 50",
+      "expiry": null
+    }
+
+The underlying defaults to NIFTY and accepts aliases or canonical instrument keys. Expiry is optional; the existing option-contract service resolves the nearest available expiry.
+
+Supertrend processing fetches current index spot using Upstox MarketQuoteApi.ltp, normalizes spot to the configured strike interval, resolves both CE and PE contracts at that strike for the nearest available expiry, fetches one-minute history for the previous 11 calendar days in inclusive batches of no more than seven days, fetches current-session intraday candles, merges by timestamp (intraday wins duplicates), sorts chronologically and discards unfinished one-minute candles.
+
+The calculation uses ATR=10, multiplier=3.0, HL2 source, Wilder/RMA ATR, initial trend +1 and a one-minute signal timeframe. Only the latest confirmed trend transition is returned for each leg. Each last_signal contains signal_type, price and time; all three are null when no transition exists in available confirmed data.
+
+The response includes underlying spot and normalized strike, selected expiry, separate CE and PE contract metadata (instrument key, symbol, exchange, segment, expiry, strike, lot size, tick size, freeze quantity, minimum lot and weekly flag) and each leg's last confirmed signal. This API is read-only and never places orders.

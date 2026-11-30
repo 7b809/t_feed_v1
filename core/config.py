@@ -166,6 +166,10 @@ ORDERS_VERBOSE: bool = os.getenv("ORDERS_VERBOSE", "false").lower() in ("1", "tr
 EXTERNAL_API_AUTH_ENABLED = env_bool("EXTERNAL_API_AUTH_ENABLED", False)
 EXTERNAL_API_SOURCE_TOKEN = os.getenv("EXTERNAL_API_SOURCE_TOKEN", "").strip()
 
+# Header-authenticated standalone index market-data and signal API.
+# External callers send this secret in the X-API-Key header, never the JSON body.
+INDEX_SIGNAL_API_KEY = os.getenv("INDEX_SIGNAL_API_KEY", "").strip()
+
 # Separate permission for authenticated Orderflow cleanup operations. This does
 # not enable normal dashboard order placement and never enables account-wide exit-all.
 ORDERFLOW_CLEANUP_ENABLED = env_bool("ORDERFLOW_CLEANUP_ENABLED", False)

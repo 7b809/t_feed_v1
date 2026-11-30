@@ -11,6 +11,8 @@ from api.routes.backups import router as backups_router
 from api.routes.gtt import router as gtt_router
 from api.routes.orders import router as orders_router
 from api.routes.portfolio import router as portfolio_router
+from api.routes.index_signals import router as index_signals_router
+from api.external_routes.index_signals import router as external_index_signals_router
 # NEW: external order-mutation API now lives in its own package (was: api.routes.external_orders)
 from api.external_routes import router as external_orders_router
 from core.config import (
@@ -61,6 +63,8 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="static")
 app.include_router(orders_router)
 app.include_router(portfolio_router)
+app.include_router(index_signals_router)
+app.include_router(external_index_signals_router)
 app.include_router(backups_router)
 app.include_router(gtt_router)
 # External order-mutation API — now serves /api/external/v1/{orders,gtt,portfolio}/*
