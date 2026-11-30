@@ -25,10 +25,11 @@ def internal_index_spot(body: IndexSignalRequest):
         raise HTTPException(status_code=503, detail={"error": "Index spot quote is temporarily unavailable."}) from None
 
 @router.post("/supertrend")
-def internal_index_supertrend(body: IndexSignalRequest):
-    """Return the most recent confirmed Supertrend signal for ATM CE and PE."""
+def internal_index_supertrend(body: IndexSignalRequest | None = None):
+    """Return ATM CE/PE last confirmed Supertrend signals; body may be omitted."""
     try:
-        return get_index_ce_pe_supertrend(body.underlying_key, expiry=body.expiry)
+        request = body or IndexSignalRequest()
+        return get_index_ce_pe_supertrend(request.underlying_key, expiry=request.expiry)
     except IndexSignalServiceError as exc:
         raise _service_error(exc) from None
     except Exception:

@@ -412,14 +412,16 @@ Set a private secret of at least 32 characters in .env:
 
 Send it in the X-API-Key HTTP header. It is not accepted in the JSON body. These endpoints use separate header authentication and do not change the existing JSON-body api_token authentication for other external routes. Since internal routes intentionally have no API key, keep them behind a trusted network or restrict them at the reverse proxy/firewall.
 
-Request body:
+**Supertrend request body is optional.** You can call POST /api/v1/index/supertrend with no JSON body or with an empty object ({}). Both default to NIFTY (NSE_INDEX|Nifty 50) and let the existing option-contract expiry-chain discovery select the nearest available non-expired expiry. No fixed expiry date is hardcoded.
+
+When supplying a body, the example is:
 
     {
       "underlying_key": "NSE_INDEX|Nifty 50",
       "expiry": null
     }
 
-The underlying defaults to NIFTY and accepts aliases or canonical instrument keys. Expiry is optional; the existing option-contract service resolves the nearest available expiry.
+The underlying accepts aliases or canonical instrument keys. Omit expiry or set it to null to discover the nearest expiry automatically; the resolved date is returned as expiry_used. An explicit YYYY-MM-DD expiry can be supplied to override automatic discovery.
 
 Supertrend processing fetches current index spot using Upstox MarketQuoteApi.ltp, normalizes spot to the configured strike interval, resolves both CE and PE contracts at that strike for the nearest available expiry, fetches one-minute history for the previous 11 calendar days in inclusive batches of no more than seven days, fetches current-session intraday candles, merges by timestamp (intraday wins duplicates), sorts chronologically and discards unfinished one-minute candles.
 

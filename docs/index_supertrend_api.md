@@ -23,7 +23,18 @@ Since internal routes intentionally have no API key, keep them behind a trusted 
 
 The mapping lives in services/index_registry.py and uses nearest-interval half-up rounding.
 
-Request JSON: { underlying_key: NSE_INDEX|Nifty 50, expiry: null }. Underlying defaults to NIFTY; expiry defaults to the nearest available expiry.
+The supertrend request body is optional. You can submit the POST request with no body at all, or send an empty JSON object ({}). Both use NIFTY (NSE_INDEX|Nifty 50) and automatically discover the nearest available non-expired option expiry through the existing option-contract expiry-chain lookup. No fixed expiry date is hardcoded.
+
+Example request body when you want to see or override the defaults:
+
+```json
+{
+  "underlying_key": "NSE_INDEX|Nifty 50",
+  "expiry": null
+}
+```
+
+Omit `expiry` or set it to `null` to auto-resolve the nearest expiry. The resolved date is returned as `expiry_used`. You may provide an explicit `YYYY-MM-DD` expiry to override automatic discovery.
 
 ## Calculation
 
