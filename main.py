@@ -25,6 +25,10 @@ from core.telegram_notifier import notify_event
 from core.token_service import get_token_status
 from services.mega_backup_scheduler import start_mega_backup_scheduler, stop_mega_backup_scheduler
 from services.token_check_scheduler import start_token_check_scheduler, stop_token_check_scheduler
+from services.index_signal_auto_trade_scheduler import (
+    start_index_signal_auto_trade_scheduler,
+    stop_index_signal_auto_trade_scheduler,
+)
 
 logger = get_logger(__file__)
 TEMPLATES = Jinja2Templates(directory=str(PROJECT_ROOT / "templates"))
@@ -39,6 +43,7 @@ async def lifespan(app: FastAPI):
     get_mongo_db()
     start_mega_backup_scheduler()
     start_token_check_scheduler()
+    start_index_signal_auto_trade_scheduler()
     notify_event("Sandbox service started", [
         f"Port: {API_PORT}",
         "Upstox mode: " + ("Sandbox" if UPSTOX_SANDBOX else "Live"),
@@ -49,6 +54,7 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Stopping Upstox Order Service")
         notify_event("Sandbox service stopped", [f"Port: {API_PORT}"], "WARNING")
+        stop_index_signal_auto_trade_scheduler()
         stop_token_check_scheduler()
         stop_mega_backup_scheduler()
         close_mongo_connection()

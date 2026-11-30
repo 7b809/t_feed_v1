@@ -43,7 +43,7 @@ def _log_disabled_once(reason: str) -> None:
             _disabled_logged = True
 
 
-def send_telegram_message(text: str) -> bool:
+def send_telegram_message(text: str, *, parse_mode: str | None = None) -> bool:
     """Send one message; never raise into order processing or application startup."""
     if not TELEGRAM_ENABLED:
         _log_disabled_once("TELEGRAM_ENABLED=false")
@@ -61,6 +61,8 @@ def send_telegram_message(text: str) -> bool:
         "text": text[:4000],
         "disable_web_page_preview": True,
     }
+    if parse_mode in {"HTML", "Markdown", "MarkdownV2"}:
+        payload["parse_mode"] = parse_mode
     try:
         response = requests.post(url, json=payload, timeout=10)
         response.raise_for_status()

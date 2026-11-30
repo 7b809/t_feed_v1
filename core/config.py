@@ -166,9 +166,9 @@ ORDERS_VERBOSE: bool = os.getenv("ORDERS_VERBOSE", "false").lower() in ("1", "tr
 EXTERNAL_API_AUTH_ENABLED = env_bool("EXTERNAL_API_AUTH_ENABLED", False)
 EXTERNAL_API_SOURCE_TOKEN = os.getenv("EXTERNAL_API_SOURCE_TOKEN", "").strip()
 
-# Header-authenticated standalone index market-data and signal API.
-# External callers send this secret in the X-API-Key header, never the JSON body.
-INDEX_SIGNAL_API_KEY = EXTERNAL_API_SOURCE_TOKEN
+# Header-authenticated index market-data API.
+# Reuse the one canonical external integration secret; do not maintain a
+# second credential that can drift out of sync with EXTERNAL_API_SOURCE_TOKEN.
 
 # Separate permission for authenticated Orderflow cleanup operations. This does
 # not enable normal dashboard order placement and never enables account-wide exit-all.
@@ -189,6 +189,27 @@ DAILY_PROFIT_GUARD_COLLECTION = os.getenv(
 
 BUGDET_MIN = float(os.getenv("BUGDET_MIN", "60"))
 BUGDET_MAX = float(os.getenv("BUGDET_MAX", "70"))
+
+# Daily NIFTY Supertrend signal execution. The task is opt-in, and the global
+# TRADING_ENABLED flag remains a separate execution kill switch.
+INDEX_SIGNAL_AUTO_TRADE_ENABLED = env_bool("INDEX_SIGNAL_AUTO_TRADE_ENABLED", False)
+INDEX_SIGNAL_AUTO_TRADE_DAYS = os.getenv("INDEX_SIGNAL_AUTO_TRADE_DAYS", "mon-fri").strip() or "mon-fri"
+INDEX_SIGNAL_AUTO_TRADE_HOUR = int(os.getenv("INDEX_SIGNAL_AUTO_TRADE_HOUR", "15"))
+INDEX_SIGNAL_AUTO_TRADE_MINUTE = int(os.getenv("INDEX_SIGNAL_AUTO_TRADE_MINUTE", "39"))
+INDEX_SIGNAL_AUTO_TRADE_SECOND = int(os.getenv("INDEX_SIGNAL_AUTO_TRADE_SECOND", "10"))
+INDEX_SIGNAL_AUTO_TRADE_WINDOW_START = os.getenv("INDEX_SIGNAL_AUTO_TRADE_WINDOW_START", "15:00:00").strip()
+INDEX_SIGNAL_AUTO_TRADE_WINDOW_END = os.getenv("INDEX_SIGNAL_AUTO_TRADE_WINDOW_END", "15:39:00").strip()
+INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY = os.getenv(
+    "INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY", "NSE_INDEX|Nifty 50"
+).strip() or "NSE_INDEX|Nifty 50"
+INDEX_SIGNAL_AUTO_TRADE_COLLECTION = os.getenv(
+    "INDEX_SIGNAL_AUTO_TRADE_COLLECTION", "index_signal_auto_trade_runs"
+).strip() or "index_signal_auto_trade_runs"
+
+
+def get_index_signal_auto_trade_collection():
+    """Return the daily auto-trade idempotency/audit collection."""
+    return _get_collection(INDEX_SIGNAL_AUTO_TRADE_COLLECTION)
 
 def get_daily_profit_guard_collection():
     """Return the daily_profit_guard collection (PyMongo object)."""

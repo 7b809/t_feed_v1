@@ -43,3 +43,11 @@ Fetch current index LTP, normalize spot, resolve nearest-expiry CE and PE contra
 Supertrend uses ATR=10, multiplier=3.0, HL2 source, Wilder/RMA ATR, initial trend +1 and one-minute timeframe. Only each leg's last confirmed trend transition is returned. last_signal contains signal_type, price and time; these are null when no transition exists in the available confirmed data.
 
 Each leg includes contract metadata: instrument_key, trading_symbol when available, instrument_type, exchange, segment, expiry, strike, lot size, tick size, freeze quantity, minimum lot and weekly flag. This API is read-only and never places orders.
+
+## Daily scheduled signal execution
+
+The scheduled auto-execution task is separate from the read-only HTTP endpoints. When enabled, it runs at 15:39:10 Asia/Kolkata on configured weekdays and accepts only current-day signals between 15:00:00 and 15:39:00 IST.
+
+A fresh CE=BULLISH + PE=BEARISH selects CE; CE=BEARISH + PE=BULLISH selects PE. A single fresh bullish signal can select its own side. Bearish-only, missing, stale, same-direction or out-of-window signals do not trade. At most one MARKET BUY order is attempted using the existing budget-filtered option-order service, configured premium range and discovered expiry. The budget service selects the lowest-premium eligible contract on that side, which might not be the exact ATM contract used to calculate the signal.
+
+The task calls Python services directly, not the external HTTP route, so no JSON api_token is required. The broker access token continues to come from MongoDB. Both INDEX_SIGNAL_AUTO_TRADE_ENABLED and TRADING_ENABLED must be true. The task claims one MongoDB run record per IST date before accessing the broker and never automatically retries a claimed date. Telegram notification failures are non-fatal. An order acknowledgement indicates submission, not fill.

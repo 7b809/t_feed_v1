@@ -406,11 +406,7 @@ Strike steps are configured in services/index_registry.py and use nearest-interv
 - POST /api/external/v1/index/spot
 - POST /api/external/v1/index/supertrend
 
-Set a private secret of at least 32 characters in .env:
-
-    INDEX_SIGNAL_API_KEY=your_private_random_32_character_or_longer_key
-
-Send it in the X-API-Key HTTP header. It is not accepted in the JSON body. These endpoints use separate header authentication and do not change the existing JSON-body api_token authentication for other external routes. Since internal routes intentionally have no API key, keep them behind a trusted network or restrict them at the reverse proxy/firewall.
+The external index routes reuse `EXTERNAL_API_SOURCE_TOKEN` from .env and require it in the `X-API-Key` header. There is no second `INDEX_SIGNAL_API_KEY` secret to maintain. The token must contain at least 32 characters. It is not accepted in the JSON body. Existing external order routes continue to use JSON-body `api_token` authentication when `EXTERNAL_API_AUTH_ENABLED=true`. Internal index routes have no API key and should remain behind a trusted network or reverse-proxy/firewall restriction.
 
 **Supertrend request body is optional.** You can call POST /api/v1/index/supertrend with no JSON body or with an empty object ({}). Both default to NIFTY (NSE_INDEX|Nifty 50) and let the existing option-contract expiry-chain discovery select the nearest available non-expired expiry. No fixed expiry date is hardcoded.
 
@@ -427,4 +423,38 @@ Supertrend processing fetches current index spot using Upstox MarketQuoteApi.ltp
 
 The calculation uses ATR=10, multiplier=3.0, HL2 source, Wilder/RMA ATR, initial trend +1 and a one-minute signal timeframe. Only the latest confirmed trend transition is returned for each leg. Each last_signal contains signal_type, price and time; all three are null when no transition exists in available confirmed data.
 
-The response includes underlying spot and normalized strike, selected expiry, separate CE and PE contract metadata (instrument key, symbol, exchange, segment, expiry, strike, lot size, tick size, freeze quantity, minimum lot and weekly flag) and each leg's last confirmed signal. This API is read-only and never places orders.
+The index-data HTTP endpoints are read-only. A separate optional scheduled task can consume the same internal Supertrend service and place one guarded order through the existing option-order service.
+
+
+## Daily NIFTY Supertrend signal auto-execution
+
+The opt-in scheduler evaluates the same service used by `POST /api/v1/index/supertrend` at **15:39:10 Asia/Kolkata, Monday–Friday**. It accepts only signals generated on the current IST trading date within **15:00:00–15:39:00 IST**.
+
+Decision rules:
+- Fresh CE=BULLISH and PE=BEARISH selects CE.
+- Fresh CE=BEARISH and PE=BULLISH selects PE.
+- If only one fresh side has a BULLISH signal, that side is selected.
+- A bearish-only signal, same-direction CE/PE signals, missing signals, stale signals, or signals outside the configured window produce NO_TRADE.
+
+The selected side is sent directly to `place_option_orders_by_budget()`, the same Python business service used by `POST /api/external/v1/orders/place-service`. The task uses the existing `BUGDET_MIN`/`BUGDET_MAX` premium range, the selected expiry, one BUY lot, a MARKET order and at most one contract. The budget service selects the lowest-premium eligible contract on the selected side; it is not guaranteed to be the exact ATM contract whose Supertrend generated the signal.
+
+**No `api_token` is required for this in-process call.** That token authenticates external HTTP callers. The scheduled service calls the Python business service directly; the Upstox access token is loaded from MongoDB by the existing order service. The daily-profit guard remains active. The task requires both `INDEX_SIGNAL_AUTO_TRADE_ENABLED=true` and `TRADING_ENABLED=true` before order placement.
+
+The task claims one MongoDB document per IST date before any Upstox request and never automatically retries a claimed date, including after a failure or interrupted RUNNING state. This at-most-once policy avoids duplicate orders across app workers or when a broker response is uncertain. Telegram reports signals, decision, selected contract, order result and errors. An accepted order is reported as submitted, not filled.
+
+Example .env settings (review the premium range and order product before enabling live trading):
+
+```env
+INDEX_SIGNAL_AUTO_TRADE_ENABLED=false
+INDEX_SIGNAL_AUTO_TRADE_DAYS=mon-fri
+INDEX_SIGNAL_AUTO_TRADE_HOUR=15
+INDEX_SIGNAL_AUTO_TRADE_MINUTE=39
+INDEX_SIGNAL_AUTO_TRADE_SECOND=10
+INDEX_SIGNAL_AUTO_TRADE_WINDOW_START=15:00:00
+INDEX_SIGNAL_AUTO_TRADE_WINDOW_END=15:39:00
+INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY=NSE_INDEX|Nifty 50
+INDEX_SIGNAL_AUTO_TRADE_COLLECTION=index_signal_auto_trade_runs
+TRADING_ENABLED=false
+```
+
+Set both enable flags to `true` only after reviewing the behavior and configuring valid Telegram and Upstox credentials. The scheduler uses weekdays; it does not contain a separate exchange-holiday calendar.
