@@ -1,0 +1,1 @@
+Reset Point 1 (Nov 30, 2026): Roll back to this state if clarification is needed or a major error occurs.
