@@ -28,7 +28,7 @@ def test_internal_and_external_supertrend_routes_call_the_shared_service(monkeyp
 
 def test_external_index_auth_requires_matching_x_api_key_header(monkeypatch):
     key = "k" * 32
-    monkeypatch.setattr(index_signal_auth, "INDEX_SIGNAL_API_KEY", key)
+    monkeypatch.setattr(index_signal_auth, "EXTERNAL_API_SOURCE_TOKEN", key)
     asyncio.run(index_signal_auth.require_index_signal_api_key(key))
     with pytest.raises(HTTPException) as missing:
         asyncio.run(index_signal_auth.require_index_signal_api_key(None))
@@ -39,7 +39,7 @@ def test_external_index_auth_requires_matching_x_api_key_header(monkeypatch):
 
 
 def test_external_index_auth_fails_closed_when_key_is_not_configured(monkeypatch):
-    monkeypatch.setattr(index_signal_auth, "INDEX_SIGNAL_API_KEY", "")
+    monkeypatch.setattr(index_signal_auth, "EXTERNAL_API_SOURCE_TOKEN", "")
     with pytest.raises(HTTPException) as error:
         asyncio.run(index_signal_auth.require_index_signal_api_key("k" * 40))
     assert error.value.status_code == 503
