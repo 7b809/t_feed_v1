@@ -406,7 +406,7 @@ Strike steps are configured in services/index_registry.py and use nearest-interv
 - POST /api/external/v1/index/spot
 - POST /api/external/v1/index/supertrend
 
-The external index routes reuse `EXTERNAL_API_SOURCE_TOKEN` from .env and require it in the `X-API-Key` header. There is no second `INDEX_SIGNAL_API_KEY` secret to maintain. The token must contain at least 32 characters. It is not accepted in the JSON body. Existing external order routes continue to use JSON-body `api_token` authentication when `EXTERNAL_API_AUTH_ENABLED=true`. Internal index routes have no API key and should remain behind a trusted network or reverse-proxy/firewall restriction.
+The external index routes reuse `EXTERNAL_API_SOURCE_TOKEN` from .env and require it in the `X-API-Key` header. There is no second `INDEX_SIGNAL_API_KEY` secret to maintain. The token must be exactly 32 characters to match the shared external-order authentication contract. It is not accepted in the JSON body. Existing external order routes continue to use JSON-body `api_token` authentication when `EXTERNAL_API_AUTH_ENABLED=true`. Internal index routes have no API key and should remain behind a trusted network or reverse-proxy/firewall restriction.
 
 **Supertrend request body is optional.** You can call POST /api/v1/index/supertrend with no JSON body or with an empty object ({}). Both default to NIFTY (NSE_INDEX|Nifty 50) and let the existing option-contract expiry-chain discovery select the nearest available non-expired expiry. No fixed expiry date is hardcoded.
 

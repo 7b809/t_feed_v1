@@ -360,8 +360,10 @@ def run_daily_index_signal_auto_trade(
         else:
             # This is the Python service behind /orders/place-service. Its
             # HTTP api_token is not needed for a trusted in-process call.
+            underlying_info = payload.get("underlying")
+            underlying_info = underlying_info if isinstance(underlying_info, dict) else {}
             execution = place_option_orders_by_budget(
-                underlying_key=payload.get("underlying", {}).get(
+                underlying_key=underlying_info.get(
                     "instrument_key", INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY
                 ),
                 budget_min=BUGDET_MIN,

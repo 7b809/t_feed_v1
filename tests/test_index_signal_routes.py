@@ -27,14 +27,14 @@ def test_internal_and_external_supertrend_routes_call_the_shared_service(monkeyp
 
 
 def test_external_index_auth_requires_matching_x_api_key_header(monkeypatch):
-    key = "k" * 40
+    key = "k" * 32
     monkeypatch.setattr(index_signal_auth, "INDEX_SIGNAL_API_KEY", key)
     asyncio.run(index_signal_auth.require_index_signal_api_key(key))
     with pytest.raises(HTTPException) as missing:
         asyncio.run(index_signal_auth.require_index_signal_api_key(None))
     assert missing.value.status_code == 401
     with pytest.raises(HTTPException) as incorrect:
-        asyncio.run(index_signal_auth.require_index_signal_api_key("x" * 40))
+        asyncio.run(index_signal_auth.require_index_signal_api_key("x" * 32))
     assert incorrect.value.status_code == 401
 
 

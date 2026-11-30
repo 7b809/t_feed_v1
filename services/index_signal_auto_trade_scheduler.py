@@ -58,7 +58,7 @@ def start_index_signal_auto_trade_scheduler() -> BackgroundScheduler | None:
             replace_existing=True,
             max_instances=1,
             coalesce=True,
-            misfire_grace_time=120,
+            misfire_grace_time=10,
         )
         scheduler.start()
         _scheduler = scheduler
