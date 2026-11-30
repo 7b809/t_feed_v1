@@ -168,7 +168,7 @@ EXTERNAL_API_SOURCE_TOKEN = os.getenv("EXTERNAL_API_SOURCE_TOKEN", "").strip()
 
 # Header-authenticated standalone index market-data and signal API.
 # External callers send this secret in the X-API-Key header, never the JSON body.
-INDEX_SIGNAL_API_KEY = os.getenv("INDEX_SIGNAL_API_KEY", "").strip()
+INDEX_SIGNAL_API_KEY = EXTERNAL_API_SOURCE_TOKEN
 
 # Separate permission for authenticated Orderflow cleanup operations. This does
 # not enable normal dashboard order placement and never enables account-wide exit-all.
