@@ -11,7 +11,10 @@ from services.index_quote_service import get_index_spot_quote
 from services.index_registry import resolve_index
 from services.index_service_errors import IndexSignalServiceError
 from services.index_strike_service import normalize_index_strike
-from services.supertrend_service import get_last_confirmed_supertrend_signal
+from services.supertrend_service import (
+    get_confirmed_supertrend_signals,
+    get_last_confirmed_supertrend_signal,
+)
 
 logger = get_logger(__file__)
 
@@ -64,8 +67,14 @@ def get_index_ce_pe_supertrend(
     expiry: str | None = None,
     lookback_days: int = 11,
     now: datetime | None = None,
+    include_signal_history: bool = False,
 ) -> dict[str, Any]:
-    """Return last confirmed 1-minute Supertrend signal for ATM CE and PE."""
+    """Return confirmed index and ATM CE/PE Supertrend signals.
+
+    When include_signal_history is true, include each instrument's complete
+    confirmed trend-transition history so consumers can select a signal from
+    an instrument-specific time window.
+    """
     try:
         index = resolve_index(underlying_key)
     except ValueError as exc:
@@ -115,6 +124,7 @@ def get_index_ce_pe_supertrend(
     # cannot be fetched/calculated, continue with CE/PE so an informational
     # index failure never blocks option-only execution.
     index_signal: dict[str, Any] = {"signal_type": None, "price": None, "time": None}
+    index_signal_history: list[dict[str, Any]] = []
     index_signal_status = "SUCCESS"
     index_signal_error: str | None = None
     try:
@@ -124,12 +134,22 @@ def get_index_ce_pe_supertrend(
             now=now,
             history_api=history_api,
         )
-        index_signal = get_last_confirmed_supertrend_signal(
-            index_candles["confirmed_candles"],
-            atr_period=10,
-            multiplier=3.0,
-            source="hl2",
-        )
+        if include_signal_history:
+            index_signal_history = get_confirmed_supertrend_signals(
+                index_candles["confirmed_candles"],
+                atr_period=10,
+                multiplier=3.0,
+                source="hl2",
+            )
+            if index_signal_history:
+                index_signal = index_signal_history[-1]
+        else:
+            index_signal = get_last_confirmed_supertrend_signal(
+                index_candles["confirmed_candles"],
+                atr_period=10,
+                multiplier=3.0,
+                source="hl2",
+            )
     except Exception as exc:
         index_signal_status = "UNAVAILABLE"
         index_signal_error = f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -143,28 +163,43 @@ def get_index_ce_pe_supertrend(
         candle_result = fetch_merged_one_minute_candles(
             contract["instrument_key"], lookback_days=lookback_days, now=now, history_api=history_api
         )
-        signal = get_last_confirmed_supertrend_signal(
-            candle_result["confirmed_candles"], atr_period=10, multiplier=3.0, source="hl2"
-        )
+        signal_history: list[dict[str, Any]] = []
+        if include_signal_history:
+            signal_history = get_confirmed_supertrend_signals(
+                candle_result["confirmed_candles"], atr_period=10, multiplier=3.0, source="hl2"
+            )
+            signal = signal_history[-1] if signal_history else {
+                "signal_type": None, "price": None, "time": None
+            }
+        else:
+            signal = get_last_confirmed_supertrend_signal(
+                candle_result["confirmed_candles"], atr_period=10, multiplier=3.0, source="hl2"
+            )
         contracts[side] = {
             "contract": _contract_metadata(contract, index=index, side=side),
             "last_signal": signal,
         }
+        if include_signal_history:
+            contracts[side]["signal_history"] = signal_history
+    underlying_result = {
+        "instrument_key": index["underlying_key"],
+        "symbol": index["underlying_symbol"],
+        "exchange": index["exchange"],
+        "segment": index["segment"],
+        "spot_price": spot["last_price"],
+        "quote_timestamp": spot.get("quote_timestamp"),
+        "normalized_strike": strike["normalized_strike"],
+        "strike_step": strike["strike_step"],
+        "last_signal": index_signal,
+        "supertrend_status": index_signal_status,
+        "supertrend_error": index_signal_error,
+    }
+    if include_signal_history:
+        underlying_result["signal_history"] = index_signal_history
+
     return {
         "status": "SUCCESS",
-        "underlying": {
-            "instrument_key": index["underlying_key"],
-            "symbol": index["underlying_symbol"],
-            "exchange": index["exchange"],
-            "segment": index["segment"],
-            "spot_price": spot["last_price"],
-            "quote_timestamp": spot.get("quote_timestamp"),
-            "normalized_strike": strike["normalized_strike"],
-            "strike_step": strike["strike_step"],
-            "last_signal": index_signal,
-            "supertrend_status": index_signal_status,
-            "supertrend_error": index_signal_error,
-        },
+        "underlying": underlying_result,
         "expiry_used": chain.get("expiry_used"),
         "signal_settings": {
             "timeframe": "1minute",

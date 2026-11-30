@@ -98,17 +98,72 @@ def _evaluate_signal(instrument: str, raw_signal: Any, *, trade_date, now: datet
     return result
 
 
+def _evaluate_signal_history(
+    instrument: str,
+    raw_history: Any,
+    raw_latest: Any,
+    *,
+    trade_date,
+    now: datetime,
+    window_start: time,
+    window_end: time,
+) -> dict[str, Any]:
+    """Choose latest transition in-window, or report the latest available one.
+
+    A newer transition after the index window closes must not hide an earlier
+    transition that was confirmed within that instrument's own window.
+    """
+    candidates = [
+        item for item in (raw_history if isinstance(raw_history, list) else [])
+        if isinstance(item, dict)
+    ]
+    if isinstance(raw_latest, dict):
+        candidates.append(raw_latest)
+
+    evaluated = [
+        _evaluate_signal(
+            instrument, item, trade_date=trade_date, now=now,
+            window_start=window_start, window_end=window_end,
+        )
+        for item in candidates
+    ]
+    fresh = [item for item in evaluated if item.get("eligible")]
+    if fresh:
+        return max(fresh, key=lambda item: item.get("confirmed_at") or "")
+    if evaluated:
+        return max(evaluated, key=lambda item: item.get("confirmed_at") or "")
+    return _evaluate_signal(
+        instrument, None, trade_date=trade_date, now=now,
+        window_start=window_start, window_end=window_end,
+    )
+
 def _evaluate_leg(side: str, payload: dict[str, Any], *, trade_date, now: datetime, window_start: time, window_end: time) -> dict[str, Any]:
     contracts = payload.get("contracts") or {}
     leg = contracts.get(side) if isinstance(contracts, dict) else None
     leg = leg if isinstance(leg, dict) else {}
-    return _evaluate_signal(side, leg.get("last_signal"), trade_date=trade_date, now=now, window_start=window_start, window_end=window_end)
+    return _evaluate_signal_history(
+        side,
+        leg.get("signal_history"),
+        leg.get("last_signal"),
+        trade_date=trade_date,
+        now=now,
+        window_start=window_start,
+        window_end=window_end,
+    )
 
 
 def _evaluate_underlying(payload: dict[str, Any], *, trade_date, now: datetime, window_start: time, window_end: time) -> dict[str, Any]:
     underlying = payload.get("underlying")
     underlying = underlying if isinstance(underlying, dict) else {}
-    result = _evaluate_signal("INDEX", underlying.get("last_signal"), trade_date=trade_date, now=now, window_start=window_start, window_end=window_end)
+    result = _evaluate_signal_history(
+        "INDEX",
+        underlying.get("signal_history"),
+        underlying.get("last_signal"),
+        trade_date=trade_date,
+        now=now,
+        window_start=window_start,
+        window_end=window_end,
+    )
     if underlying.get("supertrend_status") == "UNAVAILABLE":
         result.update({"eligible": False, "freshness": "UNAVAILABLE", "reason": underlying.get("supertrend_error") or "INDEX_CANDLE_DATA_UNAVAILABLE"})
     return result
@@ -325,7 +380,10 @@ def run_daily_index_signal_auto_trade(
             INDEX_SIGNAL_AUTO_TRADE_OPTION_WINDOW_END,
             instrument_label="option",
         )
-        payload = get_index_ce_pe_supertrend(INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY)
+        payload = get_index_ce_pe_supertrend(
+            INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY,
+            include_signal_history=True,
+        )
         if not isinstance(payload, dict) or payload.get("status") != "SUCCESS":
             raise RuntimeError("Index/option Supertrend service did not return status=SUCCESS.")
 

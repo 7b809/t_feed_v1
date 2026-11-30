@@ -14,14 +14,14 @@ def _true_range(high: float, low: float, previous_close: float | None) -> float:
         return high - low
     return max(high - low, abs(high - previous_close), abs(low - previous_close))
 
-def get_last_confirmed_supertrend_signal(
+def get_confirmed_supertrend_signals(
     candles: list[dict[str, Any]],
     *,
     atr_period: int = 10,
     multiplier: float = 3.0,
     source: str = "hl2",
-) -> dict[str, Any]:
-    """Return the most recent trend-change signal, or null signal fields.
+) -> list[dict[str, Any]]:
+    """Return every confirmed trend-change signal in chronological order.
 
     Defaults mirror the supplied Pine Script: ATR(10), multiplier 3.0,
     HL2 source, Wilder/RMA ATR (changeATR=true), initial trend=1.
@@ -46,7 +46,7 @@ def get_last_confirmed_supertrend_signal(
         )
         rows.append({**candle, "_high": high, "_low": low, "_close": close, "_source": selected_source})
     if len(rows) < atr_period:
-        return {"signal_type": None, "price": None, "time": None}
+        return []
 
     true_ranges: list[float] = []
     previous_close: float | None = None
@@ -66,7 +66,7 @@ def get_last_confirmed_supertrend_signal(
     previous_upper: float | None = None
     previous_lower: float | None = None
     previous_close = None
-    last_signal = {"signal_type": None, "price": None, "time": None}
+    signals: list[dict[str, Any]] = []
     for index, row in enumerate(rows):
         atr = atr_values[index]
         close = row["_close"]
@@ -83,11 +83,29 @@ def get_last_confirmed_supertrend_signal(
             elif trend == 1 and close < upper1:
                 trend = -1
             if trend != prior_trend:
-                last_signal = {
+                signals.append({
                     "signal_type": "BULLISH" if trend == 1 else "BEARISH",
                     "price": close,
                     "time": row.get("timestamp"),
-                }
+                })
             previous_upper, previous_lower = final_upper, final_lower
         previous_close = close
-    return last_signal
+    return signals
+
+
+
+def get_last_confirmed_supertrend_signal(
+    candles: list[dict[str, Any]],
+    *,
+    atr_period: int = 10,
+    multiplier: float = 3.0,
+    source: str = "hl2",
+) -> dict[str, Any]:
+    """Return the latest confirmed trend transition or a null signal object."""
+    signals = get_confirmed_supertrend_signals(
+        candles,
+        atr_period=atr_period,
+        multiplier=multiplier,
+        source=source,
+    )
+    return signals[-1] if signals else {"signal_type": None, "price": None, "time": None}

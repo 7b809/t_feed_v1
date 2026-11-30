@@ -428,7 +428,7 @@ The index-data HTTP endpoints are read-only. A separate optional scheduled task 
 
 ## Daily NIFTY Supertrend signal auto-execution
 
-The opt-in scheduler evaluates the same service used by `POST /api/v1/index/supertrend` at **15:39:10 Asia/Kolkata, Monday–Friday**. It reports the latest confirmed Supertrend signal for the underlying index, ATM CE and ATM PE. Signal freshness is evaluated using two independent inclusive IST windows based on each one-minute candle's confirmation time: **underlying index 15:20:10–15:29:10**, and **option legs 15:30:10–15:39:10**. When no fresh signal exists inside a window, the most recent available signal is still reported as PREVIOUS; if none exists, the report says NO SIGNAL.
+The opt-in scheduler evaluates the same service used by `POST /api/v1/index/supertrend` at **15:39:10 Asia/Kolkata, Monday–Friday**. It reports the latest confirmed Supertrend signal for the underlying index, ATM CE and ATM PE. Signal freshness is evaluated using two independent inclusive IST windows based on each one-minute candle's confirmation time: **underlying index 15:20:10–15:29:10**, and **option legs 15:30:10–15:39:10**. When no fresh signal exists inside a window, the most recent available signal is still reported as PREVIOUS; if none exists, the report says NO SIGNAL. The scheduled task inspects all confirmed transitions, so a later signal outside the index window cannot hide an earlier in-window index signal.
 
 Decision rules:
 - Fresh CE=BULLISH and PE=BEARISH selects CE.

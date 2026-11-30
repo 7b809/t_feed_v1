@@ -32,7 +32,10 @@ def signal(kind, stamp="2026-11-30T15:34:00+05:30"):
     return {"signal_type": kind, "price": 100.0, "time": stamp}
 
 
-def payload(ce, pe, index=None, *, index_status="SUCCESS"):
+def payload(
+    ce, pe, index=None, *, index_status="SUCCESS", index_history=None,
+    ce_history=None, pe_history=None,
+):
     return {
         "status": "SUCCESS",
         "underlying": {
@@ -41,12 +44,21 @@ def payload(ce, pe, index=None, *, index_status="SUCCESS"):
             "spot_price": 25950,
             "normalized_strike": 25950,
             "last_signal": index,
+            "signal_history": index_history,
             "supertrend_status": index_status,
         },
         "expiry_used": "2026-12-01",
         "contracts": {
-            "CE": {"contract": {"trading_symbol": "NIFTY 25950 CE"}, "last_signal": ce},
-            "PE": {"contract": {"trading_symbol": "NIFTY 25950 PE"}, "last_signal": pe},
+            "CE": {
+                "contract": {"trading_symbol": "NIFTY 25950 CE"},
+                "last_signal": ce,
+                "signal_history": ce_history,
+            },
+            "PE": {
+                "contract": {"trading_symbol": "NIFTY 25950 PE"},
+                "last_signal": pe,
+                "signal_history": pe_history,
+            },
         },
     }
 
@@ -93,7 +105,7 @@ def test_signals_must_be_current_day_and_inside_the_configured_window():
 def test_daily_task_executes_selected_side_without_external_api_token(monkeypatch):
     monkeypatch.setattr(service, "INDEX_SIGNAL_AUTO_TRADE_ENABLED", True)
     monkeypatch.setattr(service, "TRADING_ENABLED", True)
-    monkeypatch.setattr(service, "get_index_ce_pe_supertrend", lambda key: payload(
+    monkeypatch.setattr(service, "get_index_ce_pe_supertrend", lambda key, **kwargs: payload(
         signal("BULLISH"), signal("BEARISH")
     ))
     calls = []
@@ -123,7 +135,7 @@ def test_daily_task_executes_selected_side_without_external_api_token(monkeypatc
 def test_trading_kill_switch_blocks_order_submission(monkeypatch):
     monkeypatch.setattr(service, "INDEX_SIGNAL_AUTO_TRADE_ENABLED", True)
     monkeypatch.setattr(service, "TRADING_ENABLED", False)
-    monkeypatch.setattr(service, "get_index_ce_pe_supertrend", lambda key: payload(
+    monkeypatch.setattr(service, "get_index_ce_pe_supertrend", lambda key, **kwargs: payload(
         signal("BULLISH"), signal("BEARISH")
     ))
     monkeypatch.setattr(
@@ -157,7 +169,7 @@ def test_index_window_is_separate_and_index_signal_never_gates_option_execution(
     monkeypatch.setattr(
         service,
         "get_index_ce_pe_supertrend",
-        lambda key: payload(ce_signal, pe_signal, index_signal),
+        lambda key, **kwargs: payload(ce_signal, pe_signal, index_signal),
     )
     calls = []
     monkeypatch.setattr(
@@ -231,3 +243,51 @@ def test_missing_or_unavailable_index_signal_is_reported_separately():
     )
     assert no_signal["freshness"] == "NO_SIGNAL"
     assert unavailable["freshness"] == "UNAVAILABLE"
+
+def test_latest_in_window_transition_is_not_hidden_by_newer_outside_window_index_signal():
+    in_window = signal("BEARISH", "2026-11-30T15:25:00+05:30")
+    after_window = signal("BULLISH", "2026-11-30T15:31:00+05:30")
+    result = service._evaluate_underlying(
+        payload(None, None, after_window, index_history=[in_window, after_window]),
+        trade_date=RUN_AT.date(),
+        now=RUN_AT,
+        window_start=service.time(15, 20, 10),
+        window_end=service.time(15, 29, 10),
+    )
+    assert result["signal_type"] == "BEARISH"
+    assert result["time"] == "2026-11-30T15:25:00+05:30"
+    assert result["eligible"] is True
+    assert result["freshness"] == "FRESH"
+
+
+def test_latest_outside_window_signal_is_reported_when_no_history_is_fresh():
+    earlier = signal("BEARISH", "2026-11-30T15:16:00+05:30")
+    latest = signal("BULLISH", "2026-11-30T15:31:00+05:30")
+    result = service._evaluate_underlying(
+        payload(None, None, latest, index_history=[earlier, latest]),
+        trade_date=RUN_AT.date(),
+        now=RUN_AT,
+        window_start=service.time(15, 20, 10),
+        window_end=service.time(15, 29, 10),
+    )
+    assert result["signal_type"] == "BULLISH"
+    assert result["freshness"] == "PREVIOUS"
+    assert result["reason"] == "OUTSIDE_SIGNAL_WINDOW"
+
+
+
+
+def test_latest_in_window_option_transition_is_selected_from_option_history():
+    in_window = signal("BULLISH", "2026-11-30T15:34:00+05:30")
+    after_window = signal("BEARISH", "2026-11-30T15:40:00+05:30")
+    result = service._evaluate_leg(
+        "CE",
+        payload(after_window, None, ce_history=[in_window, after_window]),
+        trade_date=RUN_AT.date(),
+        now=RUN_AT,
+        window_start=service.time(15, 30, 10),
+        window_end=service.time(15, 39, 10),
+    )
+    assert result["signal_type"] == "BULLISH"
+    assert result["eligible"] is True
+    assert result["freshness"] == "FRESH"

@@ -28,11 +28,11 @@ def test_orchestrator_returns_ce_and_pe_signals_with_contract_metadata(monkeypat
         return {"confirmed_candles": [{"instrument_key": instrument_key, "close": 100}]}
 
     monkeypatch.setattr(service, "fetch_merged_one_minute_candles", fake_candles)
-    monkeypatch.setattr(service, "get_last_confirmed_supertrend_signal", lambda candles, **kwargs: {
+    monkeypatch.setattr(service, "get_confirmed_supertrend_signals", lambda candles, **kwargs: [{
         "signal_type": "BULLISH" if candles[0]["instrument_key"].endswith("CE123") else "BEARISH",
         "price": candles[0]["close"], "time": "2026-11-30T10:00:00+05:30",
-    })
-    result = service.get_index_ce_pe_supertrend("NIFTY")
+    }])
+    result = service.get_index_ce_pe_supertrend("NIFTY", include_signal_history=True)
     assert result["underlying"]["normalized_strike"] == 25600
     assert result["expiry_used"] == "2026-12-01"
     assert set(result["contracts"]) == {"CE", "PE"}
@@ -42,4 +42,7 @@ def test_orchestrator_returns_ce_and_pe_signals_with_contract_metadata(monkeypat
     assert result["contracts"]["PE"]["last_signal"]["signal_type"] == "BEARISH"
     assert result["underlying"]["last_signal"]["signal_type"] == "BEARISH"
     assert result["underlying"]["supertrend_status"] == "SUCCESS"
+    assert len(result["underlying"]["signal_history"]) == 1
+    assert len(result["contracts"]["CE"]["signal_history"]) == 1
+    assert len(result["contracts"]["PE"]["signal_history"]) == 1
     assert candle_calls == ["NSE_INDEX|Nifty 50", "NSE_FO|CE123", "NSE_FO|PE123"]
