@@ -1,7 +1,7 @@
 from services.supertrend_service import (
     get_confirmed_supertrend_signals,
     get_last_confirmed_supertrend_signal,
-  )
+)
 
 
 def _candle(timestamp, open_price, high, low, close):
