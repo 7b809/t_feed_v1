@@ -183,6 +183,8 @@ DAILY_PROFIT_GUARD_COLLECTION = os.getenv(
     "DAILY_PROFIT_GUARD_COLLECTION", "daily_profit_guard"
 ).strip() or "daily_profit_guard"
 
+BUGDET_MIN = float(os.getenv("BUGDET_MIN", "60"))
+BUGDET_MAX = float(os.getenv("BUGDET_MAX", "70"))
 
 def get_daily_profit_guard_collection():
     """Return the daily_profit_guard collection (PyMongo object)."""

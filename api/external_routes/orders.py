@@ -17,6 +17,7 @@ exception tagging plus opt-in offset support.
 
 from typing import Optional
 
+from core.config import BUGDET_MIN,BUGDET_MAX
 from fastapi import APIRouter, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -92,8 +93,8 @@ class PlaceOrderServiceRequest(BaseModel):
 # ---------------------------------------------------------------------------
 _BUDGET_DEFAULTS: dict = {
     "underlying_key": "NSE_INDEX|Nifty 50",
-    "budget_min": 50,
-    "budget_max": 60,
+    "budget_min": BUGDET_MIN,
+    "budget_max": BUGDET_MAX,
     "execute": True,
 }
 
@@ -206,8 +207,8 @@ def external_place_order_service(body: dict):
     Budget defaults (applied when the field is omitted or ``null``):
 
     * ``underlying_key`` → ``"NSE_INDEX|Nifty 50"``
-    * ``budget_min``     → ``50``
-    * ``budget_max``     → ``60``
+    * ``budget_min``     → ``60``
+    * ``budget_max``     → ``70``
     * ``execute``        → ``true``
 
     Budget responses honour a ``verbose`` flag (default ``False``):
