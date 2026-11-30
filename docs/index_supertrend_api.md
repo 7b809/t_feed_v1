@@ -6,7 +6,7 @@ Internal: POST /api/v1/index/spot and POST /api/v1/index/supertrend (no API key)
 
 External: POST /api/external/v1/index/spot and POST /api/external/v1/index/supertrend (X-API-Key header).
 
-Set INDEX_SIGNAL_API_KEY to a private random secret of at least 32 characters. External callers send it in the X-API-Key header. It is not accepted in the request body. This authentication is independent of the existing JSON-body api_token used by other external routes.
+External index callers send the shared EXTERNAL_API_SOURCE_TOKEN in the X-API-Key header. The token must be exactly 32 characters and is not accepted in the request body. Existing external order routes continue to use JSON-body api_token authentication when EXTERNAL_API_AUTH_ENABLED=true.
 
 Since internal routes intentionally have no API key, keep them behind a trusted network or restrict them at the reverse proxy/firewall.
 
@@ -46,8 +46,8 @@ Each leg includes contract metadata: instrument_key, trading_symbol when availab
 
 ## Daily scheduled signal execution
 
-The scheduled auto-execution task is separate from the read-only HTTP endpoints. When enabled, it runs at 15:39:10 Asia/Kolkata on configured weekdays and accepts only current-day signals between 15:00:00 and 15:39:00 IST.
+The scheduled auto-execution task is separate from the read-only HTTP endpoints. When enabled, it runs at 15:39:10 Asia/Kolkata on configured weekdays. It independently evaluates the underlying index signal in the 15:20:10–15:29:10 IST window and the ATM CE/PE signals in the 15:30:10–15:39:10 IST window. Signal-window checks use the one-minute candle confirmation time (candle timestamp plus one minute), not the candle-open label. The latest previous signal is still reported when no fresh signal exists in a window; if no transition is available, the report shows no signal.
 
-A fresh CE=BULLISH + PE=BEARISH selects CE; CE=BEARISH + PE=BULLISH selects PE. A single fresh bullish signal can select its own side. Bearish-only, missing, stale, same-direction or out-of-window signals do not trade. At most one MARKET BUY order is attempted using the existing budget-filtered option-order service, configured premium range and discovered expiry. The budget service selects the lowest-premium eligible contract on that side, which might not be the exact ATM contract used to calculate the signal.
+A fresh CE=BULLISH + PE=BEARISH selects CE; CE=BEARISH + PE=BULLISH selects PE. A single fresh bullish option signal can select its own side. Bearish-only, missing, stale, same-direction or out-of-window option signals do not trade. The underlying index Supertrend is informational only: it is reported with its own freshness status but never blocks or initiates an order. Only fresh CE/PE signals drive order selection. At most one MARKET BUY order is attempted using the existing budget-filtered option-order service, configured premium range and discovered expiry. The budget service selects the lowest-premium eligible contract on that side, which might not be the exact ATM contract used to calculate the signal.
 
 The task calls Python services directly, not the external HTTP route, so no JSON api_token is required. The broker access token continues to come from MongoDB. Both INDEX_SIGNAL_AUTO_TRADE_ENABLED and TRADING_ENABLED must be true. The reused EXTERNAL_API_SOURCE_TOKEN must be exactly 32 characters, matching the external-order authentication contract. The task claims one MongoDB run record per IST date before accessing the broker and never automatically retries a claimed date. Telegram notification failures are non-fatal. An order acknowledgement indicates submission, not fill.

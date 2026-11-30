@@ -1,4 +1,4 @@
-"""Orchestrate spot → normalized ATM strike → CE/PE Supertrend signals."""
+"""Orchestrate index spot and normalized ATM CE/PE Supertrend signals."""
 from __future__ import annotations
 import math
 from datetime import datetime
@@ -110,6 +110,34 @@ def get_index_ce_pe_supertrend(
             },
         )
     history_api = get_history_api()
+
+    # Underlying index Supertrend is additional context only. If index candles
+    # cannot be fetched/calculated, continue with CE/PE so an informational
+    # index failure never blocks option-only execution.
+    index_signal: dict[str, Any] = {"signal_type": None, "price": None, "time": None}
+    index_signal_status = "SUCCESS"
+    index_signal_error: str | None = None
+    try:
+        index_candles = fetch_merged_one_minute_candles(
+            index["underlying_key"],
+            lookback_days=lookback_days,
+            now=now,
+            history_api=history_api,
+        )
+        index_signal = get_last_confirmed_supertrend_signal(
+            index_candles["confirmed_candles"],
+            atr_period=10,
+            multiplier=3.0,
+            source="hl2",
+        )
+    except Exception as exc:
+        index_signal_status = "UNAVAILABLE"
+        index_signal_error = f"{type(exc).__name__}: {str(exc)[:300]}"
+        logger.exception(
+            "Supplemental underlying index Supertrend unavailable | instrument=%s",
+            index["underlying_key"],
+        )
+
     contracts: dict[str, Any] = {}
     for side, contract in (("CE", ce), ("PE", pe)):
         candle_result = fetch_merged_one_minute_candles(
@@ -133,6 +161,9 @@ def get_index_ce_pe_supertrend(
             "quote_timestamp": spot.get("quote_timestamp"),
             "normalized_strike": strike["normalized_strike"],
             "strike_step": strike["strike_step"],
+            "last_signal": index_signal,
+            "supertrend_status": index_signal_status,
+            "supertrend_error": index_signal_error,
         },
         "expiry_used": chain.get("expiry_used"),
         "signal_settings": {

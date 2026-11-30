@@ -40,4 +40,6 @@ def test_orchestrator_returns_ce_and_pe_signals_with_contract_metadata(monkeypat
     assert result["contracts"]["CE"]["contract"]["trading_symbol"] == "NIFTY 25600 CE"
     assert result["contracts"]["CE"]["last_signal"]["signal_type"] == "BULLISH"
     assert result["contracts"]["PE"]["last_signal"]["signal_type"] == "BEARISH"
-    assert candle_calls == ["NSE_FO|CE123", "NSE_FO|PE123"]
+    assert result["underlying"]["last_signal"]["signal_type"] == "BEARISH"
+    assert result["underlying"]["supertrend_status"] == "SUCCESS"
+    assert candle_calls == ["NSE_INDEX|Nifty 50", "NSE_FO|CE123", "NSE_FO|PE123"]

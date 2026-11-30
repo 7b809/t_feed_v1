@@ -28,11 +28,11 @@ class FakeCollection:
             document.update(update.get("$set", {}))
 
 
-def signal(kind, stamp="2026-11-30T15:25:00+05:30"):
+def signal(kind, stamp="2026-11-30T15:34:00+05:30"):
     return {"signal_type": kind, "price": 100.0, "time": stamp}
 
 
-def payload(ce, pe):
+def payload(ce, pe, index=None, *, index_status="SUCCESS"):
     return {
         "status": "SUCCESS",
         "underlying": {
@@ -40,6 +40,8 @@ def payload(ce, pe):
             "symbol": "NIFTY",
             "spot_price": 25950,
             "normalized_strike": 25950,
+            "last_signal": index,
+            "supertrend_status": index_status,
         },
         "expiry_used": "2026-12-01",
         "contracts": {
@@ -69,13 +71,13 @@ def test_direction_rules_choose_ce_or_pe_only_for_clear_bullish_side():
 
 
 def test_signals_must_be_current_day_and_inside_the_configured_window():
-    start, end = service.time(15, 0), service.time(15, 39)
+    start, end = service.time(15, 30, 10), service.time(15, 39, 10)
     good = service._evaluate_leg(
-        "CE", payload(signal("BULLISH"), None), trade_date=RUN_AT.date(),
-        now=RUN_AT, window_start=start, window_end=end,
+        "CE", payload(signal("BULLISH", "2026-11-30T15:38:00+05:30"), None),
+        trade_date=RUN_AT.date(), now=RUN_AT, window_start=start, window_end=end,
     )
     stale = service._evaluate_leg(
-        "CE", payload(signal("BULLISH", "2026-11-30T14:59:00+05:30"), None),
+        "CE", payload(signal("BULLISH", "2026-11-30T15:29:00+05:30"), None),
         trade_date=RUN_AT.date(), now=RUN_AT, window_start=start, window_end=end,
     )
     previous_day = service._evaluate_leg(
@@ -83,6 +85,7 @@ def test_signals_must_be_current_day_and_inside_the_configured_window():
         trade_date=RUN_AT.date(), now=RUN_AT, window_start=start, window_end=end,
     )
     assert good["eligible"]
+    assert good["confirmed_at"] == "2026-11-30T15:39:00+05:30"
     assert stale["reason"] == "OUTSIDE_SIGNAL_WINDOW"
     assert previous_day["reason"] == "SIGNAL_NOT_FROM_TODAY"
 
@@ -142,3 +145,89 @@ def test_existing_daily_record_prevents_a_second_attempt(monkeypatch):
     )
     result = service.run_daily_index_signal_auto_trade(now=RUN_AT, state_collection=collection)
     assert result["task_status"] == "ALREADY_PROCESSED"
+
+
+
+def test_index_window_is_separate_and_index_signal_never_gates_option_execution(monkeypatch):
+    monkeypatch.setattr(service, "INDEX_SIGNAL_AUTO_TRADE_ENABLED", True)
+    monkeypatch.setattr(service, "TRADING_ENABLED", True)
+    index_signal = signal("BEARISH", "2026-11-30T15:25:00+05:30")
+    ce_signal = signal("BULLISH", "2026-11-30T15:34:00+05:30")
+    pe_signal = signal("BEARISH", "2026-11-30T15:35:00+05:30")
+    monkeypatch.setattr(
+        service,
+        "get_index_ce_pe_supertrend",
+        lambda key: payload(ce_signal, pe_signal, index_signal),
+    )
+    calls = []
+    monkeypatch.setattr(
+        service,
+        "place_option_orders_by_budget",
+        lambda **kwargs: calls.append(kwargs) or {
+            "status": "SUCCESS",
+            "selected_instrument": {"trading_symbol": "NIFTY 25950 CE"},
+            "budget_range": {"min": 60, "max": 70},
+            "successful_orders": 1,
+            "failed_orders": 0,
+            "placement_results": [],
+        },
+    )
+    result = service.run_daily_index_signal_auto_trade(now=RUN_AT, state_collection=FakeCollection())
+    assert result["signals"]["INDEX"]["eligible"] is True
+    assert result["signals"]["INDEX"]["signal_type"] == "BEARISH"
+    assert result["signals"]["CE"]["eligible"] is True
+    assert result["signals"]["PE"]["eligible"] is True
+    assert result["decision"]["option_type"] == "CE"
+    assert calls[0]["option_type"] == "CE"
+
+
+def test_index_signal_outside_index_window_is_reported_as_previous_but_not_required():
+    index_signal = signal("BULLISH", "2026-11-30T15:19:00+05:30")
+    evaluated = service._evaluate_underlying(
+        payload(None, None, index_signal), trade_date=RUN_AT.date(), now=RUN_AT,
+        window_start=service.time(15, 20, 10), window_end=service.time(15, 29, 10),
+    )
+    assert evaluated["signal_type"] == "BULLISH"
+    assert evaluated["eligible"] is False
+    assert evaluated["freshness"] == "PREVIOUS"
+    assert evaluated["reason"] == "OUTSIDE_SIGNAL_WINDOW"
+
+
+def test_confirmation_time_respects_both_configured_windows():
+    index_start, index_end = service.time(15, 20, 10), service.time(15, 29, 10)
+    option_start, option_end = service.time(15, 30, 10), service.time(15, 39, 10)
+    for stamp, start, end in (
+        ("2026-11-30T15:19:10+05:30", index_start, index_end),
+        ("2026-11-30T15:28:10+05:30", index_start, index_end),
+        ("2026-11-30T15:29:10+05:30", option_start, option_end),
+        ("2026-11-30T15:38:10+05:30", option_start, option_end),
+    ):
+        result = service._evaluate_signal(
+            "TEST", signal("BULLISH", stamp), trade_date=RUN_AT.date(), now=RUN_AT,
+            window_start=start, window_end=end,
+        )
+        assert result["eligible"] is True
+
+
+def test_15_39_candle_is_not_confirmed_by_15_39_10_run():
+    not_yet_closed = service._evaluate_signal(
+        "CE", signal("BULLISH", "2026-11-30T15:39:00+05:30"),
+        trade_date=RUN_AT.date(), now=RUN_AT,
+        window_start=service.time(15, 30, 10), window_end=service.time(15, 39, 10),
+    )
+    assert not_yet_closed["eligible"] is False
+    assert not_yet_closed["freshness"] == "UNVERIFIED"
+    assert not_yet_closed["reason"] == "SIGNAL_NOT_YET_CONFIRMED"
+
+
+def test_missing_or_unavailable_index_signal_is_reported_separately():
+    no_signal = service._evaluate_underlying(
+        payload(None, None), trade_date=RUN_AT.date(), now=RUN_AT,
+        window_start=service.time(15, 20, 10), window_end=service.time(15, 29, 10),
+    )
+    unavailable = service._evaluate_underlying(
+        payload(None, None, index_status="UNAVAILABLE"), trade_date=RUN_AT.date(), now=RUN_AT,
+        window_start=service.time(15, 20, 10), window_end=service.time(15, 29, 10),
+    )
+    assert no_signal["freshness"] == "NO_SIGNAL"
+    assert unavailable["freshness"] == "UNAVAILABLE"

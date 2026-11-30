@@ -7,7 +7,7 @@ loaded from MongoDB by the existing order service.
 """
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from html import escape
 from typing import Any
 from uuid import uuid4
@@ -20,8 +20,10 @@ from core.config import (
     BUGDET_MIN,
     INDEX_SIGNAL_AUTO_TRADE_ENABLED,
     INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY,
-    INDEX_SIGNAL_AUTO_TRADE_WINDOW_END,
-    INDEX_SIGNAL_AUTO_TRADE_WINDOW_START,
+    INDEX_SIGNAL_AUTO_TRADE_INDEX_WINDOW_END,
+    INDEX_SIGNAL_AUTO_TRADE_INDEX_WINDOW_START,
+    INDEX_SIGNAL_AUTO_TRADE_OPTION_WINDOW_END,
+    INDEX_SIGNAL_AUTO_TRADE_OPTION_WINDOW_START,
     TRADING_ENABLED,
     TIMEZONE,
     UPSTOX_SANDBOX,
@@ -52,58 +54,64 @@ def _parse_signal_timestamp(value: Any) -> datetime | None:
     return parsed.replace(tzinfo=tz) if parsed.tzinfo is None else parsed.astimezone(tz)
 
 
-def _signal_window() -> tuple[time, time]:
+def _signal_window(start_value: str, end_value: str, *, instrument_label: str) -> tuple[time, time]:
     try:
-        start = time.fromisoformat(INDEX_SIGNAL_AUTO_TRADE_WINDOW_START)
-        end = time.fromisoformat(INDEX_SIGNAL_AUTO_TRADE_WINDOW_END)
+        start = time.fromisoformat(start_value)
+        end = time.fromisoformat(end_value)
     except ValueError as exc:
-        raise ValueError("Signal window settings must use valid HH:MM:SS values.") from exc
+        raise ValueError(f"{instrument_label} signal-window settings must use valid HH:MM:SS values.") from exc
     if start > end:
-        raise ValueError("Signal window start must not be later than its end.")
+        raise ValueError(f"{instrument_label} signal-window start must not be later than its end.")
     return start, end
 
 
-def _evaluate_leg(
-    side: str,
-    payload: dict[str, Any],
-    *,
-    trade_date,
-    now: datetime,
-    window_start: time,
-    window_end: time,
-) -> dict[str, Any]:
-    contracts = payload.get("contracts") or {}
-    leg = contracts.get(side) if isinstance(contracts, dict) else None
-    leg = leg if isinstance(leg, dict) else {}
-    raw = leg.get("last_signal")
-    raw = raw if isinstance(raw, dict) else {}
-
+def _evaluate_signal(instrument: str, raw_signal: Any, *, trade_date, now: datetime, window_start: time, window_end: time) -> dict[str, Any]:
+    raw = raw_signal if isinstance(raw_signal, dict) else {}
     signal_type = str(raw.get("signal_type") or "").strip().upper()
     timestamp = _parse_signal_timestamp(raw.get("time"))
+    # Supertrend timestamps identify the one-minute candle OPEN. A signal is
+    # confirmed when that candle closes one minute later; filter by that time.
+    confirmed_at = timestamp + timedelta(minutes=1) if timestamp else None
     result = {
-        "option_type": side,
+        "instrument": instrument,
+        "option_type": instrument if instrument in {"CE", "PE"} else None,
         "signal_type": signal_type if signal_type in {"BULLISH", "BEARISH"} else None,
         "price": raw.get("price"),
         "time": timestamp.isoformat(timespec="seconds") if timestamp else raw.get("time"),
+        "confirmed_at": confirmed_at.isoformat(timespec="seconds") if confirmed_at else None,
         "eligible": False,
-        "reason": None,
+        "freshness": "NO_SIGNAL",
+        "reason": "NO_SIGNAL_AVAILABLE",
     }
-
     if signal_type not in {"BULLISH", "BEARISH"}:
-        result["reason"] = "NO_SIGNAL"
-    elif timestamp is None:
-        result["reason"] = "INVALID_OR_MISSING_SIGNAL_TIME"
-    elif timestamp.date() != trade_date:
-        result["reason"] = "SIGNAL_NOT_FROM_TODAY"
-    elif timestamp > now:
-        result["reason"] = "SIGNAL_TIMESTAMP_IN_FUTURE"
-    elif not (window_start <= timestamp.time().replace(tzinfo=None) <= window_end):
-        result["reason"] = "OUTSIDE_SIGNAL_WINDOW"
+        return result
+    if timestamp is None:
+        result.update({"freshness": "UNVERIFIED", "reason": "INVALID_OR_MISSING_SIGNAL_TIME"})
+    elif confirmed_at > now:
+        result.update({"freshness": "UNVERIFIED", "reason": "SIGNAL_NOT_YET_CONFIRMED"})
+    elif confirmed_at.date() != trade_date:
+        result.update({"freshness": "PREVIOUS", "reason": "SIGNAL_NOT_FROM_TODAY"})
+    elif not (window_start <= confirmed_at.time().replace(tzinfo=None) <= window_end):
+        result.update({"freshness": "PREVIOUS", "reason": "OUTSIDE_SIGNAL_WINDOW"})
     else:
-        result["eligible"] = True
-        result["reason"] = "FRESH_SIGNAL"
+        result.update({"eligible": True, "freshness": "FRESH", "reason": "FRESH_SIGNAL"})
     return result
 
+
+def _evaluate_leg(side: str, payload: dict[str, Any], *, trade_date, now: datetime, window_start: time, window_end: time) -> dict[str, Any]:
+    contracts = payload.get("contracts") or {}
+    leg = contracts.get(side) if isinstance(contracts, dict) else None
+    leg = leg if isinstance(leg, dict) else {}
+    return _evaluate_signal(side, leg.get("last_signal"), trade_date=trade_date, now=now, window_start=window_start, window_end=window_end)
+
+
+def _evaluate_underlying(payload: dict[str, Any], *, trade_date, now: datetime, window_start: time, window_end: time) -> dict[str, Any]:
+    underlying = payload.get("underlying")
+    underlying = underlying if isinstance(underlying, dict) else {}
+    result = _evaluate_signal("INDEX", underlying.get("last_signal"), trade_date=trade_date, now=now, window_start=window_start, window_end=window_end)
+    if underlying.get("supertrend_status") == "UNAVAILABLE":
+        result.update({"eligible": False, "freshness": "UNAVAILABLE", "reason": underlying.get("supertrend_error") or "INDEX_CANDLE_DATA_UNAVAILABLE"})
+    return result
 
 def _select_option_side(ce: dict[str, Any], pe: dict[str, Any]) -> tuple[str | None, str]:
     """Return a side only for clear bullish option-premium direction."""
@@ -138,10 +146,10 @@ def _snapshot(payload: dict[str, Any], signals: dict[str, Any]) -> dict[str, Any
         }
     return {
         "underlying": payload.get("underlying") if isinstance(payload.get("underlying"), dict) else {},
+        "underlying_signal": signals.get("INDEX"),
         "expiry_used": payload.get("expiry_used"),
         "contracts": compact,
     }
-
 
 def _order_ids(execution: dict[str, Any]) -> list[str]:
     result: list[str] = []
@@ -156,58 +164,56 @@ def _order_ids(execution: dict[str, Any]) -> list[str]:
     return result
 
 
-def _telegram_message(
-    *,
-    now: datetime,
-    status: str,
-    signals: dict[str, Any] | None = None,
-    snapshot: dict[str, Any] | None = None,
-    decision: dict[str, Any] | None = None,
-    execution: dict[str, Any] | None = None,
-    note: str | None = None,
-    error: str | None = None,
-) -> str:
+def _telegram_message(*, now: datetime, status: str, signals: dict[str, Any] | None = None, snapshot: dict[str, Any] | None = None, decision: dict[str, Any] | None = None, execution: dict[str, Any] | None = None, note: str | None = None, error: str | None = None) -> str:
     def safe(value: Any) -> str:
         return escape(str(value if value not in (None, "") else "—"))
 
     signals, snapshot = signals or {}, snapshot or {}
     decision, execution = decision or {}, execution or {}
     underlying = snapshot.get("underlying") or {}
+    index_signal = signals.get("INDEX") or {}
     ce, pe = signals.get("CE") or {}, signals.get("PE") or {}
 
-    def leg_line(leg: dict[str, Any]) -> str:
-        kind = leg.get("signal_type")
+    def signal_line(label: str, signal: dict[str, Any]) -> str:
+        kind = signal.get("signal_type")
         icon = "🟢" if kind == "BULLISH" else "🔴" if kind == "BEARISH" else "⚪"
-        price = f"₹{leg['price']}" if leg.get("price") is not None else "—"
-        return (
-            f"{icon} <b>{safe(leg.get('option_type'))}</b> · {safe(kind or 'NO SIGNAL')}"
-            f" · {safe(price)} · {safe(leg.get('time'))}"
-            f" · <i>{safe(leg.get('reason') or 'not evaluated')}</i>"
-        )
+        price = f"₹{signal['price']}" if signal.get("price") is not None else "—"
+        freshness = signal.get("freshness") or "NOT_EVALUATED"
+        confirmed_at = signal.get("confirmed_at") or signal.get("time") or "—"
+        return f"{icon} <b>{safe(label)}</b> · {safe(kind or 'NO SIGNAL')} · <b>{safe(freshness)}</b> · {safe(price)} · Confirmed {safe(confirmed_at)}"
 
+    index_label = underlying.get("symbol") or underlying.get("instrument_key") or "Underlying index"
     lines = [
-        "🧭 <b>NIFTY SUPERTREND AUTO-EXECUTION</b>",
+        "🧭 <b>DAILY SUPERTREND SIGNAL REPORT</b>",
         "━━━━━━━━━━━━━━━━━━━━",
         f"📅 <b>Date:</b> {safe(now.date().isoformat())}",
         f"⏱ <b>Evaluation:</b> {safe(now.strftime('%H:%M:%S'))} IST",
-        f"📍 <b>Status:</b> {safe(status)}",
+        f"📍 <b>Task status:</b> {safe(status)}",
+        "",
+        "📊 <b>MARKET SNAPSHOT</b>",
+        f"Underlying: <b>{safe(index_label)}</b>",
+        f"Spot: <b>{safe(underlying.get('spot_price'))}</b>",
+        f"ATM strike: <b>{safe(underlying.get('normalized_strike'))}</b>",
+        f"Expiry: <b>{safe(snapshot.get('expiry_used'))}</b>",
+        "",
+        "🔎 <b>LATEST SUPERTREND SIGNALS</b>",
+        signal_line(index_label, index_signal),
+        signal_line("ATM CE", ce),
+        signal_line("ATM PE", pe),
+        "",
+        "ℹ️ Index signal is informational only. Order execution is decided exclusively by fresh CE/PE signals.",
     ]
-    if snapshot:
-        lines.extend([
-            "",
-            "📊 <b>MARKET SNAPSHOT</b>",
-            f"Spot: <b>{safe(underlying.get('spot_price'))}</b>",
-            f"ATM strike: <b>{safe(underlying.get('normalized_strike'))}</b>",
-            f"Expiry: <b>{safe(snapshot.get('expiry_used'))}</b>",
-        ])
-    if signals:
-        lines.extend(["", "🔎 <b>CONFIRMED SIGNALS</b>", leg_line(ce), leg_line(pe)])
     if decision:
+        windows = decision.get("signal_windows") or {}
+        index_window = windows.get("index") or {}
+        option_window = windows.get("options") or {}
         lines.extend([
             "",
-            "🧠 <b>DECISION</b>",
+            "🧠 <b>OPTION EXECUTION DECISION</b>",
             f"Selected side: <b>{safe(decision.get('option_type') or 'NO TRADE')}</b>",
             f"Rule: {safe(decision.get('rule'))}",
+            f"Index window: {safe(index_window.get('start'))}–{safe(index_window.get('end'))} IST",
+            f"Option window: {safe(option_window.get('start'))}–{safe(option_window.get('end'))} IST",
         ])
     if execution:
         selected = execution.get("selected_instrument") or {}
@@ -225,12 +231,8 @@ def _telegram_message(
         lines.extend(["", f"ℹ️ {safe(note)}"])
     if error:
         lines.extend(["", f"❌ <b>Error:</b> {safe(error[:600])}"])
-    lines.extend([
-        "━━━━━━━━━━━━━━━━━━━━",
-        f"Environment: <b>{'SANDBOX' if UPSTOX_SANDBOX else 'LIVE'}</b>",
-    ])
+    lines.extend(["━━━━━━━━━━━━━━━━━━━━", f"Environment: <b>{'SANDBOX' if UPSTOX_SANDBOX else 'LIVE'}</b>"])
     return "\n".join(lines)
-
 
 def _persist_outcome(collection: Any, *, trade_date: str, run_id: str, outcome: dict[str, Any]) -> None:
     """Update the claimed daily record. Never release the claim after an attempt."""
@@ -313,32 +315,58 @@ def run_daily_index_signal_auto_trade(
     execution: dict[str, Any] = {}
 
     try:
-        window_start, window_end = _signal_window()
+        index_window_start, index_window_end = _signal_window(
+            INDEX_SIGNAL_AUTO_TRADE_INDEX_WINDOW_START,
+            INDEX_SIGNAL_AUTO_TRADE_INDEX_WINDOW_END,
+            instrument_label="underlying index",
+        )
+        option_window_start, option_window_end = _signal_window(
+            INDEX_SIGNAL_AUTO_TRADE_OPTION_WINDOW_START,
+            INDEX_SIGNAL_AUTO_TRADE_OPTION_WINDOW_END,
+            instrument_label="option",
+        )
         payload = get_index_ce_pe_supertrend(INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY)
         if not isinstance(payload, dict) or payload.get("status") != "SUCCESS":
-            raise RuntimeError("Index Supertrend service did not return status=SUCCESS.")
+            raise RuntimeError("Index/option Supertrend service did not return status=SUCCESS.")
 
         signals = {
-            side: _evaluate_leg(
-                side,
+            "INDEX": _evaluate_underlying(
                 payload,
                 trade_date=local_now.date(),
                 now=local_now,
-                window_start=window_start,
-                window_end=window_end,
-            )
-            for side in ("CE", "PE")
+                window_start=index_window_start,
+                window_end=index_window_end,
+            ),
+            **{
+                side: _evaluate_leg(
+                    side,
+                    payload,
+                    trade_date=local_now.date(),
+                    now=local_now,
+                    window_start=option_window_start,
+                    window_end=option_window_end,
+                )
+                for side in ("CE", "PE")
+            },
         }
         snapshot = _snapshot(payload, signals)
+        # The underlying index is deliberately excluded from order selection.
         selected_side, rule = _select_option_side(signals["CE"], signals["PE"])
         decision = {
             "option_type": selected_side,
             "rule": rule,
-            "signal_window": {
-                "start": INDEX_SIGNAL_AUTO_TRADE_WINDOW_START,
-                "end": INDEX_SIGNAL_AUTO_TRADE_WINDOW_END,
+            "signal_windows": {
+                "index": {
+                    "start": INDEX_SIGNAL_AUTO_TRADE_INDEX_WINDOW_START,
+                    "end": INDEX_SIGNAL_AUTO_TRADE_INDEX_WINDOW_END,
+                },
+                "options": {
+                    "start": INDEX_SIGNAL_AUTO_TRADE_OPTION_WINDOW_START,
+                    "end": INDEX_SIGNAL_AUTO_TRADE_OPTION_WINDOW_END,
+                },
                 "timezone": TIMEZONE,
             },
+            "execution_basis": "FRESH_CE_PE_SIGNALS_ONLY",
         }
 
         if selected_side is None:
