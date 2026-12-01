@@ -104,3 +104,60 @@ def test_arbitration_prefers_existing_index_or_when_priority_is_equal():
     assert winner["source"] == "index_or"
     assert len(winner["simultaneous_touches"]) == 1
     assert winner["simultaneous_touches"][0]["source"] == "nifty_option_pivot"
+
+
+
+def test_backfill_finds_option_touch_on_historical_minute():
+    from services.isolation_backfill_service import IsolationBackfillService
+
+    class FakeOptionService:
+        _monitors = {
+            "NSE_FO|22100CE": {
+                "candles": [{
+                    "timestamp": "2026-12-01T09:16:00+05:30",
+                    "close": 130.0,
+                }]
+            }
+        }
+
+        def detect_historical_touches(self, minute):
+            if minute != "2026-12-01T09:16:00+05:30":
+                return []
+            return [{
+                "index_key": "NSE_INDEX|Nifty 50",
+                "canonical": "NIFTY",
+                "side": "R3",
+                "trigger_level": 130.0,
+                "trigger_level_name": "R3",
+                "trigger_value": 130.0,
+                "index_ltp_at_touch": 130.0,
+                "detected_at": minute,
+                "source": "nifty_option_pivot",
+                "trigger_instrument_key": "NSE_FO|22100CE",
+            }]
+
+    class FakeDetector:
+        def detect(self, index_key, close, levels):
+            return None
+
+    class FakeIsolationService:
+        option_pivot_touches = FakeOptionService()
+        detector = FakeDetector()
+
+    backfill = IsolationBackfillService.__new__(IsolationBackfillService)
+    backfill.iso = FakeIsolationService()
+
+    candles = {
+        "NSE_INDEX|Nifty 50": [
+            {"timestamp": "2026-12-01T09:16:00+05:30", "close": 22050.0}
+        ]
+    }
+    result = backfill._find_first_touch(
+        candles,
+        {"NSE_INDEX|Nifty 50": {"canonical": "NIFTY", "levels": {}}},
+    )
+
+    assert result is not None
+    assert result["minute"] == "2026-12-01T09:16:00+05:30"
+    assert result["winner"]["source"] == "nifty_option_pivot"
+    assert result["winner"]["nifty_ltp_at_touch"] == 22050.0
