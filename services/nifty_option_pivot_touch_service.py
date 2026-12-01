@@ -82,6 +82,24 @@ class NiftyOptionPivotTouchService:
                 instrument_key = instrument.get("instrument_key")
                 if not instrument_key:
                     raise InstrumentSearchError(f"No instrument_key for {strike} {option_type}")
+                # The search client's final ATM fallback can be broader than
+                # the requested strike. Never silently monitor a different
+                # contract: validate the actual provider result before history.
+                try:
+                    actual_strike = float(instrument.get("strike_price"))
+                except (TypeError, ValueError):
+                    actual_strike = None
+                actual_type = (instrument.get("instrument_type") or "").upper()
+                if (
+                    actual_strike is None
+                    or abs(actual_strike - float(strike)) > 1e-6
+                    or actual_type != option_type
+                ):
+                    raise InstrumentSearchError(
+                        "Search returned a mismatched option contract: "
+                        f"requested={strike} {option_type}, "
+                        f"received={instrument.get('strike_price')} {actual_type}"
+                    )
                 candles = self.fetcher.fetch_intraday_candles(instrument_key)
                 first = pick_first_candle(candles)
                 if not first:
