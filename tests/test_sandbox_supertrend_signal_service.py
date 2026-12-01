@@ -84,6 +84,10 @@ def test_first_bullish_signal_targets_its_own_instrument_and_saves_once(tmp_path
     assert "same minute" in saved["first_signal"]["eligibility_reason"]
     assert saved["signal_selection"]["isolation_time_ist"] == "2026-11-27T09:30:40+05:30"
     assert saved["target"]["entry_price"] == 250.0
+    assert saved["market_prices"]["isolated"]["ltp"] == 250.0
+    assert saved["market_prices"]["opposite"]["ltp"] == 120.0
+    assert saved["market_prices"]["isolated"]["stale"] is False
+    assert saved["market_prices"]["opposite"]["stale"] is False
     assert saved["calculation"]["target_price"] == 310.0
     assert saved["calculation"]["stop_loss"] == 175.0
     assert saved["execution"]["order_placed"] is False
@@ -242,3 +246,57 @@ def test_first_eligible_signal_stays_locked_while_waiting_for_live_price(tmp_pat
     )
     assert result["state"] == "processed"
     assert result["target_instrument_key"] == "NSE_FO|222"
+
+
+
+def test_group_notification_includes_live_ltp_for_both_option_legs(monkeypatch):
+    from sandbox_services import supertrend_signal_service as module
+
+    captured = {}
+    monkeypatch.setattr(
+        module,
+        "send_isolation_notifications",
+        lambda group, private: captured.update(group=group, private=private) or True,
+    )
+    service = SandboxSupertrendSignalService()
+    document = {
+        "interval": "1m",
+        "first_signal": {
+            "signal": "buy",
+            "confirmed_time": "2026-11-27T09:31:00+05:30",
+        },
+        "signal_selection": {
+            "isolation_time_ist": "2026-11-27T09:30:40+05:30",
+            "eligible_signal_count": 1,
+            "ignored_pre_isolation_signal_count": 0,
+        },
+        "signal_source": {"trading_symbol": "NIFTY 26000 CE"},
+        "instruments": {
+            "isolated": {
+                "instrument_key": "NSE_FO|111",
+                "trading_symbol": "NIFTY 26000 CE",
+            },
+            "opposite": {
+                "instrument_key": "NSE_FO|222",
+                "trading_symbol": "NIFTY 26000 PE",
+            },
+        },
+        "market_prices": {
+            "isolated": {"ltp": 250.0, "stale": False},
+            "opposite": {"ltp": 120.5, "stale": True},
+        },
+        "target": {"leg_role": "isolated", "trading_symbol": "NIFTY 26000 CE"},
+        "calculation": {
+            "nearest_support": None,
+            "stop_loss_basis": "30_percent_fallback_no_valid_support_below_entry",
+            "target_offset": 40,
+            "target_band": "entry <= 100",
+        },
+    }
+
+    assert service._notify(document) is True
+    group_message = captured["group"]
+    assert "LTP:</b> ₹250.00" in group_message
+    assert "LTP:</b> ₹120.50 (stale)" in group_message
+    assert "NIFTY 26000 CE" in group_message
+    assert "NIFTY 26000 PE" in group_message
