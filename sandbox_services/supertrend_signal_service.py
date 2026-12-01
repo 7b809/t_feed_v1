@@ -283,6 +283,26 @@ class SandboxSupertrendSignalService:
                 self._status[f"{isolation_id}|{interval}"] = state
                 return state
 
+            # Capture a current live quote for both option legs for the group alert.
+            # Reuse the selected leg's already-validated quote so the entry and
+            # displayed LTP for that leg refer to the same market-feed update.
+            market_prices = {}
+            for role, leg in legs.items():
+                instrument_key = str(leg.get("instrument_key") or "")
+                quote = (
+                    live_quote
+                    if instrument_key == target_key
+                    else self._get_live_quote(ltp_provider, instrument_key)
+                )
+                market_prices[role] = {
+                    "instrument_key": instrument_key,
+                    "ltp": _number(quote.get("ltp")),
+                    "stale": bool(quote.get("stale", False)),
+                    "age_seconds": quote.get("age_seconds"),
+                    "received_at": quote.get("received_at"),
+                    "reason": quote.get("reason"),
+                }
+
             pivot_doc = self._load_pivot_levels(trade_date, target_role, target_key, interval)
             plan = self.calculate_plan(
                 entry=entry,
@@ -319,6 +339,7 @@ class SandboxSupertrendSignalService:
                     "entry_price_source": "live_market_feed",
                     "entry_price_received_at_ist": live_quote.get("received_at"),
                 },
+                "market_prices": market_prices,
                 "calculation": plan,
                 "decision": {
                     "rule": (
@@ -534,8 +555,18 @@ class SandboxSupertrendSignalService:
         chart_links = format_option_chart_links(isolated, opposite)
         chart_section = ["", "📊 <b>OPTION CHARTS</b>", *chart_links] if chart_links else []
 
-        # Group-safe summary: deliberately excludes strategy rules, confirmation
-        # price, selected target leg, entry, stop, target and pivot information.
+        # Group-safe summary includes only current market-feed LTPs for both
+        # contracts; the private plan's entry/SL/target and pivot details stay private.
+        market_prices = document.get("market_prices") or {}
+
+        def _group_ltp(role):
+            quote = market_prices.get(role) or {}
+            price = self._fmt(quote.get("ltp"))
+            if price == "—":
+                return "Unavailable"
+            stale_suffix = " (stale)" if quote.get("stale") else ""
+            return f"₹{price}{stale_suffix}"
+
         group_message = "\n".join([
             "🔔 <b>SUPERTREND SIGNAL DETECTED</b>",
             f"<b>Interval:</b> {html.escape(str(document.get('interval') or '—'))}",
@@ -543,8 +574,8 @@ class SandboxSupertrendSignalService:
             f"<b>Signal time:</b> <code>{html.escape(str(signal_time or '—'))}</code>",
             f"<b>Signal instrument:</b> <code>{html.escape(str(source_symbol))}</code>",
             "",
-            f"🟢 <b>Isolated:</b> <code>{html.escape(str(isolated_symbol))}</code>",
-            f"🔴 <b>Opposite:</b> <code>{html.escape(str(opposite_symbol))}</code>",
+            f"🟢 <b>Isolated:</b> <code>{html.escape(str(isolated_symbol))}</code> · <b>LTP:</b> {_group_ltp('isolated')}",
+            f"🔴 <b>Opposite:</b> <code>{html.escape(str(opposite_symbol))}</code> · <b>LTP:</b> {_group_ltp('opposite')}",
             *chart_section,
         ])
 
