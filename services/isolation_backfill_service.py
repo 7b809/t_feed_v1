@@ -159,7 +159,9 @@ class IsolationBackfillService:
                 "continuing with four-index OR backfill"
             )
 
-        first_touch = self._find_first_touch(index_candles, pivot_levels)
+        first_touch = self._find_first_touch(
+            index_candles, pivot_levels, option_service=option_service
+        )
         if not first_touch:
             logger.info(
                 "Backfill: no historical touch found in today's session"
@@ -303,9 +305,11 @@ class IsolationBackfillService:
         return result
 
     def _find_first_touch(
-        self, index_candles: dict, pivot_levels: dict
+        self, index_candles: dict, pivot_levels: dict,
+        option_service=None,
     ) -> Optional[dict]:
         """Walk minutes ascending; return first minute with any touch."""
+        option_service = option_service or self.iso.option_pivot_touches
         minute_set: set[str] = set()
         for candles in index_candles.values():
             for candle in candles:
@@ -357,11 +361,6 @@ class IsolationBackfillService:
                         "Backfill: option-pivot touch detection failed at %s",
                         minute,
                     )
-            except Exception:
-                logger.exception(
-                    "Backfill: option-pivot touch detection failed at %s",
-                    minute,
-                )
             if candidates:
                 winner = arbitrate_touches(candidates)
                 if winner:
