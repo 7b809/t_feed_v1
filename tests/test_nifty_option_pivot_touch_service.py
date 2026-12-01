@@ -42,6 +42,8 @@ def test_prepare_builds_r3_and_s3_ce_pe_monitors():
     }
     assert all(item["levels"]["R3"] == 130.0 for item in monitors)
     assert all(item["levels"]["S3"] == 70.0 for item in monitors)
+    assert all(item["levels"]["R3_Threshold"] == 125.0 for item in monitors)
+    assert all(item["levels"]["S3_Threshold"] == 75.0 for item in monitors)
 
 
 def test_option_touch_contains_source_and_trigger_contract_metadata():
@@ -52,7 +54,10 @@ def test_option_touch_contains_source_and_trigger_contract_metadata():
             "instrument_type": "CE",
             "strike_price": 22100,
         },
-        "levels": {"R3": 130.0, "S3": 70.0},
+        "levels": {
+            "R3": 130.0, "S3": 70.0,
+            "R3_Threshold": 125.0, "S3_Threshold": 75.0,
+        },
         "first_candle": {"high": 110.0, "low": 90.0},
         "references": [{
             "reference_level_name": "R3",
@@ -61,7 +66,8 @@ def test_option_touch_contains_source_and_trigger_contract_metadata():
     }
 
     touch = NiftyOptionPivotTouchService._make_touch(
-        monitor, 130.0, detected_at="2026-12-01T10:00:00+05:30"
+        monitor, 125.0, detected_at="2026-12-01T10:00:00+05:30",
+        underlying_ltp=22050.0,
     )
 
     assert touch is not None
@@ -71,6 +77,10 @@ def test_option_touch_contains_source_and_trigger_contract_metadata():
     assert touch["trigger_instrument_key"] == "NSE_FO|22100CE"
     assert touch["trigger_trading_symbol"] == "NIFTY 22100 CE"
     assert touch["trigger_strike"] == 22100
+    assert touch["trigger_level"] == 125.0
+    assert touch["trigger_level_name"] == "R3_Threshold"
+    assert touch["trigger_instrument_ltp"] == 125.0
+    assert touch["index_ltp_at_touch"] == 22050.0
 
 
 def test_invalid_or_non_positive_option_ltp_does_not_trigger():
