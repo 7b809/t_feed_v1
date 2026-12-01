@@ -64,6 +64,7 @@ from services.touch_arbitration_service import arbitrate_touches
 from services.isolated_archive_service import IsolatedArchiveService
 from services.isolated_feed_manager import start_isolated_feeds
 from services.isolated_pivot_manager import start_isolated_pivot_capture
+from services.nifty_option_pivot_touch_service import NiftyOptionPivotTouchService
 from services.isolation_telegram_service import notify_isolation_created
 
 logger = get_logger(__file__)
@@ -83,6 +84,9 @@ class IsolationService:
         self.access_token = access_token
         self.detector = IndexTouchDetector()
         self.search = InstrumentSearchService(access_token)
+        self.option_pivot_touches = NiftyOptionPivotTouchService(
+            access_token, self.search
+        )
         self.trend = NiftyTrendService(access_token)
         self.repo = IsolationRepository()
         self.archive = IsolatedArchiveService()
@@ -116,14 +120,14 @@ class IsolationService:
             return None
 
         health = feed.get_health()
-        touches = self._detect_touches(pivot_levels, health)
+        touches = self._detect_touches(pivot_levels, health, feed)
         if not touches:
             return None
 
         now_ts = time.time()
         new_touches: list[dict] = []
         for t in touches:
-            key = f"{t['canonical']}_{t['side']}"
+            key = self._touch_key(t)
             if key in self._processed_touches:
                 continue
             retry_after = self._retry_cooldown.get(key, 0.0)
@@ -140,8 +144,9 @@ class IsolationService:
         # lines per touch per minute.
         for t in new_touches:
             logger.info(
-                "Touch detected: %s/%s at %s (LTP=%.2f vs level=%.2f)",
-                t["canonical"], t["side"], t["trigger_level_name"],
+                "Touch detected: %s/%s source=%s instrument=%s at %s (LTP=%.2f vs level=%.2f)",
+                t["canonical"], t["side"], t.get("source", "index_or"),
+                t.get("trigger_trading_symbol") or t.get("index_key"), t["trigger_level_name"],
                 t["index_ltp_at_touch"], t["trigger_level"],
             )
 
@@ -156,7 +161,7 @@ class IsolationService:
         if record is not None:
             # Success — mark the touch set as permanently consumed.
             for t in new_touches:
-                key = f"{t['canonical']}_{t['side']}"
+                key = self._touch_key(t)
                 self._processed_touches.add(key)
                 self._retry_cooldown.pop(key, None)
         else:
@@ -166,9 +171,9 @@ class IsolationService:
                 key = f"{t['canonical']}_{t['side']}"
                 self._retry_cooldown[key] = retry_at
             logger.warning(
-                "Isolation creation FAILED for winner %s/%s; touches NOT "
+                "Isolation creation FAILED for winner %s/%s source=%s; touches NOT "
                 "marked processed. Retrying in %ds. Touches in cooldown: %s",
-                winner["canonical"], winner["side"],
+                winner["canonical"], winner["side"], winner.get("source", "index_or"),
                 _FAILED_TOUCH_RETRY_SECONDS,
                 sorted(self._retry_cooldown.keys()),
             )
@@ -194,7 +199,9 @@ class IsolationService:
             return {}
         return doc.get("indexes") or {}
 
-    def _detect_touches(self, pivot_levels: dict, health: dict) -> list[dict]:
+    def _detect_touches(
+        self, pivot_levels: dict, health: dict, feed: Optional[MarketFeedService] = None
+    ) -> list[dict]:
         """Return every touch detected against the current feed snapshot.
 
         This method intentionally does **not** log each touch — it is
@@ -216,8 +223,38 @@ class IsolationService:
                 touch["index_ltp_at_touch"] = ltp
                 touch["first_candle"] = payload.get("first_candle")
                 touch["or_levels_at_touch"] = levels
+                touch["source"] = "index_or"
                 touches.append(touch)
+
+        # Additional trigger source: four NIFTY options derived from the
+        # NIFTY index R3/S3 strikes. The original four-index OR checks above
+        # are deliberately preserved and run on every scan.
+        try:
+            nifty_payload = pivot_levels.get(NIFTY_INDEX_KEY)
+            touches.extend(
+                self.option_pivot_touches.detect_live_touches(
+                    nifty_payload, health, feed
+                )
+            )
+        except Exception:
+            logger.exception(
+                "Additional NIFTY option-pivot touch scan failed; "
+                "existing index OR touch scan remains available"
+            )
         return touches
+
+    @staticmethod
+    def _touch_key(touch: dict) -> str:
+        """Use source-aware identities so index and option touches coexist."""
+        if touch.get("source") == "nifty_option_pivot":
+            return "OPTION:{}:{}:{}".format(
+                touch.get("trigger_instrument_key", "unknown"),
+                touch.get("side", "unknown"),
+                touch.get("trigger_level_name", "unknown"),
+            )
+        return "INDEX:{}:{}".format(
+            touch.get("canonical", "unknown"), touch.get("side", "unknown")
+        )
 
     # ------------------------------------------------------------------ #
     # Isolation creation (used by live scan and backfill)                #
@@ -513,6 +550,15 @@ class IsolationService:
 
             # Trigger
             "trigger_index": winner["index_key"],
+            "trigger_source": winner.get("source", "index_or"),
+            "trigger_instrument_key": winner.get("trigger_instrument_key"),
+            "trigger_trading_symbol": winner.get("trigger_trading_symbol"),
+            "trigger_option_type": winner.get("trigger_option_type"),
+            "trigger_strike": winner.get("trigger_strike"),
+            "reference_index_level": winner.get("reference_index_level"),
+            "reference_index_level_value": winner.get("reference_index_level_value"),
+            "reference_index_levels": winner.get("reference_index_levels"),
+            "option_pivot_levels_at_touch": winner.get("option_pivot_levels"),
             "trigger_index_canonical": winner["canonical"],
             "trigger_side": winner["side"],
             "trigger_level": winner["trigger_level"],
@@ -584,7 +630,9 @@ class IsolationService:
 
         return {
             "summary": (
-                f"{winner['canonical']} {winner['side']} touch at "
+                f"{winner['canonical']} {winner['side']} touch "
+                f"source={winner.get('source', 'index_or')} "
+                f"instrument={winner.get('trigger_trading_symbol') or winner['index_key']} at "
                 f"{winner['trigger_level_name']}={winner['trigger_level']:.2f} "
                 f"(LTP {winner.get('index_ltp_at_touch', 0):.2f}) "
                 f"→ routed to NIFTY @ {nifty_ltp:.2f} → "
@@ -607,6 +655,13 @@ class IsolationService:
             "trigger_context": {
                 "index_key": winner["index_key"],
                 "canonical": winner["canonical"],
+                "source": winner.get("source", "index_or"),
+                "trigger_instrument_key": winner.get("trigger_instrument_key"),
+                "trigger_trading_symbol": winner.get("trigger_trading_symbol"),
+                "trigger_option_type": winner.get("trigger_option_type"),
+                "trigger_strike": winner.get("trigger_strike"),
+                "reference_index_levels": winner.get("reference_index_levels"),
+                "option_pivot_levels": winner.get("option_pivot_levels"),
                 "side": winner["side"],
                 "level_name": winner["trigger_level_name"],
                 "level_value": winner["trigger_level"],
