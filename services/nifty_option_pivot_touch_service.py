@@ -135,10 +135,15 @@ class NiftyOptionPivotTouchService:
             feed.subscribe([key for key in keys if key])
 
         quotes = (health or {}).get("instruments") or {}
+        nifty_ltp = (quotes.get(NIFTY_INDEX_KEY) or {}).get("ltp")
         touches = []
         for monitor in monitors:
             key = (monitor.get("instrument") or {}).get("instrument_key")
-            touch = self._make_touch(monitor, (quotes.get(key) or {}).get("ltp"))
+            touch = self._make_touch(
+                monitor,
+                (quotes.get(key) or {}).get("ltp"),
+                underlying_ltp=nifty_ltp,
+            )
             if touch:
                 touches.append(touch)
         return touches
@@ -167,7 +172,12 @@ class NiftyOptionPivotTouchService:
         return None
 
     @staticmethod
-    def _make_touch(monitor: dict, ltp: Any, detected_at: str | None = None) -> dict | None:
+    def _make_touch(
+        monitor: dict,
+        ltp: Any,
+        detected_at: str | None = None,
+        underlying_ltp: Any = None,
+    ) -> dict | None:
         try:
             price = float(ltp)
         except (TypeError, ValueError):
@@ -188,6 +198,14 @@ class NiftyOptionPivotTouchService:
         instrument = monitor.get("instrument") or {}
         references = monitor.get("references") or []
         primary = references[0] if references else {}
+        try:
+            underlying_price = (
+                float(underlying_ltp) if underlying_ltp is not None else None
+            )
+            if underlying_price is not None and underlying_price <= 0:
+                underlying_price = None
+        except (TypeError, ValueError):
+            underlying_price = None
         return {
             "index_key": NIFTY_INDEX_KEY,
             "priority_index_key": NIFTY_INDEX_KEY,
@@ -196,7 +214,8 @@ class NiftyOptionPivotTouchService:
             "trigger_level": float(levels[side]),
             "trigger_level_name": side,
             "trigger_value": price,
-            "index_ltp_at_touch": price,
+            "index_ltp_at_touch": underlying_price,
+            "trigger_instrument_ltp": price,
             "detected_at": detected_at or datetime.now(ZoneInfo(TIMEZONE)).isoformat(),
             "level_ref": dict(levels),
             "first_candle": monitor.get("first_candle"),
