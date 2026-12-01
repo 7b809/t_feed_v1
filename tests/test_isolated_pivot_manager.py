@@ -150,3 +150,48 @@ def test_existing_completed_interval_file_is_not_fetched_again(tmp_path):
     }), encoding="utf-8")
 
     assert service._process_leg(leg, "2026-11-23", 15, target) == "already_present"
+
+
+
+def test_missing_target_candle_is_pending_not_failed(tmp_path):
+    class DelayedFetcher:
+        def fetch_intraday_candles(self, key, unit, interval):
+            if key == "NSE_FO|12345":
+                # The request succeeds, but the target completed candle is not
+                # present in this response yet.
+                return [_candle("2026-11-23T09:14:00+05:30")]
+            return [_candle("2026-11-23T09:15:00+05:30")]
+
+    service = IsolatedPivotLevelsService(
+        "test-token", root=tmp_path, fetcher=DelayedFetcher(),
+        intervals=[15], requests_per_second=0, max_retries=0,
+    )
+    now = datetime(2026, 11, 23, 9, 30, 5, tzinfo=IST)
+    result = service.process_cycle(_record(), now=now)
+
+    interval_result = result["intervals"]["15m"]
+    assert result["state"] == "pending"
+    assert interval_result["computed"] == 1
+    assert interval_result["pending"] == 1
+    assert interval_result["failed"] == 0
+
+
+def test_actual_pivot_processing_exception_remains_failed(tmp_path):
+    class OneLegFailsFetcher:
+        def fetch_intraday_candles(self, key, unit, interval):
+            if key == "NSE_FO|12345":
+                raise RuntimeError("simulated fetch/processing failure")
+            return [_candle("2026-11-23T09:15:00+05:30")]
+
+    service = IsolatedPivotLevelsService(
+        "test-token", root=tmp_path, fetcher=OneLegFailsFetcher(),
+        intervals=[15], requests_per_second=0, max_retries=0,
+    )
+    now = datetime(2026, 11, 23, 9, 30, 5, tzinfo=IST)
+    result = service.process_cycle(_record(), now=now)
+
+    interval_result = result["intervals"]["15m"]
+    assert result["state"] == "partial"
+    assert interval_result["computed"] == 1
+    assert interval_result["failed"] == 1
+    assert interval_result["pending"] == 0
