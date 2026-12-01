@@ -136,6 +136,12 @@ class NiftyOptionPivotTouchService:
 
         quotes = (health or {}).get("instruments") or {}
         nifty_ltp = (quotes.get(NIFTY_INDEX_KEY) or {}).get("ltp")
+        # Isolation routing and the execution-mode snapshot require a valid
+        # underlying spot reference. Do not emit an option touch until it is
+        # available; the next scan retries naturally.
+        if nifty_ltp is None:
+            return []
+
         touches = []
         for monitor in monitors:
             key = (monitor.get("instrument") or {}).get("instrument_key")
