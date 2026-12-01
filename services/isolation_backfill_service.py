@@ -70,6 +70,7 @@ from core.config import (
     BACKFILL_WINDOW_START_HOUR,
     BACKFILL_WINDOW_START_MINUTE,
     INSTRUMENT_KEYS,
+    ISOLATION_BIAS_SOURCE,
     PIVOT_DOC_ID,
     PROJECT_INFO_COLLECTION,
     STRATEGY_RELATIONAL_R3_BIAS,
@@ -176,10 +177,11 @@ class IsolationBackfillService:
         self.last_touch_minute = first_touch["minute"]
 
         logger.warning(
-            "Backfill: RECONSTRUCTING isolation — %s/%s touched at %s "
-            "(index LTP=%.2f vs level=%.2f)",
+            "Backfill: RECONSTRUCTING isolation — %s/%s source=%s touched at %s "
+            "(trigger LTP=%.2f vs level=%.2f)",
             first_touch["winner"]["canonical"],
             first_touch["winner"]["side"],
+            first_touch["winner"].get("source", "index_or"),
             first_touch["minute"],
             first_touch["winner"]["index_ltp_at_touch"],
             first_touch["winner"]["trigger_level"],
@@ -199,7 +201,16 @@ class IsolationBackfillService:
             return None
 
         # Pre-search the instrument so we can try its candle close too
-        bias = self._bias_from_side(first_touch["winner"]["side"])
+        if ISOLATION_BIAS_SOURCE == "trigger_side":
+            bias = self._bias_from_side(first_touch["winner"]["side"])
+        else:
+            # Match IsolationService._create_isolation exactly. Otherwise
+            # backfill may snapshot an option different from the one finally
+            # selected by the configured NIFTY trend strategy.
+            trend_result = self.iso.trend.get_trend(
+                nifty_ltp_at_minute, candles=nifty_candles
+            )
+            bias = trend_result["bias"]
         strike = compute_atm_strike(nifty_ltp_at_minute)
         try:
             instrument = self.iso.search.search_nifty_option_at_strike(
