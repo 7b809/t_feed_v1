@@ -144,8 +144,9 @@ class IsolationBackfillService:
         # Prepare the additional NIFTY option monitors using the same
         # contract resolution and opening-candle pivot calculation as live
         # scanning. A failure here must not disable four-index backfill.
+        option_service = self.iso.option_pivot_touches
         try:
-            option_monitors = self.iso.option_pivot_touches.historical_monitors(
+            option_monitors = option_service.historical_monitors(
                 pivot_levels.get(NIFTY_INDEX_KEY)
             )
             logger.info(
@@ -314,7 +315,6 @@ class IsolationBackfillService:
 
         # Add timestamps from the four NIFTY option histories. This makes
         # option and index triggers compete in one chronological arbitration.
-        option_service = self.iso.option_pivot_touches
         for monitor in option_service._monitors.values():
             for candle in monitor.get("candles") or []:
                 timestamp = candle.get("timestamp")
@@ -341,9 +341,22 @@ class IsolationBackfillService:
                     candidates.append(touch)
 
             # Same option-pivot detector as the live scan, evaluated at the
-            # historical candle close for this minute.
-            try:
-                candidates.extend(option_service.detect_historical_touches(minute))
+            # historical candle close for this minute. Option candidates
+            # require the NIFTY spot close for routing/trend at that timestamp.
+            nifty_close = self._close_at(
+                index_candles.get(NIFTY_INDEX_KEY) or [], minute
+            )
+            if nifty_close is not None:
+                try:
+                    option_touches = option_service.detect_historical_touches(minute)
+                    for option_touch in option_touches:
+                        option_touch["nifty_ltp_at_touch"] = nifty_close
+                    candidates.extend(option_touches)
+                except Exception:
+                    logger.exception(
+                        "Backfill: option-pivot touch detection failed at %s",
+                        minute,
+                    )
             except Exception:
                 logger.exception(
                     "Backfill: option-pivot touch detection failed at %s",
