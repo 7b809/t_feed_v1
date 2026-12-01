@@ -158,7 +158,7 @@ class IsolatedPivotLevelsService:
             target_stamp = latest_completed_candle_start(
                 trade_date, interval, now=now, grace_seconds=self.close_grace_seconds
             )
-            counts = {"computed": 0, "already_present": 0, "failed": 0, "skipped": 0}
+            counts = {"computed": 0, "already_present": 0, "pending": 0, "failed": 0, "skipped": 0}
             summary["intervals"][f"{interval}m"] = {
                 "target_candle_timestamp": target_stamp.isoformat() if target_stamp else None,
                 **counts,
@@ -177,6 +177,8 @@ class IsolatedPivotLevelsService:
                     )
         if any(item["failed"] for item in summary["intervals"].values()):
             summary["state"] = "partial"
+        elif any(item["pending"] for item in summary["intervals"].values()):
+            summary["state"] = "pending"
         logger.info("Isolated pivot cycle completed: %s", summary)
         return summary
 
@@ -225,10 +227,10 @@ class IsolatedPivotLevelsService:
                 )
         if matched is None:
             logger.debug(
-                "Isolated pivot candle not published yet | interval=%dm key=%s target=%s",
+                "Isolated pivot candle pending publication | interval=%dm key=%s target=%s",
                 interval, key, target_stamp.isoformat(),
             )
-            return "failed"
+            return "pending"
         self._save_levels(
             target_path, leg, key, trade_date, interval, target_stamp, matched,
             document_type="rolling_completed_candle",
