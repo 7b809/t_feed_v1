@@ -186,12 +186,18 @@ class NiftyOptionPivotTouchService:
             return None
 
         levels = monitor.get("levels") or {}
-        # Unlike the original index detector (which uses midpoint thresholds),
-        # option triggers use the option contract's own raw R3/S3 values.
-        if levels.get("R3") is not None and price >= float(levels["R3"]):
+        # Apply the same midpoint-threshold semantics as the original
+        # four-index detector, but against this option contract's own OR pivots.
+        r3_threshold = levels.get("R3_Threshold")
+        s3_threshold = levels.get("S3_Threshold")
+        if r3_threshold is not None and price >= float(r3_threshold):
             side = "R3"
-        elif levels.get("S3") is not None and price <= float(levels["S3"]):
+            trigger_level = float(r3_threshold)
+            trigger_level_name = "R3_Threshold"
+        elif s3_threshold is not None and price <= float(s3_threshold):
             side = "S3"
+            trigger_level = float(s3_threshold)
+            trigger_level_name = "S3_Threshold"
         else:
             return None
 
@@ -211,8 +217,8 @@ class NiftyOptionPivotTouchService:
             "priority_index_key": NIFTY_INDEX_KEY,
             "canonical": "NIFTY",
             "side": side,
-            "trigger_level": float(levels[side]),
-            "trigger_level_name": side,
+            "trigger_level": trigger_level,
+            "trigger_level_name": trigger_level_name,
             "trigger_value": price,
             "index_ltp_at_touch": underlying_price,
             "trigger_instrument_ltp": price,
