@@ -141,6 +141,23 @@ class IsolationBackfillService:
             logger.error("Backfill: no index candles available")
             return None
 
+        # Prepare the additional NIFTY option monitors using the same
+        # contract resolution and opening-candle pivot calculation as live
+        # scanning. A failure here must not disable four-index backfill.
+        try:
+            option_monitors = self.iso.option_pivot_touches.historical_monitors(
+                pivot_levels.get(NIFTY_INDEX_KEY)
+            )
+            logger.info(
+                "Backfill: prepared %d NIFTY option-pivot monitor(s)",
+                len(option_monitors),
+            )
+        except Exception:
+            logger.exception(
+                "Backfill: option-pivot monitor preparation failed; "
+                "continuing with four-index OR backfill"
+            )
+
         first_touch = self._find_first_touch(index_candles, pivot_levels)
         if not first_touch:
             logger.info(
@@ -290,8 +307,19 @@ class IsolationBackfillService:
         """Walk minutes ascending; return first minute with any touch."""
         minute_set: set[str] = set()
         for candles in index_candles.values():
-            for c in candles:
-                minute_set.add(c["timestamp"])
+            for candle in candles:
+                timestamp = candle.get("timestamp")
+                if timestamp:
+                    minute_set.add(timestamp)
+
+        # Add timestamps from the four NIFTY option histories. This makes
+        # option and index triggers compete in one chronological arbitration.
+        option_service = self.iso.option_pivot_touches
+        for monitor in option_service._monitors.values():
+            for candle in monitor.get("candles") or []:
+                timestamp = candle.get("timestamp")
+                if timestamp:
+                    minute_set.add(timestamp)
 
         for minute in sorted(minute_set):
             candidates: list[dict] = []
@@ -309,7 +337,18 @@ class IsolationBackfillService:
                     touch["detected_at"] = minute
                     touch["first_candle"] = payload.get("first_candle")
                     touch["or_levels_at_touch"] = levels
+                    touch["source"] = "index_or"
                     candidates.append(touch)
+
+            # Same option-pivot detector as the live scan, evaluated at the
+            # historical candle close for this minute.
+            try:
+                candidates.extend(option_service.detect_historical_touches(minute))
+            except Exception:
+                logger.exception(
+                    "Backfill: option-pivot touch detection failed at %s",
+                    minute,
+                )
             if candidates:
                 winner = arbitrate_touches(candidates)
                 if winner:
