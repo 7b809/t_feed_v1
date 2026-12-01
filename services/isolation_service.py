@@ -168,7 +168,7 @@ class IsolationService:
             # Failure — schedule a retry, do NOT mark as processed.
             retry_at = now_ts + _FAILED_TOUCH_RETRY_SECONDS
             for t in new_touches:
-                key = f"{t['canonical']}_{t['side']}"
+                key = self._touch_key(t)
                 self._retry_cooldown[key] = retry_at
             logger.warning(
                 "Isolation creation FAILED for winner %s/%s source=%s; touches NOT "
