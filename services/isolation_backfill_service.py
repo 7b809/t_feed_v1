@@ -366,6 +366,7 @@ class IsolationBackfillService:
                     option_touches = option_service.detect_historical_touches(minute)
                     for option_touch in option_touches:
                         option_touch["nifty_ltp_at_touch"] = nifty_close
+                        option_touch["index_ltp_at_touch"] = nifty_close
                     candidates.extend(option_touches)
                 except Exception:
                     logger.exception(
