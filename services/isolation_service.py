@@ -147,7 +147,7 @@ class IsolationService:
                 "Touch detected: %s/%s source=%s instrument=%s at %s (LTP=%.2f vs level=%.2f)",
                 t["canonical"], t["side"], t.get("source", "index_or"),
                 t.get("trigger_trading_symbol") or t.get("index_key"), t["trigger_level_name"],
-                t["index_ltp_at_touch"], t["trigger_level"],
+                t.get("trigger_instrument_ltp", t["index_ltp_at_touch"]), t["trigger_level"],
             )
 
         winner = arbitrate_touches(new_touches)
@@ -564,6 +564,7 @@ class IsolationService:
             "trigger_level": winner["trigger_level"],
             "trigger_level_name": winner["trigger_level_name"],
             "trigger_value": winner["trigger_value"],
+            "trigger_instrument_ltp": winner.get("trigger_instrument_ltp"),
             "trigger_priority": winner["priority"],
             "simultaneous_touches": winner.get("simultaneous_touches", []),
             "level_ref": winner.get("level_ref"),
@@ -634,7 +635,8 @@ class IsolationService:
                 f"source={winner.get('source', 'index_or')} "
                 f"instrument={winner.get('trigger_trading_symbol') or winner['index_key']} at "
                 f"{winner['trigger_level_name']}={winner['trigger_level']:.2f} "
-                f"(LTP {winner.get('index_ltp_at_touch', 0):.2f}) "
+                f"(trigger LTP {winner.get('trigger_instrument_ltp', winner.get('index_ltp_at_touch', 0)):.2f}; "
+                f"NIFTY spot {winner.get('index_ltp_at_touch', 0):.2f}) "
                 f"→ routed to NIFTY @ {nifty_ltp:.2f} → "
                 f"trend={trend_result.get('trend')} → bias={bias} → "
                 f"strike={strike} → {instrument.get('trading_symbol')}"
@@ -666,6 +668,7 @@ class IsolationService:
                 "level_name": winner["trigger_level_name"],
                 "level_value": winner["trigger_level"],
                 "index_ltp_at_touch": winner.get("index_ltp_at_touch"),
+                "trigger_instrument_ltp": winner.get("trigger_instrument_ltp"),
                 "detected_at": touch_time,
                 "priority": winner["priority"],
                 "simultaneous_touches": winner.get("simultaneous_touches", []),
