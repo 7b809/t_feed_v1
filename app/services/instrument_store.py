@@ -49,7 +49,11 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
@@ -62,10 +66,26 @@ class InstrumentStoreError(RuntimeError):
 class InstrumentStore:
     """Thread-safe accessor for ``all_instruments.json``."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        search_api_url: str = "",
+        search_api_key: str = "",
+        search_timeout_seconds: float = 10.0,
+        search_cache_ttl_seconds: int = 3600,
+        search_negative_cache_ttl_seconds: int = 60,
+    ) -> None:
         self.path = Path(path)
         self._lock = threading.RLock()
         self._data: dict[str, dict[str, Any]] = {}
+        self.search_api_url = (search_api_url or "").strip()
+        self.search_api_key = (search_api_key or "").strip()
+        self.search_timeout_seconds = max(1.0, float(search_timeout_seconds))
+        self.search_cache_ttl_seconds = max(1, int(search_cache_ttl_seconds))
+        self.search_negative_cache_ttl_seconds = max(1, int(search_negative_cache_ttl_seconds))
+        self._remote_lock = threading.Lock()
+        self._remote_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self.reload()
 
     # ------------------------------------------------------------------
@@ -123,10 +143,106 @@ class InstrumentStore:
             )
 
     def get(self, instrument_key: str) -> dict[str, Any] | None:
-        """Return a defensive copy of the record, or ``None`` if absent."""
+        """
+        Return local metadata first, then use the dedicated Market Engine V5
+        search endpoint as a fallback for missing non-index instruments.
+
+        Remote records are cached in memory only; the MEGA catalog remains the
+        authoritative local source and is not rewritten by this fallback.
+        """
         with self._lock:
             record = self._data.get(instrument_key)
-            return dict(record) if record is not None else None
+            if record is not None:
+                return dict(record)
+
+        # The four canonical indexes have explicit in-memory metadata in
+        # app.config and must not cause remote lookups during cold startup.
+        if instrument_key.startswith(("NSE_INDEX|", "BSE_INDEX|")):
+            return None
+
+        return self._search_remote_exact(instrument_key)
+
+    def _search_remote_exact(self, instrument_key: str) -> dict[str, Any] | None:
+        if not self.search_api_url or not self.search_api_key:
+            return None
+        now = time.monotonic()
+        cached = self._remote_cache.get(instrument_key)
+        if cached and cached[0] > now:
+            return dict(cached[1]) if cached[1] is not None else None
+
+        # One serialized lookup per InstrumentStore prevents concurrent
+        # EMA/SR/Supertrend subscriptions from creating duplicate API calls.
+        with self._remote_lock:
+            now = time.monotonic()
+            cached = self._remote_cache.get(instrument_key)
+            if cached and cached[0] > now:
+                return dict(cached[1]) if cached[1] is not None else None
+
+            params = urlencode({
+                "query": instrument_key[:50],
+                "page_number": 1,
+                "records": 30,
+            })
+            separator = "&" if "?" in self.search_api_url else "?"
+            url = f"{self.search_api_url}{separator}{params}"
+            request = Request(
+                url,
+                headers={
+                    "X-API-Key": self.search_api_key,
+                    "Accept": "application/json",
+                },
+                method="GET",
+            )
+            try:
+                with urlopen(request, timeout=self.search_timeout_seconds) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+            except HTTPError as exc:
+                logger.error(
+                    "Instrument search API rejected lookup key=%s status=%s",
+                    instrument_key, exc.code,
+                )
+                raise InstrumentStoreError(
+                    f"Instrument search API returned HTTP {exc.code} for {instrument_key!r}"
+                ) from exc
+            except (URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                logger.exception("Instrument search API request failed for key=%s", instrument_key)
+                raise InstrumentStoreError(
+                    f"Instrument search API request failed for {instrument_key!r}: {exc}"
+                ) from exc
+
+            if not isinstance(payload, dict) or payload.get("status") != "success":
+                logger.error("Instrument search API returned an unsuccessful response for key=%s", instrument_key)
+                raise InstrumentStoreError(
+                    f"Instrument search API returned an invalid response for {instrument_key!r}"
+                )
+            results = payload.get("data")
+            if not isinstance(results, list):
+                raise InstrumentStoreError(
+                    f"Instrument search API response data is not a list for {instrument_key!r}"
+                )
+
+            exact = next(
+                (
+                    item for item in results
+                    if isinstance(item, dict)
+                    and item.get("instrument_key") == instrument_key
+                ),
+                None,
+            )
+            ttl = self.search_cache_ttl_seconds if exact else self.search_negative_cache_ttl_seconds
+            self._remote_cache[instrument_key] = (time.monotonic() + ttl, dict(exact) if exact else None)
+            if exact:
+                logger.info(
+                    "Resolved missing catalog instrument through Market Engine V5: %s (%s)",
+                    instrument_key, exact.get("trading_symbol", "unknown symbol"),
+                )
+                return dict(exact)
+
+            logger.warning(
+                "Instrument not found in local catalog or Market Engine V5 search: %s",
+                instrument_key,
+            )
+            return None
 
     def require(self, instrument_key: str) -> dict[str, Any]:
         """Like :meth:`get`, but raises :class:`InstrumentStoreError` when absent."""

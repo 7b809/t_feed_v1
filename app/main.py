@@ -108,7 +108,14 @@ async def lifespan(app: FastAPI):
         # ------------------------------------------------------------------
         # 3. Shared Upstox client + Job 2 (EMA) + Job 3 (Levels) + Job 4 (SR).
         # ------------------------------------------------------------------
-        instruments = InstrumentStore(settings.instruments_file)
+        instruments = InstrumentStore(
+            settings.instruments_file,
+            search_api_url=settings.instrument_search_api_url,
+            search_api_key=settings.instrument_search_api_key,
+            search_timeout_seconds=settings.instrument_search_timeout_seconds,
+            search_cache_ttl_seconds=settings.instrument_search_cache_ttl_seconds,
+            search_negative_cache_ttl_seconds=settings.instrument_search_negative_cache_ttl_seconds,
+        )
         upstox = UpstoxService(settings)
 
         # -------- Job 2 (EMA) --------

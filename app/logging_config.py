@@ -253,8 +253,16 @@ def configure_logging(
     per_logger_handler.addFilter(redaction_filter)
 
     root = logging.getLogger()
+    # Reconfiguration is safe (e.g. tests or reload tooling): detach and
+    # close previous handlers so file descriptors do not accumulate and
+    # records are never written twice.
     for handler in list(root.handlers):
         root.removeHandler(handler)
+        try:
+            handler.flush()
+            handler.close()
+        except Exception:  # noqa: BLE001
+            pass
     root.setLevel(level)
     root.addHandler(stream_handler)
     root.addHandler(combined_handler)

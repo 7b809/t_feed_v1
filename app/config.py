@@ -154,6 +154,15 @@ class Settings:
         os.getenv("EMA_INSTRUMENTS_FILE", "./storage/mega/all_instruments.json")
     )
 
+    # ---------- Missing-instrument metadata fallback ----------
+    instrument_search_api_url: str = os.getenv("INSTRUMENT_SEARCH_API_URL", "").strip()
+    instrument_search_api_key: str = os.getenv("INSTRUMENT_SEARCH_API_KEY", "").strip()
+    instrument_search_timeout_seconds: float = _float("INSTRUMENT_SEARCH_TIMEOUT_SECONDS", 10.0)
+    instrument_search_cache_ttl_seconds: int = _int("INSTRUMENT_SEARCH_CACHE_TTL_SECONDS", 3600)
+    instrument_search_negative_cache_ttl_seconds: int = _int(
+        "INSTRUMENT_SEARCH_NEGATIVE_CACHE_TTL_SECONDS", 60
+    )
+
     # ---------- Job 4: SR levels (NEW) ----------
     sr_enabled: bool = _bool("SR_ENABLED", True)
     # Comma-separated list of "<lookback>/<strength>" configs.
@@ -240,6 +249,16 @@ class Settings:
             raise ValueError("EMA_CYCLE_LOG_EVERY must be >= 1")
         if self.ema_fetch_timeout_seconds <= 0:
             raise ValueError("EMA_FETCH_TIMEOUT_SECONDS must be > 0")
+        if self.instrument_search_timeout_seconds <= 0:
+            raise ValueError("INSTRUMENT_SEARCH_TIMEOUT_SECONDS must be > 0")
+        if self.instrument_search_cache_ttl_seconds < 1:
+            raise ValueError("INSTRUMENT_SEARCH_CACHE_TTL_SECONDS must be >= 1")
+        if self.instrument_search_negative_cache_ttl_seconds < 1:
+            raise ValueError("INSTRUMENT_SEARCH_NEGATIVE_CACHE_TTL_SECONDS must be >= 1")
+        if bool(self.instrument_search_api_url) != bool(self.instrument_search_api_key):
+            raise ValueError(
+                "INSTRUMENT_SEARCH_API_URL and INSTRUMENT_SEARCH_API_KEY must both be configured"
+            )
 
         # Job 4 (SR)
         if self.sr_poll_seconds < 5:
