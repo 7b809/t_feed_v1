@@ -48,6 +48,17 @@ class IsolationRepository:
         was written. The singleton is the fallback when no event exists.
         """
         history = self.get_latest_history_for_date(trade_date)
+        # Also support an event-shaped _id stored in project_info. The
+        # canonical singleton uses ISOLATION_DOC_ID, while event-shaped IDs
+        # follow the history convention and include the selected instrument.
+        project_event = self.db[PROJECT_INFO_COLLECTION].find_one(
+            {
+                "trade_date_ist": trade_date,
+                "status": "ACTIVE",
+                "_id": {"$ne": ISOLATION_DOC_ID},
+            },
+            sort=[("isolation_created_at", -1)],
+        )
         current = self.get_current()
         current_today = (
             current if current and current.get("trade_date_ist") == trade_date
@@ -58,25 +69,23 @@ class IsolationRepository:
             else None
         )
 
-        if history_active:
-            if current_today and (
-                current_today.get("instrument_key") != history_active.get("instrument_key")
-                or (current_today.get("opposite_leg") or {}).get("instrument_key")
-                != (history_active.get("opposite_leg") or {}).get("instrument_key")
-            ):
-                logger.warning(
-                    "Isolation state mismatch for %s: current singleton primary=%s "
-                    "opposite=%s; latest history primary=%s opposite=%s. "
-                    "Using latest history event for restoration.",
-                    trade_date,
-                    current_today.get("instrument_key"),
-                    (current_today.get("opposite_leg") or {}).get("instrument_key"),
-                    history_active.get("instrument_key"),
-                    (history_active.get("opposite_leg") or {}).get("instrument_key"),
-                )
-            return history_active
-
-        return current_today
+        selected = history_active or project_event or current_today
+        if selected and current_today and (
+            current_today.get("instrument_key") != selected.get("instrument_key")
+            or (current_today.get("opposite_leg") or {}).get("instrument_key")
+            != (selected.get("opposite_leg") or {}).get("instrument_key")
+        ):
+            logger.warning(
+                "Isolation state mismatch for %s: current singleton primary=%s "
+                "opposite=%s; selected event primary=%s opposite=%s. "
+                "Using the event/current restoration record.",
+                trade_date,
+                current_today.get("instrument_key"),
+                (current_today.get("opposite_leg") or {}).get("instrument_key"),
+                selected.get("instrument_key"),
+                (selected.get("opposite_leg") or {}).get("instrument_key"),
+            )
+        return selected
 
     def upsert_current(self, record: dict) -> None:
         """Replace the canonical singleton regardless of the source document _id."""
