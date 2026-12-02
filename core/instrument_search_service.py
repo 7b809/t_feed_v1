@@ -16,16 +16,17 @@ pipeline needs.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
 
 from core.config import (
     UPSTOX_SEARCH_URL,
+    NIFTY_SEARCH_EXPIRY,
+    NSE_TRADING_HOLIDAYS,
     NIFTY_SEARCH_EXCHANGE,
     NIFTY_SEARCH_SEGMENT,
-    NIFTY_SEARCH_EXPIRY,
     NIFTY_SEARCH_USE_ATM_OFFSET,
     NIFTY_STRIKE_STEP,
 )
@@ -69,23 +70,11 @@ class InstrumentSearchService:
         option_type: str,
         strike: int | None = None,
     ) -> dict:
-        """Search for the option at the given explicit strike (first match).
+        """Find the exact-strike option for the nearest valid NIFTY expiry.
 
-        Resolution order (first success wins):
-
-          1. Explicit query ``NIFTY <TYPE> <STRIKE>`` for each expiry
-             candidate (configured ``NIFTY_SEARCH_EXPIRY`` → next Thursday
-             → the Thursday after → ``current_month``).
-          2. Broad query ``NIFTY`` filtered client-side by strike + type,
-             again across every expiry candidate.
-          3. Server-side ATM lookup (``atm_offset=0``) across every expiry
-             candidate.
-
-        The configured keyword ``current_week`` is tried first, but on an
-        expiry day, or if the provider has already rolled the weekly
-        contract, an explicit query for that keyword can return nothing.
-        The fallback chain keeps isolation creation alive in that window
-        instead of dropping the touch entirely.
+        Only the nearest expiry is searched. If Upstox cannot return a
+        validated contract for that expiry, this method raises rather than
+        silently selecting a later weekly/monthly contract.
         """
         option_type = option_type.upper()
         _validate_type(option_type)
@@ -108,90 +97,64 @@ class InstrumentSearchService:
             strike, option_type, nifty_ltp, expiries,
         )
 
-        # ---- Pass 1 & 2: explicit-then-broad query across expiries ------
-        for expiry_value in expiries:
-            for query in (f"NIFTY {option_type} {strike}", "NIFTY"):
-                params = {**base, "query": query, "expiry": expiry_value}
-                try:
-                    data = self._do_request(params)
-                except InstrumentSearchError as exc:
-                    logger.warning(
-                        "Search attempt failed (expiry=%s query=%r): %s",
-                        expiry_value, query, exc,
-                    )
-                    continue
+        expiry_value = expiries[0]
+        last_error = None
 
-                filtered = [
-                    d for d in data
-                    if _float_eq(d.get("strike_price"), strike)
-                    and (d.get("instrument_type") or "").upper() == option_type
-                ]
-                if filtered:
-                    source = (
-                        "explicit_query"
-                        if query.startswith("NIFTY ")
-                        else "broad_query+strike_filter"
-                    )
-                    return self._log_and_return(
-                        filtered[0],
-                        f"{source}(expiry={expiry_value})",
-                    )
-
-        # ---- Pass 3: server-side ATM lookup across expiries -------------
-        for expiry_value in expiries:
-            params = {
-                **base,
-                "query": "NIFTY",
-                "expiry": expiry_value,
-                "atm_offset": 0,
-            }
+        # Search the nearest expiry only; broad-query fallback is still
+        # constrained by strict client-side contract validation.
+        for query in (f"NIFTY {option_type} {strike}", "NIFTY"):
+            params = {**base, "query": query, "expiry": expiry_value}
             try:
-                return self._request_and_take_first(
-                    params,
-                    source=f"atm_offset_fallback(expiry={expiry_value})",
-                )
+                data = self._do_request(params)
             except InstrumentSearchError as exc:
+                last_error = exc
                 logger.warning(
-                    "ATM fallback failed (expiry=%s): %s",
-                    expiry_value, exc,
+                    "Nearest-expiry search failed (expiry=%s query=%r): %s",
+                    expiry_value, query, exc,
+                )
+                continue
+
+            filtered = [
+                item for item in data
+                if _float_eq(item.get("strike_price"), strike)
+                and (item.get("instrument_type") or "").upper() == option_type
+                and _expiry_matches(item.get("expiry"), expiry_value)
+                and _is_nifty_underlying(item)
+                and item.get("instrument_key")
+            ]
+            if filtered:
+                return self._log_and_return(
+                    filtered[0], f"validated_query(expiry={expiry_value})"
                 )
 
         raise InstrumentSearchError(
-            f"No instrument found for strike={strike}, "
-            f"option_type={option_type}. "
-            f"Tried expiries={expiries}. "
-            "Check the 'Upstox search status=' log lines above for the "
-            "provider's actual error."
+            f"No validated NIFTY {strike} {option_type} contract found for "
+            f"nearest expiry {expiry_value}. Later expiries are deliberately "
+            f"not searched. Last provider error: {last_error or 'no matching contract returned'}"
         )
 
     def _expiry_candidates(self) -> list[str]:
-        """Ordered list of expiry values to try in ``search_nifty_option_at_strike``.
+        """Return only the nearest valid NIFTY weekly expiry (YYYY-MM-DD).
 
-        First entry is whatever is configured (``NIFTY_SEARCH_EXPIRY``,
-        default ``current_week``). Remaining entries are concrete
-        ``YYYY-MM-DD`` dates plus ``current_month`` — so if the configured
-        keyword stops resolving (e.g. on expiry day, or after a weekly
-        roll) the search still has a chance to find the live contract.
-
-        NIFTY weekly options expire on Thursday. Two Thursdays are
-        included to cover the roll window around expiry day.
+        NIFTY weekly expiry is Tuesday. If that Tuesday is an NSE trading
+        holiday, expiry moves to the previous trading day. Holiday dates
+        come from NSE_TRADING_HOLIDAYS, maintained from NSE's annual F&O
+        holiday calendar.
         """
-        candidates: list[str] = [NIFTY_SEARCH_EXPIRY]
-
         today = datetime.now(_IST).date()
-        # 3 == Thursday in Python's weekday() (Mon=0)
-        days_until_thu = (3 - today.weekday()) % 7
-        if days_until_thu == 0:
-            # Today is Thursday — the *current* weekly may already have
-            # expired by the time this runs. Start with next week.
-            days_until_thu = 7
-        next_thu = today + timedelta(days=days_until_thu)
-        candidates.append(next_thu.isoformat())
-        candidates.append((next_thu + timedelta(days=7)).isoformat())
-        candidates.append("current_month")
-
-        # Deduplicate while preserving order.
-        return list(dict.fromkeys(c for c in candidates if c))
+        holidays = _configured_nse_holidays()
+        for offset in range(0, 36):
+            scheduled = today + timedelta(days=offset)
+            if scheduled.weekday() != 1:  # Tuesday
+                continue
+            expiry = scheduled
+            while expiry.weekday() >= 5 or expiry in holidays:
+                expiry -= timedelta(days=1)
+            if expiry >= today:
+                return [expiry.isoformat()]
+        raise InstrumentSearchError(
+            f"Could not calculate nearest NIFTY expiry from IST date {today}"
+        )
 
     # ------------------------------------------------------------------ #
     # NEW — for /api/v1/search/* routes                                  #
@@ -245,6 +208,8 @@ class InstrumentSearchService:
             d for d in data
             if _float_eq(d.get("strike_price"), strike)
             and (d.get("instrument_type") or "").upper() == option_type
+            and (expiry is None or _expiry_matches(d.get("expiry"), expiry))
+            and _is_nifty_underlying(d)
         ]
 
         # If the explicit query returned nothing, try the broader query
@@ -402,3 +367,35 @@ def _float_eq(a, b) -> bool:
         return abs(float(a) - float(b)) < 1e-6
     except (TypeError, ValueError):
         return False
+
+
+def _configured_nse_holidays() -> set[date]:
+    """Parse configured NSE trading holidays as ISO YYYY-MM-DD dates."""
+    holidays: set[date] = set()
+    for raw in NSE_TRADING_HOLIDAYS:
+        try:
+            holidays.add(date.fromisoformat(raw))
+        except (TypeError, ValueError):
+            logger.warning("Ignoring invalid NSE_TRADING_HOLIDAYS date: %r", raw)
+    return holidays
+
+
+def _expiry_matches(value, expected: str) -> bool:
+    """Require an exact YYYY-MM-DD contract expiry match."""
+    if value is None:
+        return False
+    try:
+        actual = value.date().isoformat() if isinstance(value, datetime) else str(value)[:10]
+        return date.fromisoformat(actual).isoformat() == expected
+    except (TypeError, ValueError):
+        return False
+
+
+def _is_nifty_underlying(instrument: dict) -> bool:
+    """Reject BANKNIFTY/MIDCPNIFTY or unrelated contracts from broad search."""
+    underlying = instrument.get("underlying_symbol") or instrument.get("name")
+    if underlying:
+        normalized = "".join(ch for ch in str(underlying).upper() if ch.isalnum())
+        return normalized in {"NIFTY", "NIFTY50"}
+    symbol = str(instrument.get("trading_symbol") or "").upper().strip()
+    return symbol.startswith("NIFTY ")

@@ -26,18 +26,12 @@ Notes on specific knobs
     deployment delay the scan start (e.g. to 09:18) without having to
     also move the market-open boundary used elsewhere.
 
-``NIFTY_SEARCH_EXPIRY``
-    The **primary** expiry keyword tried by
-    :class:`core.instrument_search_service.InstrumentSearchService`.
-    Default ``current_week``. On expiry day, or once the weekly roll
-    has occurred at the provider, this keyword can resolve to nothing
-    for the current ATM strike. ``InstrumentSearchService`` therefore
-    also tries concrete ``YYYY-MM-DD`` dates for the next two Thursdays
-    and ``current_month`` as fallbacks — see
-    ``InstrumentSearchService._expiry_candidates``. Do **not** remove
-    the ``current_week`` default: it is the only value that works when
-    the provider is consistent, and the fallback chain costs nothing
-    when it succeeds first try.
+NSE_TRADING_HOLIDAYS
+    Comma-separated NSE F&O trading holidays in ISO YYYY-MM-DD format.
+    Maintained from the annual NSE holiday calendar. NIFTY weekly expiry
+    is Tuesday and moves to the previous trading day when Tuesday is a
+    holiday. The isolation search uses only the nearest calculated expiry
+    and never falls back to a later contract.
 
 ``NIFTY_SEARCH_USE_ATM_OFFSET``
     Legacy flag from an earlier iteration. Currently unused by any
@@ -228,7 +222,17 @@ NIFTY_SEARCH_SEGMENT = os.getenv("NIFTY_SEARCH_SEGMENT", "FO")
 # service falls back to concrete Thursday dates and ``current_month``.
 # See module docstring ("NIFTY_SEARCH_EXPIRY") and
 # ``InstrumentSearchService._expiry_candidates``.
-NIFTY_SEARCH_EXPIRY = os.getenv("NIFTY_SEARCH_EXPIRY", "current_week")
+NIFTY_SEARCH_EXPIRY = os.getenv("NIFTY_SEARCH_EXPIRY", "current_week")  # legacy manual-search default
+NSE_TRADING_HOLIDAYS = [
+    item.strip()
+    for item in os.getenv(
+        "NSE_TRADING_HOLIDAYS",
+        "2026-01-15,2026-01-26,2026-03-03,2026-03-26,2026-03-31,"
+        "2026-04-03,2026-04-14,2026-05-01,2026-05-28,2026-06-26,"
+        "2026-09-14,2026-10-02,2026-10-20,2026-11-10,2026-11-24,2026-12-25",
+    ).split(",")
+    if item.strip()
+]
 
 # Legacy: previously toggled whether the search used server-side
 # ``atm_offset`` instead of an explicit strike. No longer consulted by
