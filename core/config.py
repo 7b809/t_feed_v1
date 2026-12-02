@@ -187,6 +187,16 @@ SUPERTREND_INTERVALS = [
 if "1m" not in SUPERTREND_INTERVALS:
     raise ValueError("SUPERTREND_INTERVALS must include 1m")
 
+# Reconnect backoff for isolated Supertrend WebSocket clients.
+# Defaults apply even when these variables are absent from the deployment .env.
+ISOLATED_WS_INITIAL_BACKOFF_SECONDS = max(
+    1, int(os.getenv("ISOLATED_WS_INITIAL_BACKOFF_SECONDS", "5"))
+)
+ISOLATED_WS_MAX_BACKOFF_SECONDS = max(
+    ISOLATED_WS_INITIAL_BACKOFF_SECONDS,
+    int(os.getenv("ISOLATED_WS_MAX_BACKOFF_SECONDS", "30"))
+)
+
 # Scan-window bounds. The start reads ISOLATION_SCAN_START_* first so a
 # deployment can delay the scan start (e.g. until 09:18, when OR levels
 # are actually ready) without moving MARKET_OPEN_*. Falls back to
