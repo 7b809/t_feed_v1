@@ -49,8 +49,12 @@ pip install -r requirements.txt
 5. A repeat upload for the same date replaces older same-name archive nodes.
 6. The service writes status, checksum, file counts, size, remote path and
    optional share link to MongoDB, and sends best-effort Telegram updates.
-7. The staged local ZIP is deleted after the upload attempt. Source data is
-   never deleted or modified.
+7. The staged local ZIP is deleted after the upload attempt. The cleanup
+   routine removes backed-up data folders but always preserves the configured
+   isolated runtime archive (normally `data/isolated/`), including the active
+   isolation record, Supertrend JSONL captures, pivot snapshots and sandbox
+   order records. This folder remains available to running workers and for
+   post-market inspection.
 
 A backup failure is logged and recorded when MongoDB is available. It does
 not stop the isolation scanner or other scheduled jobs. The service does

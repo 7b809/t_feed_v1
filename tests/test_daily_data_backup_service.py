@@ -80,7 +80,9 @@ def test_verified_upload_cleans_contents_but_keeps_data_directory(tmp_path):
     assert result["status"] == "uploaded"
     assert result["cleanup_status"] == "complete"
     assert data.is_dir()
-    assert list(data.iterdir()) == []
+    assert (data / "isolated" / "live_feed" / "ticks.jsonl").is_file()
+    assert result["preserved_directories"] == 1
+    assert not (data / "or_levels.json").exists()
     state_file = tmp_path / "backups" / f".{result['date']}_data_backup_state.json"
     assert state_file.is_file()
 

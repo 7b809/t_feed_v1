@@ -107,15 +107,27 @@ def send_telegram_message(text: str) -> bool:
         logger.info("Telegram message sent successfully.")
         return True
     except requests.HTTPError:
-        # Upstox/Telegram 4xx/5xx — body may include the reason.
-        logger.exception(
-            "Telegram HTTP error: status=%s body=%s",
-            getattr(resp, "status_code", "?"),
-            getattr(resp, "text", "")[:300],
-        )
+        status_code = getattr(locals().get("resp"), "status_code", None)
+        body = str(getattr(locals().get("resp"), "text", "") or "")
+        if status_code == 400 and "parse entit" in body.lower():
+            try:
+                fallback = requests.post(
+                    url, json={"chat_id": TELEGRAM_CHAT_ID, "text": text}, timeout=10,
+                )
+                fallback.raise_for_status()
+                logger.warning("Telegram Markdown rejected; plain-text fallback delivered.")
+                return True
+            except Exception as exc:
+                logger.error(
+                    "Telegram plain-text fallback failed | error_type=%s status=%s",
+                    type(exc).__name__, getattr(locals().get("fallback"), "status_code", None),
+                )
+                return False
+        logger.error("Telegram HTTP request failed | status=%s", status_code)
         return False
-    except Exception:
-        logger.exception("Failed to send Telegram message")
+    except Exception as exc:
+        # requests exceptions can include the full URL, which embeds the bot token.
+        logger.error("Failed to send Telegram message | error_type=%s", type(exc).__name__)
         return False
 
 

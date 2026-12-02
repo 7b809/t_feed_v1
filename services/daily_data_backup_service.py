@@ -237,11 +237,13 @@ class DailyDataBackupService:
                 cleanup_status="complete",
                 cleaned_files=stats["removed_files"],
                 cleaned_directories=stats["removed_directories"],
+                preserved_directories=stats.get("preserved_directories", 0),
                 cleaned_at_ist=datetime.now(IST).isoformat(),
             )
             logger.info(
-                "[isolation-backup] DATA_DIR cleanup completed: files=%d directories=%d",
+                "[isolation-backup] DATA_DIR cleanup completed: files=%d directories=%d preserved_directories=%d",
                 stats["removed_files"], stats["removed_directories"],
+                stats.get("preserved_directories", 0),
             )
         except Exception as exc:
             result.update(
@@ -256,7 +258,12 @@ class DailyDataBackupService:
         return result
 
     def _cleanup_data_dir(self) -> dict[str, int]:
-        """Remove every child of DATA_DIR while retaining the DATA_DIR directory."""
+        """Clean backed-up data while preserving the active isolated capture archive.
+
+        The isolated folder is deliberately retained because Supertrend WebSocket
+        workers and end-of-day processing may still read/write it after the 16:05
+        backup starts. It also contains the canonical isolation and order records.
+        """
         source_arg = Path(self.data_dir).expanduser()
         if source_arg.is_symlink():
             raise ValueError(f"Refusing to clean symlink DATA_DIR: {source_arg}")
@@ -277,7 +284,23 @@ class DailyDataBackupService:
 
         removed_files = 0
         removed_directories = 0
+        preserved_directories = 0
+        preserve_names = {"isolated"}
+        configured_isolated = Path(os.getenv("ISOLATED_DATA_DIR", "data/isolated")).expanduser()
+        if not configured_isolated.is_absolute():
+            configured_isolated = project_root / configured_isolated
+        try:
+            relative_isolated = configured_isolated.resolve().relative_to(source)
+            if relative_isolated.parts:
+                preserve_names.add(relative_isolated.parts[0])
+        except (OSError, ValueError):
+            pass
+
         for child in list(source.iterdir()):
+            if child.name in preserve_names and child.is_dir() and not child.is_symlink():
+                preserved_directories += 1
+                logger.info("[isolation-backup] preserving active runtime directory during cleanup: %s", child)
+                continue
             if child.is_symlink() or not child.is_dir():
                 child.unlink()
                 removed_files += 1
@@ -288,13 +311,17 @@ class DailyDataBackupService:
             shutil.rmtree(child)
             removed_directories += 1
 
-        remaining = list(source.iterdir())
+        remaining = [item for item in source.iterdir() if item.name not in preserve_names]
         if remaining:
             raise RuntimeError(
                 "DATA_DIR cleanup incomplete; remaining entries: "
                 + ", ".join(item.name for item in remaining[:10])
             )
-        return {"removed_files": removed_files, "removed_directories": removed_directories}
+        return {
+            "removed_files": removed_files,
+            "removed_directories": removed_directories,
+            "preserved_directories": preserved_directories,
+        }
 
     def _create_archive(self, date_key: str) -> tuple[Path, dict[str, int]]:
         source = Path(self.data_dir).expanduser().resolve()

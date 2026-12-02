@@ -40,6 +40,14 @@ def _inside_session(now=None):
     return now.weekday() < 5 and dt_time(9, 15) <= now.time().replace(tzinfo=None) < dt_time(15, 30)
 
 
+def _session_closed(now=None, trade_date: str | None = None) -> bool:
+    """Return True after the cash session or when this worker's trade date expires."""
+    now = now or _now()
+    if trade_date and now.date().isoformat() != str(trade_date):
+        return True
+    return now.weekday() >= 5 or now.time().replace(tzinfo=None) >= dt_time(15, 30)
+
+
 def _until_session(now=None):
     now = now or _now()
     if now.weekday() >= 5:
@@ -160,9 +168,14 @@ class IsolatedFeedManager:
         path = self._file_path(trade_date, role, key, indicator, interval=interval)
         backoff = ISOLATED_WS_INITIAL_BACKOFF_SECONDS
         while True:
-            if not _inside_session():
+            now = _now()
+            if _session_closed(now, trade_date):
+                self._status[task_key] = {"state": "session_closed", "file": str(path)}
+                logger.info("Supertrend capture stopped at session boundary | role=%s key=%s interval=%s", role, key, interval)
+                return
+            if not _inside_session(now):
                 self._status[task_key] = {"state": "outside_session", "file": str(path)}
-                await asyncio.sleep(_until_session())
+                await asyncio.sleep(min(_until_session(now), 60))
                 continue
             try:
                 logger.info("%s WS connecting role=%s symbol=%s url=%s", indicator.upper(), role, symbol, url)
@@ -177,7 +190,20 @@ class IsolatedFeedManager:
                         indicator.upper(), role, symbol, connected_at,
                     )
                     backoff = ISOLATED_WS_INITIAL_BACKOFF_SECONDS
-                    async for raw in ws:
+                    while True:
+                        now = _now()
+                        if _session_closed(now, trade_date):
+                            self._status[task_key] = {"state": "session_closed", "file": str(path)}
+                            logger.info("Supertrend WebSocket closed at 15:30 IST | role=%s key=%s interval=%s", role, key, interval)
+                            return
+                        close_at = now.replace(hour=15, minute=30, second=0, microsecond=0)
+                        seconds_to_close = max(0.1, (close_at - now).total_seconds())
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=seconds_to_close)
+                        except asyncio.TimeoutError:
+                            self._status[task_key] = {"state": "session_closed", "file": str(path)}
+                            logger.info("Supertrend WebSocket session timeout at 15:30 IST | role=%s key=%s interval=%s", role, key, interval)
+                            return
                         received_at = _now().isoformat()
                         try:
                             if isinstance(raw, (bytes, bytearray)):

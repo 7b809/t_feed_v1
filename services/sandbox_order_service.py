@@ -17,6 +17,9 @@ from zoneinfo import ZoneInfo
 from core.config import ISOLATED_DATA_DIR, SANDBOX_ORDERS_ENABLED, TIMEZONE
 from core.logger import get_logger
 from sandbox_services.place_sandbox_order import place_sandbox_order
+from services.isolation_telegram_service import notify_sandbox_order_placed
+
+MAX_ORDER_NOTIFICATION_ATTEMPTS = 3
 
 logger = get_logger(__file__)
 IST = ZoneInfo(TIMEZONE)
@@ -71,6 +74,65 @@ def _save_state(state: dict) -> None:
 
 class SandboxOrderService:
     """Select and submit at most one sandbox order attempt per trading day."""
+
+    def _deliver_order_notification(self, state: dict) -> dict:
+        """Deliver/retry order notifications without ever resubmitting the order."""
+        notification = state.setdefault("telegram_notification", {
+            "status": "pending", "attempts": 0,
+            "group_delivered": False, "private_delivered": False,
+            "group_skipped": False, "private_skipped": False,
+        })
+        if int(notification.get("attempts", 0)) >= MAX_ORDER_NOTIFICATION_ATTEMPTS:
+            return notification
+        group_complete = notification.get("group_delivered") or notification.get("group_skipped")
+        private_complete = notification.get("private_delivered") or notification.get("private_skipped")
+        if group_complete and private_complete:
+            notification["status"] = "delivered"
+            return notification
+        context = state.get("notification_context")
+        if not isinstance(context, dict):
+            logger.error("Sandbox order notification context missing | signal_id=%s", state.get("signal_id"))
+            notification["status"] = "failed"
+            return notification
+        notification["attempts"] = int(notification.get("attempts", 0)) + 1
+        notification["last_attempt_at_ist"] = datetime.now(IST).isoformat()
+        try:
+            outcomes = notify_sandbox_order_placed(
+                context,
+                send_group=not bool(group_complete),
+                send_private=not bool(private_complete),
+            )
+        except Exception as exc:
+            logger.error(
+                "Sandbox order Telegram notification raised | error_type=%s signal_id=%s",
+                type(exc).__name__, state.get("signal_id"),
+            )
+            outcomes = {"group": False, "private": False}
+        for audience in ("group", "private"):
+            outcome = outcomes.get(audience)
+            if outcome is None:
+                notification[f"{audience}_skipped"] = True
+            elif outcome is True:
+                notification[f"{audience}_delivered"] = True
+        group_complete = notification.get("group_delivered") or notification.get("group_skipped")
+        private_complete = notification.get("private_delivered") or notification.get("private_skipped")
+        notification["status"] = "delivered" if group_complete and private_complete else "pending"
+        notification["updated_at_ist"] = datetime.now(IST).isoformat()
+        if notification["status"] == "delivered":
+            logger.info(
+                "Sandbox order Telegram notification completed | group=%s private=%s attempts=%d signal_id=%s",
+                "delivered" if notification.get("group_delivered") else "skipped",
+                "delivered" if notification.get("private_delivered") else "skipped",
+                notification["attempts"], state.get("signal_id"),
+            )
+        else:
+            logger.warning(
+                "Sandbox order Telegram notification incomplete | group=%s private=%s attempt=%d/%d signal_id=%s",
+                notification.get("group_delivered"), notification.get("private_delivered"),
+                notification["attempts"], MAX_ORDER_NOTIFICATION_ATTEMPTS, state.get("signal_id"),
+            )
+        _save_state(state)
+        return notification
 
     def place_for_final_summary(self, summary: dict | None) -> dict:
         if not SANDBOX_ORDERS_ENABLED:
@@ -157,6 +219,10 @@ class SandboxOrderService:
         with _ORDER_LOCK:
             state = _load_state(trade_date)
             if state.get("status") in {"attempting", "placed", "failed"}:
+                if state.get("status") == "placed":
+                    # Retry failed Telegram deliveries on later summary cycles;
+                    # the persisted order state prevents a duplicate API order.
+                    self._deliver_order_notification(state)
                 logger.info(
                     "Sandbox order already attempted for %s | status=%s signal_id=%s",
                     trade_date,
@@ -201,6 +267,23 @@ class SandboxOrderService:
             state["status"] = "placed" if result is not None else "failed"
             if result is not None:
                 state["response"] = result
+                signal_leg = dict(instruments.get(signal_role) or {})
+                state["notification_context"] = {
+                    "trade_date_ist": trade_date,
+                    "execution_time_ist": state["completed_at_ist"],
+                    "signal": signal_side,
+                    "signal_role": signal_role,
+                    "signal_leg": signal_leg,
+                    "signal_time_ist": selected_signal.get("signal_time_ist"),
+                    "signal_close_price": selected_signal.get("close_price"),
+                    "signal_interval": selected_signal.get("interval"),
+                    "signal_id": selected_signal.get("signal_id"),
+                    "selected_role": selected_role,
+                    "selected_leg": selected_leg,
+                    "option_type": option_type,
+                    "calculation": selected_signal.get("calculation") or {},
+                    "response": result,
+                }
                 logger.info(
                     "Sandbox order submitted | signal=%s signal_role=%s selected_role=%s "
                     "option_type=%s signal_time=%s signal_id=%s",
@@ -218,6 +301,8 @@ class SandboxOrderService:
                     selected_signal.get("signal_id"),
                 )
             _save_state(state)
+            if result is not None:
+                self._deliver_order_notification(state)
 
             return {
                 "status": state["status"],
@@ -228,6 +313,7 @@ class SandboxOrderService:
                 "selected_role": selected_role,
                 "option_type": option_type,
                 "result": result,
+                "telegram_notification": state.get("telegram_notification"),
             }
 
 
