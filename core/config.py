@@ -125,6 +125,11 @@ UPSTOX_TOKEN_CHECK_INTERVAL_MINUTES = max(1, _int("UPSTOX_TOKEN_CHECK_INTERVAL_M
 # Anonymous, read-only chart access. Guests may search and view one chart.
 GUEST_MODE_ENABLED = _bool("GUEST_MODE_ENABLED", True)
 
+# Dedicated external credential for the instrument-search endpoint only.
+# An empty key fails closed for anonymous external callers.
+INSTRUMENT_SEARCH_API_ENABLED = _bool("INSTRUMENT_SEARCH_API_ENABLED", True)
+INSTRUMENT_SEARCH_API_KEY = _str("INSTRUMENT_SEARCH_API_KEY")
+
 # ---------------------------------------------------------------------------
 # Read-only daily performance viewer (upstream project owns all writes)
 # ---------------------------------------------------------------------------
