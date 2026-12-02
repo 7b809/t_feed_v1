@@ -20,6 +20,11 @@ from zoneinfo import ZoneInfo
 
 import websockets
 
+from core.config import (
+    ISOLATED_WS_INITIAL_BACKOFF_SECONDS,
+    ISOLATED_WS_MAX_BACKOFF_SECONDS,
+    SUPERTREND_INTERVALS,
+)
 from core.logger import get_logger
 
 logger = get_logger(__file__)
@@ -58,7 +63,6 @@ class IsolatedFeedManager:
         self.enabled_st = os.getenv("ISOLATED_SUPERTREND_ENABLED", "true").lower() == "true"
         self.base_url = os.getenv("EMA_WS_BASE_URL", "wss://ema.novag7.in").strip().rstrip("/")
         self.require_today_scope = os.getenv("REQUIRE_TODAY_ONLY_SCOPE", "true").lower() == "true"
-        from core.config import SUPERTREND_INTERVALS
         self.supertrend_intervals = list(SUPERTREND_INTERVALS)
         self.root = Path(os.getenv("ISOLATED_DATA_DIR", "data/isolated"))
         self._loop = None
@@ -130,7 +134,7 @@ class IsolatedFeedManager:
             url = f"{self.base_url}/ws/supertrend/interval/{interval}/{encoded}"
         task_key = "|".join(str(part) for part in (isolation_id, role, indicator, key, interval) if part)
         path = self._file_path(trade_date, role, key, indicator, interval=interval)
-        backoff = 1
+        backoff = ISOLATED_WS_INITIAL_BACKOFF_SECONDS
         while True:
             if not _inside_session():
                 self._status[task_key] = {"state": "outside_session", "file": str(path)}
@@ -145,7 +149,7 @@ class IsolatedFeedManager:
                         "%s feed connected | role=%s | instrument=%s | at=%s",
                         indicator.upper(), role, symbol, connected_at,
                     )
-                    backoff = 1
+                    backoff = ISOLATED_WS_INITIAL_BACKOFF_SECONDS
                     async for raw in ws:
                         received_at = _now().isoformat()
                         try:
@@ -245,13 +249,13 @@ class IsolatedFeedManager:
                 self._status[task_key] = {"state": "reconnecting", "file": str(path), "error": str(exc)}
                 logger.warning("%s WS error role=%s key=%s: %s; retry=%ss",
                                indicator.upper(), role, key, exc, backoff)
-                if backoff == 1:
+                if backoff == ISOLATED_WS_INITIAL_BACKOFF_SECONDS:
                     logger.warning(
                         "%s feed interrupted | role=%s | instrument=%s | error=%s",
                         indicator.upper(), role, symbol, exc,
                     )
             await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, int(os.getenv("ISOLATED_WS_MAX_BACKOFF_SECONDS", "30")))
+            backoff = min(backoff * 2, ISOLATED_WS_MAX_BACKOFF_SECONDS)
 
     @staticmethod
     def _append_jsonl(path: Path, row: dict):
