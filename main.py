@@ -64,6 +64,7 @@ from core.config import (
 from core.logger import get_logger
 from core.telegram_notifier import send_telegram_message
 from services.isolated_archive_service import IsolatedArchiveService
+from repositories.isolation_repository import IsolationRepository
 from services.isolated_feed_manager import (
     start_isolated_feeds, get_isolated_feed_status, stop_isolated_feeds,
 )
@@ -268,33 +269,100 @@ def health():
     }
 
 
-def _restore_isolation_capture() -> None:
-    """Resume indicator capture for today's persisted isolation after restart."""
+def _validate_restoration_record(record: dict) -> None:
+    """Fail closed unless both legs describe the same valid NIFTY option pair."""
+    primary = record or {}
+    opposite = primary.get("opposite_leg") or {}
+    if not primary.get("instrument_key") or not opposite.get("instrument_key"):
+        raise ValueError("Active isolation is missing the primary or opposite instrument key")
+
+    primary_type = str(primary.get("option_type") or "").upper()
+    opposite_type = str(opposite.get("option_type") or "").upper()
+    if primary_type not in {"CE", "PE"} or opposite_type not in {"CE", "PE"}:
+        raise ValueError("Active isolation has invalid option types")
+    if primary_type == opposite_type:
+        raise ValueError("Primary and opposite legs must have opposite CE/PE types")
+
+    primary_expiry = str(primary.get("expiry") or "")
+    opposite_expiry = str(opposite.get("expiry") or "")
+    if not primary_expiry or primary_expiry != opposite_expiry:
+        raise ValueError("Primary and opposite legs must have the same non-empty expiry")
+
     try:
-        archive = IsolatedArchiveService().load_current()
-        if archive:
-            record = archive.get("source_record") or {}
-        else:
-            from core.config import ISOLATION_DOC_ID, PROJECT_INFO_COLLECTION
-            from core.mongo_client import get_mongo_db
-            record = get_mongo_db()[PROJECT_INFO_COLLECTION].find_one({"_id": ISOLATION_DOC_ID}) or {}
-        today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
-        if (record and record.get("trade_date_ist") == today
-                and record.get("status", "ACTIVE") == "ACTIVE"
-                and record.get("instrument_key")):
-            if not archive:
-                IsolatedArchiveService().save_isolation(record)
-            start_isolated_feeds(record)
-            try:
-                from core.token_service import fetch_access_token
-                start_isolated_pivot_capture(record, fetch_access_token())
-            except Exception:
-                logger.exception("Could not restore isolated pivot capture")
-            notify_runtime_event(
-                "ISOLATION CAPTURE RESTORED",
-                f"{record.get('trading_symbol') or record.get('instrument_key')} · multi-interval Supertrend feeds restored.",
-                "🔄",
+        if float(primary.get("strike")) != float(opposite.get("strike")):
+            raise ValueError("Primary and opposite legs must have the same strike")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Active isolation has a missing or invalid strike") from exc
+
+    primary_underlying = str(primary.get("underlying") or primary.get("name") or "NIFTY").upper()
+    opposite_underlying = str(opposite.get("underlying") or opposite.get("name") or "NIFTY").upper()
+    if primary_underlying != "NIFTY" or opposite_underlying != "NIFTY":
+        raise ValueError("Restoration pair must contain NIFTY option contracts")
+
+
+def _restore_isolation_capture() -> None:
+    """Restore today's capture from MongoDB, reconciling stale singleton/archive state."""
+    today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
+    try:
+        repository = IsolationRepository()
+        record = repository.get_restoration_record(today)
+        source = "mongodb_history" if record and record.get("_id") != "instrument_isolation" else "mongodb_current"
+
+        if record:
+            if record.get("trade_date_ist") != today or record.get("status", "ACTIVE") != "ACTIVE":
+                logger.info("[ISOLATION-RESTORE] No active MongoDB isolation for %s", today)
+                return
+
+            _validate_restoration_record(record)
+
+            # Reconcile the canonical current document even when the selected
+            # corrected record came from an event-specific history _id.
+            repository.upsert_current(record)
+
+            # MongoDB is authoritative. Always rewrite the local archive from
+            # the selected record so an older JSON snapshot cannot win later.
+            archive_path = IsolatedArchiveService().save_isolation(record)
+            logger.info(
+                "[ISOLATION-RESTORE] source=%s trade_date=%s isolation_id=%s "
+                "primary=%s opposite=%s expiry=%s archive=%s",
+                source, today, record.get("isolation_id"),
+                record.get("instrument_key"),
+                (record.get("opposite_leg") or {}).get("instrument_key"),
+                record.get("expiry"), archive_path,
             )
+        else:
+            # Local archive is a last-resort recovery source only. It never
+            # overrides an available MongoDB current/history record.
+            archive = IsolatedArchiveService().load_current()
+            record = (archive or {}).get("source_record") or {}
+            if not record:
+                logger.info("[ISOLATION-RESTORE] No isolation found in MongoDB or today's archive")
+                return
+            if record.get("trade_date_ist") != today or record.get("status", "ACTIVE") != "ACTIVE":
+                logger.info("[ISOLATION-RESTORE] Local archive is not an active record for %s", today)
+                return
+            _validate_restoration_record(record)
+            source = "local_archive_fallback"
+            logger.warning(
+                "[ISOLATION-RESTORE] MongoDB record unavailable; using local archive fallback "
+                "isolation_id=%s", record.get("isolation_id"),
+            )
+
+        start_isolated_feeds(record)
+        try:
+            from core.token_service import fetch_access_token
+            start_isolated_pivot_capture(record, fetch_access_token())
+        except Exception:
+            logger.exception("Could not restore isolated pivot capture")
+
+        # Scheduling workers is not proof that WebSockets received data.
+        notify_runtime_event(
+            "ISOLATION CAPTURE RESTORATION STARTED",
+            f"source={source} · {record.get('trading_symbol') or record.get('instrument_key')} "
+            f"· opposite={(record.get('opposite_leg') or {}).get('trading_symbol') or (record.get('opposite_leg') or {}).get('instrument_key')} "
+            f"· expiry={record.get('expiry')} · awaiting live feed data.",
+            "🔄",
+        )
     except Exception:
         logger.exception("Could not restore today's isolation feed capture")
 

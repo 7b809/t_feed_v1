@@ -287,16 +287,14 @@ class IsolationBackfillService:
 
     def _isolation_exists_today(self) -> bool:
         try:
-            db = get_mongo_db()
-            doc = db[PROJECT_INFO_COLLECTION].find_one(
-                {"_id": "instrument_isolation"}
-            )
+            from repositories.isolation_repository import IsolationRepository
+            today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
+            return bool(IsolationRepository().get_restoration_record(today))
         except Exception:
-            logger.exception("Backfill: Mongo read failed")
-            return False
-        if not doc:
-            return False
-        return doc.get("trade_date_ist") == date.today().isoformat()
+            logger.exception("Backfill: Mongo isolation lookup failed")
+            # Fail closed: do not reconstruct a second isolation when the
+            # database state cannot be established.
+            return True
 
     def _load_pivot_levels(self) -> dict:
         try:

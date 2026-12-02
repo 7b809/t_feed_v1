@@ -345,6 +345,7 @@ class IsolatedPivotCaptureManager:
         self._lock = threading.RLock()
         self._workers: dict[str, tuple[threading.Thread, threading.Event]] = {}
         self._status: dict[str, dict] = {}
+        self._active_isolation_id: str | None = None
 
     def start(self, record: dict, access_token: str):
         if not ISOLATED_PIVOT_ENABLED or not access_token:
@@ -354,7 +355,23 @@ class IsolatedPivotCaptureManager:
         if not _leg_rows(record):
             logger.warning("Isolated pivot capture skipped: no instrument keys")
             return
+
+        stale_workers = []
         with self._lock:
+            for old_id, (old_thread, old_event) in list(self._workers.items()):
+                if old_id != isolation_id and old_thread.is_alive():
+                    old_event.set()
+                    stale_workers.append(old_thread)
+                    self._status[old_id] = {
+                        **self._status.get(old_id, {}),
+                        "state": "superseded",
+                        "superseded_by": isolation_id,
+                    }
+        for old_thread in stale_workers:
+            old_thread.join(timeout=3)
+
+        with self._lock:
+            self._active_isolation_id = isolation_id
             existing = self._workers.get(isolation_id)
             if existing and existing[0].is_alive():
                 return

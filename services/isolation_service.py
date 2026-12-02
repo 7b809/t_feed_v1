@@ -182,10 +182,12 @@ class IsolationService:
 
     # ------------------------------------------------------------------ #
     def _already_isolated_today(self) -> bool:
-        doc = self.repo.get_current()
-        if not doc:
-            return False
-        return doc.get("trade_date_ist") == date.today().isoformat()
+        today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
+        try:
+            return bool(self.repo.get_restoration_record(today))
+        except Exception:
+            logger.exception("Could not establish today's isolation state; suppressing duplicate creation")
+            return True
 
     def _load_pivot_levels(self) -> dict:
         try:

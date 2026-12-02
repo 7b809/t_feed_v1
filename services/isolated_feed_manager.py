@@ -70,6 +70,7 @@ class IsolatedFeedManager:
         self._tasks = {}
         self._lock = threading.Lock()
         self._status = {}
+        self._active_isolation_id = None
 
     def _ensure_loop(self):
         with self._lock:
@@ -104,7 +105,30 @@ class IsolatedFeedManager:
             return
         self._ensure_loop()
         trade_date = str(record.get("trade_date_ist") or _now().date())
-        isolation_id = f"{trade_date}__{record.get('instrument_key') or 'unknown'}"
+        isolation_id = str(
+            record.get("isolation_id")
+            or f"{trade_date}__{record.get('instrument_key') or 'unknown'}"
+        )
+
+        # A corrected contract pair has a different logical isolation ID.
+        # Cancel old workers before scheduling the replacement pair.
+        if self._active_isolation_id and self._active_isolation_id != isolation_id:
+            for old_key, future in list(self._tasks.items()):
+                if old_key[0] != isolation_id:
+                    future.cancel()
+                    old_status_key = "|".join(str(part) for part in old_key)
+                    self._status[old_status_key] = {
+                        **self._status.get(old_status_key, {}),
+                        "state": "superseded",
+                        "superseded_by": isolation_id,
+                    }
+                    self._tasks.pop(old_key, None)
+            logger.warning(
+                "Superseded isolated Supertrend workers old_isolation=%s new_isolation=%s",
+                self._active_isolation_id, isolation_id,
+            )
+        self._active_isolation_id = isolation_id
+
         for role, key, symbol in valid:
             if not self.enabled_st:
                 continue
@@ -144,7 +168,10 @@ class IsolatedFeedManager:
                 logger.info("%s WS connecting role=%s symbol=%s url=%s", indicator.upper(), role, symbol, url)
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
                     connected_at = _now().isoformat()
-                    self._status[task_key] = {"state": "connected", "file": str(path), "connected_at": connected_at}
+                    self._status[task_key] = {
+                        "state": "awaiting_data", "file": str(path),
+                        "connected_at": connected_at,
+                    }
                     logger.info(
                         "%s feed connected | role=%s | instrument=%s | at=%s",
                         indicator.upper(), role, symbol, connected_at,
@@ -239,7 +266,7 @@ class IsolatedFeedManager:
                                 indicator.upper(), role, symbol,
                             )
                         self._status[task_key] = {
-                            "state": "connected", "file": str(path), "last_event": event,
+                            "state": "receiving", "file": str(path), "last_event": event,
                             "last_frame_at": received_at,
                         }
             except asyncio.CancelledError:

@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from core.config import ISOLATION_DOC_ID, PROJECT_INFO_COLLECTION
+from core.config import TIMEZONE
 from core.mongo_client import get_mongo_db
+from repositories.isolation_repository import IsolationRepository
 from core.token_service import fetch_access_token
 from jobs.daily_refresh import get_feed_service
 from jobs.isolation_scan import (
@@ -23,8 +27,9 @@ router = APIRouter(prefix="/api/v1/isolation", tags=["isolation"])
 @router.get("/current")
 def get_current_isolation():
     try:
-        db = get_mongo_db()
-        doc = db[PROJECT_INFO_COLLECTION].find_one({"_id": ISOLATION_DOC_ID})
+        today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
+        repository = IsolationRepository()
+        doc = repository.get_restoration_record(today) or repository.get_current()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     if not doc:
@@ -82,8 +87,9 @@ def trigger_backfill():
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
-    db = get_mongo_db()
-    doc = db[PROJECT_INFO_COLLECTION].find_one({"_id": ISOLATION_DOC_ID})
+    today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
+    repository = IsolationRepository()
+    doc = repository.get_restoration_record(today) or repository.get_current()
     if not doc:
         return {"status": "no_isolation",
                 "message": "Backfill found no touch, or nothing to reconstruct."}
