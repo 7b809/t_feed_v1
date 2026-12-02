@@ -70,6 +70,7 @@ class InstrumentStore:
         self,
         path: Path,
         *,
+        search_enabled: bool = False,
         search_api_url: str = "",
         search_api_key: str = "",
         search_timeout_seconds: float = 10.0,
@@ -79,6 +80,7 @@ class InstrumentStore:
         self.path = Path(path)
         self._lock = threading.RLock()
         self._data: dict[str, dict[str, Any]] = {}
+        self.search_enabled = bool(search_enabled)
         self.search_api_url = (search_api_url or "").strip()
         self.search_api_key = (search_api_key or "").strip()
         self.search_timeout_seconds = max(1.0, float(search_timeout_seconds))
@@ -163,6 +165,10 @@ class InstrumentStore:
         return self._search_remote_exact(instrument_key)
 
     def _search_remote_exact(self, instrument_key: str) -> dict[str, Any] | None:
+        # The feature flag is authoritative: when disabled, never make a
+        # network request even if URL/key values remain in the environment.
+        if not self.search_enabled:
+            return None
         if not self.search_api_url or not self.search_api_key:
             return None
         now = time.monotonic()

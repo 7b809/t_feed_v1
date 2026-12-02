@@ -155,6 +155,7 @@ class Settings:
     )
 
     # ---------- Missing-instrument metadata fallback ----------
+    instrument_search_enabled: bool = _bool("INSTRUMENT_SEARCH_ENABLED", False)
     instrument_search_api_url: str = os.getenv("INSTRUMENT_SEARCH_API_URL", "").strip()
     instrument_search_api_key: str = os.getenv("INSTRUMENT_SEARCH_API_KEY", "").strip()
     instrument_search_timeout_seconds: float = _float("INSTRUMENT_SEARCH_TIMEOUT_SECONDS", 10.0)
@@ -255,9 +256,12 @@ class Settings:
             raise ValueError("INSTRUMENT_SEARCH_CACHE_TTL_SECONDS must be >= 1")
         if self.instrument_search_negative_cache_ttl_seconds < 1:
             raise ValueError("INSTRUMENT_SEARCH_NEGATIVE_CACHE_TTL_SECONDS must be >= 1")
-        if bool(self.instrument_search_api_url) != bool(self.instrument_search_api_key):
+        if self.instrument_search_enabled and (
+            not self.instrument_search_api_url or not self.instrument_search_api_key
+        ):
             raise ValueError(
-                "INSTRUMENT_SEARCH_API_URL and INSTRUMENT_SEARCH_API_KEY must both be configured"
+                "INSTRUMENT_SEARCH_ENABLED=true requires both "
+                "INSTRUMENT_SEARCH_API_URL and INSTRUMENT_SEARCH_API_KEY"
             )
 
         # Job 4 (SR)

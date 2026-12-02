@@ -110,6 +110,7 @@ async def lifespan(app: FastAPI):
         # ------------------------------------------------------------------
         instruments = InstrumentStore(
             settings.instruments_file,
+            search_enabled=settings.instrument_search_enabled,
             search_api_url=settings.instrument_search_api_url,
             search_api_key=settings.instrument_search_api_key,
             search_timeout_seconds=settings.instrument_search_timeout_seconds,
