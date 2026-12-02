@@ -9,6 +9,7 @@ workspace; administrator credentials retain access to protected routes.
 from __future__ import annotations
 
 import os
+import secrets
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -54,7 +55,7 @@ def _is_public(path: str) -> bool:
 # Guest mode exposes only read-only chart/search surfaces.
 _GUEST_PAGE_EXACT = {"/charts"}
 _GUEST_API_GET = {
-    "/api/upstox/search", "/api/upstox/instrument",
+    "/api/upstox/instrument",
     "/api/upstox/intraday", "/api/upstox/historical",
     "/api/upstox/subscription-status",
 }
@@ -64,6 +65,22 @@ def _is_guest_read_only_request(path: str, method: str) -> bool:
     if not config.GUEST_MODE_ENABLED or method not in {"GET", "HEAD"}:
         return False
     return path in _GUEST_PAGE_EXACT or path.startswith("/chart/") or path in _GUEST_API_GET
+
+
+def _instrument_search_api_key_ok(request: Request) -> bool:
+    """Validate the dedicated key for the external instrument-search API only.
+
+    This credential is intentionally NOT part of is_authenticated() and is
+    never accepted by any other route.
+    """
+    if not config.INSTRUMENT_SEARCH_API_ENABLED:
+        return False
+
+    expected = (config.INSTRUMENT_SEARCH_API_KEY or "").strip()
+    supplied = (request.headers.get("x-api-key") or "").strip()
+    if not expected or not supplied:
+        return False
+    return secrets.compare_digest(supplied, expected)
 
 
 def _client_wants_html(request: Request) -> bool:
@@ -84,6 +101,21 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
 
         if _is_public(path):
             return await call_next(request)
+
+        # Dedicated external instrument-search key. This bypass is deliberately
+        # limited to one exact GET route; the key is not a general login token.
+        if (
+            path == "/api/upstox/search"
+            and request.method == "GET"
+            and _instrument_search_api_key_ok(request)
+        ):
+            request.state.member = None
+            request.state.is_admin = False
+            request.state.external_search_api = True
+            response = await call_next(request)
+            response.headers.setdefault("Cache-Control", "no-store")
+            response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+            return response
 
         # The isolation sender webhook remains public at this exact POST path;
         # its router independently verifies X-Isolation-Key. Read/list routes
