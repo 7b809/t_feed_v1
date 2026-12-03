@@ -1167,6 +1167,24 @@ const SESSION_START_OFFSET_SECONDS = 13500; // Existing 09:15 IST candle/session
 
 const DEFAULT_DAYS_CANDLES = 15;
 
+// ============================================================
+// TIMEFRAME / INTERVAL CONFIG
+// ============================================================
+const INTERVAL_PRESETS = [
+  { label: "1m",  minutes: 1   },
+  { label: "3m",  minutes: 3   },
+  { label: "5m",  minutes: 5   },
+  { label: "10m", minutes: 10  },
+  { label: "15m", minutes: 15  },
+  { label: "30m", minutes: 30  },
+  { label: "1h",  minutes: 60  },
+  { label: "2h",  minutes: 120 },
+  { label: "4h",  minutes: 240 },
+  { label: "1D",  minutes: 375 },
+];
+const DAILY_THRESHOLD_MINUTES = 375;
+const MAX_CUSTOM_INTERVAL_MINUTES = 1440;
+
 function getISTParts(date = new Date()) {
   try {
     const fmt = new Intl.DateTimeFormat("en-US", {
