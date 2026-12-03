@@ -1317,6 +1317,15 @@ function isMarketOpenNow() {
   return getMarketSessionState().isOpen;
 }
 
+function getFeedPausedLabel() {
+  const state = getMarketSessionState();
+  if (state.kind === "SESSION_BREAK") return "Feed paused · Session Break";
+  if (MARKET_SESSION_CONFIG && MARKET_SESSION_CONFIG.profile === "gift_nifty") {
+    return "Feed paused · Overnight Closed";
+  }
+  return "Market Closed";
+}
+
 function getNextMarketOpenDate() {
   return getMarketSessionState().nextSessionStart;
 }
@@ -2025,7 +2034,7 @@ function updateIndexLivePill(open, sessionState) {
     indexLivePill.innerHTML = '<i class="bi bi-hourglass-split"></i>BREAK';
   } else if (open) {
     indexLivePill.classList.remove("closed");
-    indexLivePill.innerHTML = '<i class="bi bi-broadcast"></i>LIVE';
+    indexLivePill.innerHTML = '<i class="bi bi-broadcast"></i>OPEN';
   } else {
     indexLivePill.classList.add("closed");
     indexLivePill.innerHTML = '<i class="bi bi-moon-stars"></i>CLOSED';
@@ -2107,9 +2116,7 @@ function updateMarketStatusUI() {
       connectionStatus.classList.remove("connecting", "connected", "disconnected");
       connectionStatus.classList.add("closed");
     }
-    const closedLabel = sessionState.kind === "SESSION_BREAK" ? "Session Break"
-      : (giftNifty ? "Overnight Closed" : "Market Closed");
-    if (connectionStatusText) connectionStatusText.textContent = closedLabel;
+    if (connectionStatusText) connectionStatusText.textContent = getFeedPausedLabel();
     if (subscribeBanner) subscribeBanner.classList.remove("visible");
     if (changed && previousOpen === true) {
       console.log("[market] Instrument session ended — disconnecting live feed");
@@ -3785,7 +3792,7 @@ function processWebSocketMessage(event) {
 function scheduleReconnect() {
   if (pageClosing || reconnectTimer) return;
   if (!isMarketOpenNow()) {
-    setConnectionStatus("closed", "Market Closed");
+    setConnectionStatus("closed", getFeedPausedLabel());
     return;
   }
   reconnectAttempts += 1;
@@ -3797,7 +3804,7 @@ function scheduleReconnect() {
 function connectWebSocket() {
   if (!currentInstrumentKey || pageClosing) return;
   if (!isMarketOpenNow()) {
-    setConnectionStatus("closed", "Market Closed");
+    setConnectionStatus("closed", getFeedPausedLabel());
     return;
   }
   if (chartSocket && (chartSocket.readyState === WebSocket.OPEN || chartSocket.readyState === WebSocket.CONNECTING)) return;
