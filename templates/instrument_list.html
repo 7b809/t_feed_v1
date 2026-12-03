@@ -181,7 +181,7 @@ body { background-color: var(--bg-body); color: var(--text-primary); font-family
                                     aria-expanded="false" aria-controls="popularIndicesPanel">
                                 <i class="bi bi-graph-up-arrow"></i>
                                 <span>Popular Indices</span>
-                                <i class="bi bi-chevron-down"></i>
+                                <i class="bi bi-chevron-down popular-index-chevron"></i>
                             </button>
                             <div class="popular-index-popover" id="popularIndicesPanel" hidden>
                                 <div class="popular-index-heading">
@@ -455,8 +455,9 @@ body { background-color: var(--bg-body); color: var(--text-primary); font-family
     function setPopularIndicesOpen(open) {
         popularIndicesPanel.hidden = !open;
         popularIndicesToggle.setAttribute("aria-expanded", String(open));
-        popularIndicesToggle.querySelector(".bi-chevron-down").classList.toggle("bi-chevron-up", open);
-        popularIndicesToggle.querySelector(".bi-chevron-down").classList.toggle("bi-chevron-down", !open);
+        const chevron = popularIndicesToggle.querySelector(".popular-index-chevron");
+        chevron.classList.toggle("bi-chevron-up", open);
+        chevron.classList.toggle("bi-chevron-down", !open);
         if (open) loadPopularIndices();
     }
 
