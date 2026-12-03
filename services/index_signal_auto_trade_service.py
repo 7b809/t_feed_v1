@@ -285,7 +285,7 @@ def _telegram_message(*, now: datetime, status: str, signals: dict[str, Any] | N
         confirmed_at = signal.get("confirmed_at") or signal.get("time") or "—"
         return f"{icon} <b>{safe(label)}</b> · {safe(kind or 'NO SIGNAL')} · <b>{safe(freshness)}</b> · {safe(price)} · Confirmed {safe(confirmed_at)}"
 
-    index_label = underlying.get("symbol") or underlying.get("instrument_key") or "Underlying index"
+    index_label = underlying.get("symbol") or underlying.get("instrument_key") or "NIFTY"
     lines = [
         "🧭 <b>DAILY SUPERTREND SIGNAL REPORT</b>",
         "━━━━━━━━━━━━━━━━━━━━",
