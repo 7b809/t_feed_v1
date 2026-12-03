@@ -348,3 +348,21 @@ def test_latest_in_window_option_transition_is_selected_from_option_history():
     assert result["signal_type"] == "BULLISH"
     assert result["eligible"] is True
     assert result["freshness"] == "FRESH"
+
+
+def test_telegram_report_uses_nifty_fallback_when_underlying_metadata_is_missing():
+    message = service._telegram_message(
+        now=RUN_AT,
+        status="NO_TRADE",
+        signals={},
+        snapshot={},
+        decision={
+            "option_type": None,
+            "rule": "INSUFFICIENT_FRESH_CONFIRMATIONS",
+            "vote_summary": service._collect_directional_votes({}),
+            "signal_windows": {},
+        },
+    )
+    assert "Underlying: <b>NIFTY</b>" in message
+    assert "Votes: NIFTY → NOT COUNTED (NO_SIGNAL)" in message
+
