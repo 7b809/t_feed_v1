@@ -33,6 +33,7 @@ from core.logger import get_logger
 from core.telegram_notifier import send_telegram_message
 from sandbox_services.budget_option_order_service import place_option_orders_by_budget
 from services.index_supertrend_service import get_index_ce_pe_supertrend
+from services.daily_supertrend_report_service import persist_daily_report
 
 logger = get_logger(__file__)
 
@@ -560,18 +561,27 @@ def run_daily_index_signal_auto_trade(
             })
 
         _persist_outcome(collection, trade_date=trade_date, run_id=run_id, outcome=outcome)
-        send_telegram_message(
-            _telegram_message(
-                now=local_now,
-                status=outcome["task_status"],
-                signals=signals,
-                snapshot=snapshot,
-                decision=decision,
-                execution=execution,
-                note=outcome.get("reason"),
-            ),
-            parse_mode="HTML",
+        report_text = _telegram_message(
+            now=local_now,
+            status=outcome["task_status"],
+            signals=signals,
+            snapshot=snapshot,
+            decision=decision,
+            execution=execution,
+            note=outcome.get("reason"),
         )
+        persist_daily_report(
+            trade_date=trade_date,
+            evaluated_at=local_now,
+            outcome=outcome,
+            signals=signals,
+            snapshot=snapshot,
+            decision=decision,
+            execution=execution,
+            report_text=report_text,
+            environment="SANDBOX" if UPSTOX_SANDBOX else "LIVE",
+        )
+        send_telegram_message(report_text, parse_mode="HTML")
         logger.info(
             "Index Supertrend auto-trade complete | date=%s | status=%s | selected_side=%s",
             trade_date, outcome["task_status"], decision.get("option_type"),
@@ -590,16 +600,25 @@ def run_daily_index_signal_auto_trade(
             "execution": execution or None,
         })
         _persist_outcome(collection, trade_date=trade_date, run_id=run_id, outcome=outcome)
-        send_telegram_message(
-            _telegram_message(
-                now=local_now,
-                status="FAILED",
-                signals=signals,
-                snapshot=snapshot,
-                decision=decision,
-                execution=execution,
-                error=f"{type(exc).__name__}: {str(exc)[:500]}",
-            ),
-            parse_mode="HTML",
+        report_text = _telegram_message(
+            now=local_now,
+            status="FAILED",
+            signals=signals,
+            snapshot=snapshot,
+            decision=decision,
+            execution=execution,
+            error=f"{type(exc).__name__}: {str(exc)[:500]}",
         )
+        persist_daily_report(
+            trade_date=trade_date,
+            evaluated_at=local_now,
+            outcome=outcome,
+            signals=signals,
+            snapshot=snapshot,
+            decision=decision,
+            execution=execution,
+            report_text=report_text,
+            environment="SANDBOX" if UPSTOX_SANDBOX else "LIVE",
+        )
+        send_telegram_message(report_text, parse_mode="HTML")
         return outcome
