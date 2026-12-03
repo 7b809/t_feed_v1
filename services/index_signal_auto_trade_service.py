@@ -359,7 +359,7 @@ def _telegram_message(*, now: datetime, status: str, signals: dict[str, Any] | N
 def _send_report_notification(report_text: str, *, trade_date: str) -> None:
     """Send the already-persisted report without changing its trading outcome."""
     try:
-        _send_report_notification(report_text, trade_date=trade_date)
+        send_telegram_message(report_text, parse_mode="HTML")
     except Exception:
         logger.exception(
             "Telegram delivery failed after daily report persistence | date=%s",
@@ -592,7 +592,7 @@ def run_daily_index_signal_auto_trade(
             report_text=report_text,
             environment="SANDBOX" if UPSTOX_SANDBOX else "LIVE",
         )
-        send_telegram_message(report_text, parse_mode="HTML")
+        _send_report_notification(report_text, trade_date=trade_date)
         logger.info(
             "Index Supertrend auto-trade complete | date=%s | status=%s | selected_side=%s",
             trade_date, outcome["task_status"], decision.get("option_type"),
@@ -631,5 +631,5 @@ def run_daily_index_signal_auto_trade(
             report_text=report_text,
             environment="SANDBOX" if UPSTOX_SANDBOX else "LIVE",
         )
-        send_telegram_message(report_text, parse_mode="HTML")
+        _send_report_notification(report_text, trade_date=trade_date)
         return outcome
