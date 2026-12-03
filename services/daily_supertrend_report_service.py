@@ -150,7 +150,7 @@ def persist_daily_report(
     persistence fails. Failures are logged and do not trigger another order.
     """
     try:
-        target = collection or get_daily_supertrend_signal_report_collection()
+        target = collection if collection is not None else get_daily_supertrend_signal_report_collection()
         entity = build_daily_report_entity(
             trade_date=trade_date,
             evaluated_at=evaluated_at,
