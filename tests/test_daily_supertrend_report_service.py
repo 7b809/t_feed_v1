@@ -19,7 +19,7 @@ class FakeReportCollection:
         if document["_id"] in self.documents:
             raise DuplicateKeyError("duplicate report date")
         self.documents[document["_id"]] = document
-        return type("InsertResult", (), {"inserted_id": document["_id]})()
+        return type("InsertResult", (), {"inserted_id": document["_id"]})()
 
 
 def sample_inputs():
