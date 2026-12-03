@@ -168,26 +168,73 @@ def _evaluate_underlying(payload: dict[str, Any], *, trade_date, now: datetime, 
         result.update({"eligible": False, "freshness": "UNAVAILABLE", "reason": underlying.get("supertrend_error") or "INDEX_CANDLE_DATA_UNAVAILABLE"})
     return result
 
-def _select_option_side(ce: dict[str, Any], pe: dict[str, Any]) -> tuple[str | None, str]:
-    """Return a side only for clear bullish option-premium direction."""
-    ce_signal = ce.get("signal_type") if ce.get("eligible") else None
-    pe_signal = pe.get("signal_type") if pe.get("eligible") else None
+def _directional_vote(instrument: str, signal: dict[str, Any]) -> str | None:
+    """Map one FRESH Supertrend transition to a CE or PE directional vote.
 
-    if ce_signal and pe_signal:
-        if ce_signal == "BULLISH" and pe_signal == "BEARISH":
-            return "CE", "CE_BULLISH_AND_PE_BEARISH"
-        if ce_signal == "BEARISH" and pe_signal == "BULLISH":
-            return "PE", "CE_BEARISH_AND_PE_BULLISH"
-        return None, "BOTH_SIGNALS_NOT_DIRECTIONALLY_ALIGNED"
+    NIFTY and CE bullish transitions support CE; their bearish transitions
+    support PE. PE premium direction is inverted: bullish supports PE and
+    bearish supports CE. Previous/unavailable/unverified signals never vote.
+    """
+    if not isinstance(signal, dict) or signal.get("eligible") is not True:
+        return None
 
-    if ce_signal == "BULLISH":
-        return "CE", "ONLY_CE_HAS_FRESH_BULLISH_SIGNAL"
-    if pe_signal == "BULLISH":
-        return "PE", "ONLY_PE_HAS_FRESH_BULLISH_SIGNAL"
-    if ce_signal or pe_signal:
-        return None, "BEARISH_SIGNAL_WITHOUT_BULLISH_CONFIRMATION"
-    return None, "NO_FRESH_SIGNAL_IN_CONFIGURED_WINDOW"
+    signal_type = str(signal.get("signal_type") or "").strip().upper()
+    if signal_type not in {"BULLISH", "BEARISH"}:
+        return None
 
+    if instrument == "PE":
+        return "PE" if signal_type == "BULLISH" else "CE"
+    return "CE" if signal_type == "BULLISH" else "PE"
+
+
+def _collect_directional_votes(signals: dict[str, Any]) -> dict[str, Any]:
+    """Collect one possible fresh vote from each of NIFTY, ATM CE and ATM PE."""
+    votes: dict[str, list[str]] = {"CE": [], "PE": []}
+    by_instrument: list[dict[str, Any]] = []
+    for instrument in ("INDEX", "CE", "PE"):
+        signal = signals.get(instrument)
+        signal = signal if isinstance(signal, dict) else {}
+        vote = _directional_vote(instrument, signal)
+        if vote:
+            votes[vote].append(instrument)
+        by_instrument.append({
+            "instrument": instrument,
+            "signal_type": signal.get("signal_type"),
+            "freshness": signal.get("freshness") or "NO_SIGNAL",
+            "vote": vote,
+            "counted": vote is not None,
+        })
+
+    return {
+        "vote_counts": {"CE": len(votes["CE"]), "PE": len(votes["PE"])},
+        "votes": votes,
+        "by_instrument": by_instrument,
+        "fresh_vote_count": len(votes["CE"]) + len(votes["PE"]),
+        "required_votes": 2,
+        "total_instruments": 3,
+    }
+
+
+def _select_option_side(
+    index: dict[str, Any],
+    ce: dict[str, Any],
+    pe: dict[str, Any],
+) -> tuple[str | None, str]:
+    """Select a side only when at least two of the three fresh votes agree."""
+    summary = _collect_directional_votes({"INDEX": index, "CE": ce, "PE": pe})
+    ce_votes = summary["vote_counts"]["CE"]
+    pe_votes = summary["vote_counts"]["PE"]
+
+    if ce_votes >= 2:
+        confirmations = "THREE" if ce_votes == 3 else "TWO"
+        return "CE", f"{confirmations}_OF_THREE_CONFIRMATION_CE"
+    if pe_votes >= 2:
+        confirmations = "THREE" if pe_votes == 3 else "TWO"
+        return "PE", f"{confirmations}_OF_THREE_CONFIRMATION_PE"
+
+    if summary["fresh_vote_count"] < 2:
+        return None, "INSUFFICIENT_FRESH_CONFIRMATIONS"
+    return None, "NO_DIRECTIONAL_MAJORITY"
 
 def _snapshot(payload: dict[str, Any], signals: dict[str, Any]) -> dict[str, Any]:
     contracts = payload.get("contracts") or {}
@@ -256,17 +303,36 @@ def _telegram_message(*, now: datetime, status: str, signals: dict[str, Any] | N
         signal_line("ATM CE", ce),
         signal_line("ATM PE", pe),
         "",
-        "ℹ️ Index signal is informational only. Order execution is decided exclusively by fresh CE/PE signals.",
+        "ℹ️ Each FRESH NIFTY, ATM CE and ATM PE signal casts one directional vote. PREVIOUS, NO SIGNAL, UNVERIFIED and UNAVAILABLE signals do not count.",
     ]
     if decision:
         windows = decision.get("signal_windows") or {}
         index_window = windows.get("index") or {}
         option_window = windows.get("options") or {}
+        vote_summary = decision.get("vote_summary") or {}
+        vote_counts = vote_summary.get("vote_counts") or {}
+        vote_rows = {
+            row.get("instrument"): row
+            for row in (vote_summary.get("by_instrument") or [])
+            if isinstance(row, dict)
+        }
+
+        def vote_label(instrument: str) -> str:
+            row = vote_rows.get(instrument) or {}
+            if row.get("vote"):
+                return str(row["vote"])
+            return f"NOT COUNTED ({row.get('freshness') or 'NO_SIGNAL'})"
+
         lines.extend([
             "",
             "🧠 <b>OPTION EXECUTION DECISION</b>",
             f"Selected side: <b>{safe(decision.get('option_type') or 'NO TRADE')}</b>",
             f"Rule: {safe(decision.get('rule'))}",
+            f"Fresh votes: CE {safe(vote_counts.get('CE', 0))}/3 · PE {safe(vote_counts.get('PE', 0))}/3",
+            (
+                f"Votes: {safe(index_label)} → {safe(vote_label('INDEX'))} · "
+                f"ATM CE → {safe(vote_label('CE'))} · ATM PE → {safe(vote_label('PE'))}"
+            ),
             f"Index window: {safe(index_window.get('start'))}–{safe(index_window.get('end'))} IST",
             f"Option window: {safe(option_window.get('start'))}–{safe(option_window.get('end'))} IST",
         ])
@@ -408,11 +474,15 @@ def run_daily_index_signal_auto_trade(
             },
         }
         snapshot = _snapshot(payload, signals)
-        # The underlying index is deliberately excluded from order selection.
-        selected_side, rule = _select_option_side(signals["CE"], signals["PE"])
+        # Each of the three FRESH instrument signals contributes one directional vote.
+        vote_summary = _collect_directional_votes(signals)
+        selected_side, rule = _select_option_side(
+            signals["INDEX"], signals["CE"], signals["PE"]
+        )
         decision = {
             "option_type": selected_side,
             "rule": rule,
+            "vote_summary": vote_summary,
             "signal_windows": {
                 "index": {
                     "start": INDEX_SIGNAL_AUTO_TRADE_INDEX_WINDOW_START,
@@ -424,7 +494,7 @@ def run_daily_index_signal_auto_trade(
                 },
                 "timezone": TIMEZONE,
             },
-            "execution_basis": "FRESH_CE_PE_SIGNALS_ONLY",
+            "execution_basis": "FRESH_THREE_INSTRUMENT_MAJORITY",
         }
 
         if selected_side is None:

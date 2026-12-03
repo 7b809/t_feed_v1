@@ -63,24 +63,78 @@ def payload(
     }
 
 
-def test_direction_rules_choose_ce_or_pe_only_for_clear_bullish_side():
-    assert service._select_option_side(
-        {"eligible": True, "signal_type": "BULLISH"},
-        {"eligible": True, "signal_type": "BEARISH"},
-    )[0] == "CE"
-    assert service._select_option_side(
-        {"eligible": True, "signal_type": "BEARISH"},
-        {"eligible": True, "signal_type": "BULLISH"},
-    )[0] == "PE"
-    assert service._select_option_side(
-        {"eligible": True, "signal_type": "BEARISH"},
-        {"eligible": False},
-    )[0] is None
-    assert service._select_option_side(
-        {"eligible": True, "signal_type": "BULLISH"},
-        {"eligible": True, "signal_type": "BULLISH"},
-    )[0] is None
+def test_three_instrument_majority_rules_use_only_fresh_directional_votes():
+    fresh_index_bullish = {"eligible": True, "signal_type": "BULLISH", "freshness": "FRESH"}
+    previous_ce_bearish = {"eligible": False, "signal_type": "BEARISH", "freshness": "PREVIOUS"}
+    fresh_pe_bearish = {"eligible": True, "signal_type": "BEARISH", "freshness": "FRESH"}
 
+    # Requested example: NIFTY bullish + PE bearish both vote for CE.
+    # The previous CE bearish signal remains visible but is not counted.
+    assert service._select_option_side(
+        fresh_index_bullish, previous_ce_bearish, fresh_pe_bearish
+    ) == ("CE", "TWO_OF_THREE_CONFIRMATION_CE")
+
+    fresh_index_bearish = {"eligible": True, "signal_type": "BEARISH", "freshness": "FRESH"}
+    fresh_ce_bearish = {"eligible": True, "signal_type": "BEARISH", "freshness": "FRESH"}
+    previous_pe_bullish = {"eligible": False, "signal_type": "BULLISH", "freshness": "PREVIOUS"}
+    assert service._select_option_side(
+        fresh_index_bearish, fresh_ce_bearish, previous_pe_bullish
+    ) == ("PE", "TWO_OF_THREE_CONFIRMATION_PE")
+
+    fresh_pe_bullish = {"eligible": True, "signal_type": "BULLISH", "freshness": "FRESH"}
+    assert service._select_option_side(
+        fresh_index_bearish, fresh_ce_bearish, fresh_pe_bullish
+    ) == ("PE", "THREE_OF_THREE_CONFIRMATION_PE")
+
+
+def test_one_fresh_vote_is_not_enough_to_trade():
+    fresh_index = {"eligible": True, "signal_type": "BULLISH", "freshness": "FRESH"}
+    no_ce = {"eligible": False, "signal_type": None, "freshness": "NO_SIGNAL"}
+    no_pe = {"eligible": False, "signal_type": None, "freshness": "NO_SIGNAL"}
+    assert service._select_option_side(fresh_index, no_ce, no_pe) == (
+        None, "INSUFFICIENT_FRESH_CONFIRMATIONS"
+    )
+
+
+def test_two_fresh_votes_that_disagree_produce_no_trade():
+    fresh_index = {"eligible": True, "signal_type": "BULLISH", "freshness": "FRESH"}  # CE
+    fresh_ce = {"eligible": True, "signal_type": "BEARISH", "freshness": "FRESH"}  # PE
+    no_pe = {"eligible": False, "signal_type": None, "freshness": "NO_SIGNAL"}
+    assert service._select_option_side(fresh_index, fresh_ce, no_pe) == (
+        None, "NO_DIRECTIONAL_MAJORITY"
+    )
+
+
+def test_no_fresh_votes_produce_no_trade():
+    previous = {"eligible": False, "signal_type": "BULLISH", "freshness": "PREVIOUS"}
+    unavailable = {"eligible": False, "signal_type": "BEARISH", "freshness": "UNAVAILABLE"}
+    assert service._select_option_side(previous, unavailable, previous) == (
+        None, "INSUFFICIENT_FRESH_CONFIRMATIONS"
+    )
+
+
+def test_telegram_decision_includes_vote_counts_and_nonfresh_exclusions():
+    signals = {
+        "INDEX": {"eligible": True, "signal_type": "BULLISH", "freshness": "FRESH"},
+        "CE": {"eligible": False, "signal_type": "BEARISH", "freshness": "PREVIOUS"},
+        "PE": {"eligible": True, "signal_type": "BEARISH", "freshness": "FRESH"},
+    }
+    summary = service._collect_directional_votes(signals)
+    message = service._telegram_message(
+        now=RUN_AT,
+        status="ORDER_SUBMITTED",
+        signals=signals,
+        decision={
+            "option_type": "CE",
+            "rule": "TWO_OF_THREE_CONFIRMATION_CE",
+            "vote_summary": summary,
+            "signal_windows": {},
+        },
+    )
+    assert "Fresh votes: CE 2/3 · PE 0/3" in message
+    assert "NIFTY → CE" in message
+    assert "ATM CE → NOT COUNTED (PREVIOUS)" in message
+    assert "ATM PE → CE" in message
 
 def test_signals_must_be_current_day_and_inside_the_configured_window():
     start, end = service.time(15, 30, 10), service.time(15, 39, 10)
@@ -160,7 +214,7 @@ def test_existing_daily_record_prevents_a_second_attempt(monkeypatch):
 
 
 
-def test_index_window_is_separate_and_index_signal_never_gates_option_execution(monkeypatch):
+def test_index_window_signal_contributes_a_vote_to_the_option_majority(monkeypatch):
     monkeypatch.setattr(service, "INDEX_SIGNAL_AUTO_TRADE_ENABLED", True)
     monkeypatch.setattr(service, "TRADING_ENABLED", True)
     index_signal = signal("BEARISH", "2026-11-30T15:25:00+05:30")
@@ -190,6 +244,9 @@ def test_index_window_is_separate_and_index_signal_never_gates_option_execution(
     assert result["signals"]["CE"]["eligible"] is True
     assert result["signals"]["PE"]["eligible"] is True
     assert result["decision"]["option_type"] == "CE"
+    assert result["decision"]["vote_summary"]["vote_counts"] == {"CE": 2, "PE": 1}
+    assert result["decision"]["vote_summary"]["votes"]["CE"] == ["CE", "PE"]
+    assert result["decision"]["vote_summary"]["votes"]["PE"] == ["INDEX"]
     assert calls[0]["option_type"] == "CE"
 
 
