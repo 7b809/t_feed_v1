@@ -71,9 +71,7 @@ _PROJECT_ROOT = os.path.dirname(_THIS_DIR)
 LOGS_DIR = os.path.join(_PROJECT_ROOT, "logs")
 TEXT_LOGS_DIR = os.path.join(_PROJECT_ROOT, "logs_text")
 
-# Base name for the single combined project-wide log files.
-# Override with PROJECT_LOG_NAME=<name> in .env if you want e.g.
-# "fastapi_project.log" or "trading_engine.log".
+# Fixed base name for the mandatory combined project-wide log.
 PROJECT_LOG_NAME = "fastapp_project"
 
 # Rotation thresholds for the combined project log. Kept larger than
@@ -87,12 +85,10 @@ PER_MODULE_MAX_LINES = int(os.getenv("PER_MODULE_MAX_LINES", "1000"))
 PER_MODULE_BACKUP_COUNT = int(os.getenv("PER_MODULE_BACKUP_COUNT", "3"))
 
 # --------------------------------------------------------------------------- #
-# Platform gate for the combined project-wide log pair.                       #
-#                                                                             #
-# Windows has unreliable rotation semantics (``os.replace`` can raise         #
-# ``PermissionError`` when a file is held open by another process, and        #
-# antivirus / editors frequently hold handles on the shared file), so we      #
-# only enable the combined handler pair on every supported platform.            #
+# The combined project-wide log is mandatory on every supported platform.
+# The shared handler serializes threads within this application process.
+# Run one application process per logs directory; use an external collector
+# if the deployment needs multiple worker processes.
 # --------------------------------------------------------------------------- #
 ENABLE_COMBINED_LOG = True
 
@@ -383,11 +379,9 @@ def get_logger(filename: str, log_level=logging.DEBUG) -> logging.Logger:
     # ------------------------------------------------------------------ #
     # 4. Combined project-wide handler pair (shared singletons)           #
     #                                                                     #
-    # Enabled on every supported platform. On Windows the shared        #
-    # rotating file can raise ``PermissionError`` during rollover, so     #
-    # we skip the combined pair entirely there and rely on the            #
-    # per-module files instead.                                           #
-    #                                                                     #
+    # Enabled on every supported platform. Use one application process  #
+    # per logs directory so a single shared handler owns combined-file    #
+    # rotation; multiple workers need an external log collector.         #
     # These two handler instances are created once for the entire         #
     # process and are shared by every module logger. This is what         #
     # guarantees a race-free combined file — see the module docstring.    #

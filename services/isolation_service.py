@@ -527,7 +527,10 @@ class IsolationService:
         while True:
             try:
                 health = feed.get_health() or {}
-                instruments = health.get("instruments") or {}
+                if health.get("running", True) is False:
+                    instruments = {}
+                else:
+                    instruments = health.get("instruments") or {}
             except Exception:
                 logger.exception("Could not read feed health during isolation LTP snapshot")
                 instruments = {}
