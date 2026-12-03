@@ -356,6 +356,17 @@ def _telegram_message(*, now: datetime, status: str, signals: dict[str, Any] | N
     lines.extend(["━━━━━━━━━━━━━━━━━━━━", f"Environment: <b>{'SANDBOX' if UPSTOX_SANDBOX else 'LIVE'}</b>"])
     return "\n".join(lines)
 
+def _send_report_notification(report_text: str, *, trade_date: str) -> None:
+    """Send the already-persisted report without changing its trading outcome."""
+    try:
+        _send_report_notification(report_text, trade_date=trade_date)
+    except Exception:
+        logger.exception(
+            "Telegram delivery failed after daily report persistence | date=%s",
+            trade_date,
+        )
+
+
 def _persist_outcome(collection: Any, *, trade_date: str, run_id: str, outcome: dict[str, Any]) -> None:
     """Update the claimed daily record. Never release the claim after an attempt."""
     try:
