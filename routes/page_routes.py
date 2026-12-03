@@ -28,6 +28,7 @@ route does no broker or Mongo work — it just renders the HTML shell.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +179,56 @@ def charts_page(request: Request) -> HTMLResponse:
     )
 
 
+
+def _market_schedule_for_instrument(instrument_key: str) -> dict[str, Any]:
+    """Return the exchange session profile used by this chart.
+
+    Keep this registry keyed by exact instrument identifiers. Feed
+    connectivity is intentionally handled separately by the chart socket.
+    """
+    normalized_key = str(instrument_key or "").strip().upper().replace("%7C", "|")
+
+    if normalized_key in {
+        "GLOBAL_INDEX|SGX NIFTY",
+        "GLOBAL_INDEX|GIFT NIFTY",
+    }:
+        # NSE IX / GIFT Nifty regular sessions, effective 02-Nov-2026.
+        # Session 2 ends at 02:45 IST on the following calendar day.
+        holiday_dates = sorted({
+            item.strip()
+            for item in os.getenv("GIFT_NIFTY_HOLIDAYS", "").split(",")
+            if item.strip()
+        })
+        return {
+            "profile": "gift_nifty",
+            "label": "GIFT Nifty",
+            "timezone": "Asia/Kolkata",
+            "weekdays": [1, 2, 3, 4, 5],
+            "sessions": [
+                {"name": "Session 1", "start": "05:15", "end": "15:40"},
+                {"name": "Session 2", "start": "16:05", "end": "02:45"},
+            ],
+            "holidays": holiday_dates,
+            "holiday_calendar_status": (
+                "configured" if holiday_dates else "not_configured"
+            ),
+            "holiday_calendar_env": "GIFT_NIFTY_HOLIDAYS",
+        }
+
+    # Preserve the existing chart behavior for domestic NSE/BSE instruments.
+    return {
+        "profile": "india_regular",
+        "label": "India Market",
+        "timezone": "Asia/Kolkata",
+        "weekdays": [1, 2, 3, 4, 5],
+        "sessions": [
+            {"name": "Regular Session", "start": "09:00", "end": "15:40"}
+        ],
+        "holidays": [],
+        "holiday_calendar_status": "not_configured",
+    }
+
+
 @router.get("/chart/{instrument_key:path}", response_class=HTMLResponse)
 def chart_page(
     request: Request,
@@ -207,6 +258,7 @@ def chart_page(
             "instrument_key": instrument_key,
             "instrument_name": instrument_name,
             "instrument": instrument,
+            "market_schedule": _market_schedule_for_instrument(instrument_key),
             "instruments": _build_side_panel_instruments(),
             "total_candles": 0,
             "sr_left_bars": config.LIVE_SR_LEFT_BARS,
