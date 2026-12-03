@@ -3118,9 +3118,9 @@ function setDayHLAvgSeriesData(series, startTime, endTime, value) {
 function drawDayHLAvgForDate(dateKey, info) {
   if (!chart || !info) return;
   const definitions = [
-    { key: "highSeries", title: "DAY HIGH", color: "#089981" },
-    { key: "lowSeries", title: "DAY LOW", color: "#f23645" },
-    { key: "avgSeries", title: "DAY AVG", color: "#f5c451" },
+    { key: "highSeries", title: "", color: "#089981" },
+    { key: "lowSeries", title: "", color: "#f23645" },
+    { key: "avgSeries", title: "", color: "#f5c451" },
   ];
   const entry = { ...info, highSeries: null, lowSeries: null, avgSeries: null };
 
@@ -3147,6 +3147,8 @@ function drawDayHLAvgForDate(dateKey, info) {
       try { chart.removeSeries(series); } catch (e) {}
     }
   }
+  
+  
   indicatorState.dayHLAvg.data[dateKey] = entry;
 
   const labelLayer = ensureLevelLabelLayer();
