@@ -386,7 +386,10 @@ def _format_leg(title: str, leg: dict, *, isolated: bool = False) -> list[str]:
         ),
     ]
     ltp = _first(leg.get("ltp_at_isolation"), leg.get("isolated_option_ltp"), leg.get("ltp"))
-    ltp_source = _first(leg.get("ltp_source"), leg.get("option_ltp_source"))
+    ltp_source = _first(
+        leg.get("ltp_source"), leg.get("option_ltp_source"),
+        leg.get("isolated_option_ltp_source") if isolated else None,
+    )
     try:
         ltp_available = ltp not in (None, "") and float(ltp) > 0
     except (TypeError, ValueError):
