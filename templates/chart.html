@@ -1158,35 +1158,14 @@ const SUBSCRIPTION_STATUS_URL = (key) => `/api/upstox/subscription-status?instru
 const SUBSCRIBE_URL = `/api/upstox/subscribe`;
 
 // ============================================================
-// MARKET HOURS (NSE / BSE - India) — 09:00 to 15:30 IST, Mon–Fri
+// INSTRUMENT-SPECIFIC MARKET SESSIONS
 // ============================================================
-const MARKET_OPEN_HOUR_IST   = 9;
-const MARKET_OPEN_MIN_IST    = 0;
-const MARKET_CLOSE_HOUR_IST  = 15;
-const MARKET_CLOSE_MIN_IST   = 40;
-const MARKET_TZ              = "Asia/Kolkata";
-const IST_UTC_OFFSET_MIN     = 330;
-const SESSION_START_OFFSET_SECONDS = 13500; // 09:15 IST in unix seconds (5:30 offset already handled)
+const MARKET_SESSION_CONFIG = {{ market_schedule | tojson }};
+const MARKET_TZ = "Asia/Kolkata";
+const IST_UTC_OFFSET_MIN = 330;
+const SESSION_START_OFFSET_SECONDS = 13500; // Existing 09:15 IST candle/session anchor
 
 const DEFAULT_DAYS_CANDLES = 15;
-
-// ============================================================
-// TIMEFRAME / INTERVAL CONFIG
-// ============================================================
-const INTERVAL_PRESETS = [
-  { label: "1m",  minutes: 1   },
-  { label: "3m",  minutes: 3   },
-  { label: "5m",  minutes: 5   },
-  { label: "10m", minutes: 10  },
-  { label: "15m", minutes: 15  },
-  { label: "30m", minutes: 30  },
-  { label: "1h",  minutes: 60  },
-  { label: "2h",  minutes: 120 },
-  { label: "4h",  minutes: 240 },
-  { label: "1D",  minutes: 375 },
-];
-const DAILY_THRESHOLD_MINUTES = 375;
-const MAX_CUSTOM_INTERVAL_MINUTES = 1440;
 
 function getISTParts(date = new Date()) {
   try {
@@ -1221,31 +1200,125 @@ function getTodayDateKeyIST() {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+function parseSessionMinute(value) {
+  const match = /^(\\d{1,2}):(\\d{2})$/.exec(String(value || ""));
+  if (!match) return null;
+  const hour = Number(match[1]), minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return null;
+  return hour * 60 + minute;
+}
+
+function istDateTimeToUtc(anchorDate, minuteOfDay) {
+  // Date.UTC normalises negative / >24-hour minutes, which is important
+  // for 05:15 IST (previous UTC date) and the 02:45 overnight close.
+  return Date.UTC(
+    anchorDate.getUTCFullYear(),
+    anchorDate.getUTCMonth(),
+    anchorDate.getUTCDate(),
+    0,
+    minuteOfDay - IST_UTC_OFFSET_MIN,
+    0,
+    0
+  );
+}
+
+function dateKeyFromUtcDate(date) {
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+}
+
+function getMarketSessionState(now = new Date()) {
+  const cfg = MARKET_SESSION_CONFIG || {};
+  const giftNifty = cfg.profile === "gift_nifty";
+  const parts = getISTParts(now);
+  const localDate = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)));
+  const allowedWeekdays = new Set(Array.isArray(cfg.weekdays) ? cfg.weekdays : [1, 2, 3, 4, 5]);
+  const holidays = new Set(Array.isArray(cfg.holidays) ? cfg.holidays : []);
+  const sessions = Array.isArray(cfg.sessions) ? cfg.sessions : [];
+  const nowMs = now.getTime();
+  const candidates = [];
+
+  // Include yesterday so Friday's second session remains live until
+  // Saturday 02:45 IST. Search ahead far enough to cross weekends.
+  for (let offset = -1; offset <= 14; offset++) {
+    const anchor = new Date(Date.UTC(
+      localDate.getUTCFullYear(),
+      localDate.getUTCMonth(),
+      localDate.getUTCDate() + offset
+    ));
+    const weekday = anchor.getUTCDay();
+    const dateKey = dateKeyFromUtcDate(anchor);
+    if (!allowedWeekdays.has(weekday) || holidays.has(dateKey)) continue;
+
+    const daySessions = [];
+    for (const session of sessions) {
+      const startMinute = parseSessionMinute(session.start);
+      let endMinute = parseSessionMinute(session.end);
+      if (startMinute === null || endMinute === null) continue;
+      if (endMinute <= startMinute) endMinute += 1440;
+
+      const item = {
+        name: String(session.name || "Session"),
+        start: new Date(istDateTimeToUtc(anchor, startMinute)),
+        end: new Date(istDateTimeToUtc(anchor, endMinute)),
+        anchorDate: dateKey,
+      };
+      daySessions.push(item);
+      candidates.push(item);
+    }
+
+    // A break is only a gap between sessions on the same valid trading day.
+    for (let i = 0; i < daySessions.length - 1; i++) {
+      const current = daySessions[i];
+      const next = daySessions[i + 1];
+      if (nowMs >= current.end.getTime() && nowMs < next.start.getTime()) {
+        return {
+          kind: "SESSION_BREAK",
+          isOpen: false,
+          sessionName: current.name,
+          nextSessionName: next.name,
+          boundary: next.start,
+          nextSessionStart: next.start,
+          anchorDate: dateKey,
+        };
+      }
+    }
+  }
+
+  candidates.sort((a, b) => a.start.getTime() - b.start.getTime());
+
+  const active = candidates.find(item =>
+    nowMs >= item.start.getTime() && nowMs < item.end.getTime()
+  );
+  const next = candidates.find(item => item.start.getTime() > nowMs);
+
+  if (active) {
+    return {
+      kind: "LIVE",
+      isOpen: true,
+      sessionName: active.name,
+      boundary: active.end,
+      nextSessionStart: next ? next.start : null,
+      anchorDate: active.anchorDate,
+    };
+  }
+
+  return {
+    kind: giftNifty ? "OVERNIGHT_CLOSED" : "CLOSED",
+    isOpen: false,
+    sessionName: null,
+    boundary: next ? next.start : null,
+    nextSessionStart: next ? next.start : null,
+    nextSessionName: next ? next.name : null,
+    anchorDate: null,
+  };
+}
+
 function isMarketOpenNow() {
-  const p = getISTParts();
-  const wd = p.weekday;
-  if (wd === "Sat" || wd === "Sun") return false;
-  const nowMin = Number(p.hour) * 60 + Number(p.minute);
-  const openMin  = MARKET_OPEN_HOUR_IST  * 60 + MARKET_OPEN_MIN_IST;
-  const closeMin = MARKET_CLOSE_HOUR_IST * 60 + MARKET_CLOSE_MIN_IST;
-  return nowMin >= openMin && nowMin < closeMin;
+  return getMarketSessionState().isOpen;
 }
 
 function getNextMarketOpenDate() {
-  const now = new Date();
-  for (let i = 0; i < 10; i++) {
-    const probe = new Date(now.getTime() + i * 86400000);
-    const p = getISTParts(probe);
-    const wd = p.weekday;
-    if (wd === "Sat" || wd === "Sun") continue;
-    const y = Number(p.year);
-    const mo = Number(p.month);
-    const d = Number(p.day);
-    const openUtcMinutes = (MARKET_OPEN_HOUR_IST * 60 + MARKET_OPEN_MIN_IST) - IST_UTC_OFFSET_MIN;
-    const candidate = new Date(Date.UTC(y, mo - 1, d, Math.floor(openUtcMinutes / 60), openUtcMinutes % 60, 0, 0));
-    if (candidate.getTime() > now.getTime()) return candidate;
-  }
-  return null;
+  return getMarketSessionState().nextSessionStart;
 }
 
 function formatCountdown(ms) {
@@ -1945,9 +2018,12 @@ function setMarketStatusPillVisible(visible) {
   if (marketStatusPill) marketStatusPill.hidden = !visible;
 }
 
-function updateIndexLivePill(open) {
+function updateIndexLivePill(open, sessionState) {
   if (!indexLivePill) return;
-  if (open) {
+  if (sessionState && sessionState.kind === "SESSION_BREAK") {
+    indexLivePill.classList.add("closed");
+    indexLivePill.innerHTML = '<i class="bi bi-hourglass-split"></i>BREAK';
+  } else if (open) {
     indexLivePill.classList.remove("closed");
     indexLivePill.innerHTML = '<i class="bi bi-broadcast"></i>LIVE';
   } else {
@@ -1961,27 +2037,49 @@ function updateLivePriceLabel(open) {
 }
 
 function updateMarketStatusUI() {
-  const open = isMarketOpenNow();
+  const sessionState = getMarketSessionState();
+  const open = sessionState.isOpen;
+  const giftNifty = MARKET_SESSION_CONFIG && MARKET_SESSION_CONFIG.profile === "gift_nifty";
   const changed = lastMarketOpenState !== null && lastMarketOpenState !== open;
   const previousOpen = lastMarketOpenState;
   lastMarketOpenState = open;
 
-  updateIndexLivePill(open);
+  updateIndexLivePill(open, sessionState);
   updateLivePriceLabel(open);
 
-  if (open) {
-    setMarketStatusPillVisible(false);
-    if (changed && previousOpen === false && !pageClosing && currentInstrumentKey) {
-      console.log("[market] Market opened — connecting live feed");
-      try {
-        setConnectionStatus("connecting", "Connecting");
-        checkSubscriptionStatus().catch(() => {});
-        connectWebSocket();
-      } catch (err) { console.warn("Market-open reconnect failed:", err); }
+  if (giftNifty) {
+    setMarketStatusPillVisible(true);
+    const target = sessionState.boundary || sessionState.nextSessionStart;
+    if (target instanceof Date) {
+      if (marketCountdown) marketCountdown.textContent = formatCountdown(target.getTime() - Date.now());
+    } else if (marketCountdown) {
+      marketCountdown.textContent = "--:--:--";
     }
+
+    if (marketStatusText) {
+      if (sessionState.kind === "LIVE") {
+        marketStatusText.textContent = `GIFT Nifty · ${sessionState.sessionName} LIVE · Ends in`;
+      } else if (sessionState.kind === "SESSION_BREAK") {
+        marketStatusText.textContent = `GIFT Nifty · SESSION BREAK · ${sessionState.nextSessionName} starts in`;
+      } else {
+        const nextLabel = formatNextOpenLabel(sessionState.nextSessionStart);
+        marketStatusText.textContent = nextLabel
+          ? `GIFT Nifty · OVERNIGHT CLOSED · Next session ${nextLabel}`
+          : "GIFT Nifty · OVERNIGHT CLOSED";
+      }
+    }
+
+    const calendarUnverified = MARKET_SESSION_CONFIG.holiday_calendar_status !== "configured";
+    if (marketStatusPill) {
+      marketStatusPill.title = calendarUnverified
+        ? "GIFT Nifty weekday session schedule. Holiday calendar is not configured; holiday status is not verified."
+        : "GIFT Nifty session schedule with configured GIFT/NSE IX holiday dates.";
+    }
+  } else if (open) {
+    setMarketStatusPillVisible(false);
   } else {
     setMarketStatusPillVisible(true);
-    const next = getNextMarketOpenDate();
+    const next = sessionState.nextSessionStart;
     if (next) {
       const diff = next.getTime() - Date.now();
       if (marketCountdown) marketCountdown.textContent = formatCountdown(diff);
@@ -1993,16 +2091,30 @@ function updateMarketStatusUI() {
       if (marketCountdown) marketCountdown.textContent = "--:--:--";
       if (marketStatusText) marketStatusText.textContent = "Market Closed";
     }
+  }
+
+  if (open) {
+    if (changed && previousOpen === false && !pageClosing && currentInstrumentKey) {
+      console.log("[market] Instrument session opened — connecting live feed");
+      try {
+        setConnectionStatus("connecting", "Connecting");
+        checkSubscriptionStatus().catch(() => {});
+        connectWebSocket();
+      } catch (err) { console.warn("Session-open reconnect failed:", err); }
+    }
+  } else {
     if (connectionStatus) {
       connectionStatus.classList.remove("connecting", "connected", "disconnected");
       connectionStatus.classList.add("closed");
     }
-    if (connectionStatusText) connectionStatusText.textContent = "Market Closed";
+    const closedLabel = sessionState.kind === "SESSION_BREAK" ? "Session Break"
+      : (giftNifty ? "Overnight Closed" : "Market Closed");
+    if (connectionStatusText) connectionStatusText.textContent = closedLabel;
     if (subscribeBanner) subscribeBanner.classList.remove("visible");
     if (changed && previousOpen === true) {
-      console.log("[market] Market closed — disconnecting live feed");
+      console.log("[market] Instrument session ended — disconnecting live feed");
       if (chartSocket) {
-        try { chartSocket.close(1000, "Market closed"); } catch (e) {}
+        try { chartSocket.close(1000, "Instrument session ended"); } catch (e) {}
         chartSocket = null;
       }
       if (reconnectTimer) { window.clearTimeout(reconnectTimer); reconnectTimer = null; }
