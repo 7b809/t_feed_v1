@@ -321,14 +321,32 @@ class IsolationService:
         # --- 4a. Resolve the exact opposite option leg (same strike/expiry) ---
         opposite_leg = self._find_opposite_leg(instrument)
 
-        # --- 5. Option LTP snapshot ---
+        # --- 5. Capture both option-leg prices before the isolation event ---
+        isolated_key = instrument.get("instrument_key")
+        opposite_key = (opposite_leg or {}).get("instrument_key")
         if option_ltp_override is not None:
+            # Backfill has a historical isolated close, but cannot reconstruct
+            # the opposite leg's historical LTP from the current live feed.
             snapshot_ltp = option_ltp_override
             snapshot_source = option_ltp_source or "backfill_candle_close"
+            opposite_ltp = None
+            opposite_ltp_source = "not_available_for_backfill"
         else:
-            snapshot_ltp, snapshot_source = self._snapshot_option_ltp(
-                feed, instrument.get("instrument_key"),
+            snapshots = self._snapshot_option_ltps(feed, [isolated_key, opposite_key])
+            snapshot_ltp, snapshot_source = snapshots.get(
+                isolated_key, (None, "unavailable")
             )
+            opposite_ltp, opposite_ltp_source = snapshots.get(
+                opposite_key, (None, "unavailable")
+            )
+            snapshot_ltp = snapshot_ltp if snapshot_ltp is not None else 0.0
+
+        if opposite_leg is not None:
+            opposite_leg = {
+                **opposite_leg,
+                "ltp_at_isolation": opposite_ltp,
+                "ltp_source": opposite_ltp_source,
+            }
 
         # --- 6. Pin execution mode ---
         touch_time = trigger_time_override or winner["detected_at"]
@@ -483,6 +501,70 @@ class IsolationService:
             strike, expiry, opposite_type,
         )
         return None
+
+    # ------------------------------------------------------------------ #
+    def _snapshot_option_ltps(
+        self,
+        feed: Optional[MarketFeedService],
+        instrument_keys: list[Optional[str]],
+    ) -> dict[str, tuple[float | None, str]]:
+        """Capture fresh quotes for both option legs in one bounded wait window."""
+        keys = list(dict.fromkeys(str(key) for key in instrument_keys if key))
+        if not keys:
+            return {}
+        if not feed:
+            return {key: (None, "no_feed") for key in keys}
+
+        snapshots: dict[str, tuple[float | None, str]] = {
+            key: (None, "unavailable") for key in keys
+        }
+        try:
+            feed.subscribe(keys)
+        except Exception:
+            logger.exception("Could not subscribe option legs for isolation LTP snapshot | keys=%s", keys)
+
+        deadline = time.time() + ISOLATION_OPTION_LTP_WAIT_SECONDS
+        while True:
+            try:
+                health = feed.get_health() or {}
+                instruments = health.get("instruments") or {}
+            except Exception:
+                logger.exception("Could not read feed health during isolation LTP snapshot")
+                instruments = {}
+
+            for key in keys:
+                if snapshots[key][0] is not None:
+                    continue
+                entry = instruments.get(key) or {}
+                value = entry.get("ltp")
+                if value is None or entry.get("stale") is True:
+                    continue
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if value <= 0:
+                    continue
+                snapshots[key] = (value, "feed_ltp")
+                logger.info(
+                    "Isolation option LTP captured | key=%s | ltp=%.2f | age=%s",
+                    key, value, entry.get("age_seconds", "unknown"),
+                )
+
+            if all(value is not None for value, _ in snapshots.values()):
+                break
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.2, remaining))
+
+        for key, (value, source) in snapshots.items():
+            if value is None:
+                logger.warning(
+                    "Isolation option LTP unavailable | key=%s | source=%s | wait=%.1fs",
+                    key, source, ISOLATION_OPTION_LTP_WAIT_SECONDS,
+                )
+        return snapshots
 
     # ------------------------------------------------------------------ #
     def _snapshot_option_ltp(

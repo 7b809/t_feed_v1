@@ -10,27 +10,18 @@ destinations:
     logs/<module>.log                          (rotating by line count)
     logs_text/<module>.txt                     (plain append-only mirror)
 
-and, **on non-Windows platforms only**, in addition, every record is
+and, on every supported platform, every record is
 **fanned out** into a single shared project-wide file pair:
 
     logs/<PROJECT_LOG_NAME>.log                (rotating by line count)
     logs_text/<PROJECT_LOG_NAME>.txt           (plain append-only mirror)
 
-``PROJECT_LOG_NAME`` defaults to ``"local_project"`` (settable via the
-``PROJECT_LOG_NAME`` environment variable) so the combined file is
-called e.g. ``logs/local_project.log`` by default.
+The combined project log has a fixed mandatory name:
+``logs/fastapp_project.log``.
 
-Why the combined file is gated to non-Windows
----------------------------------------------
-On Windows, ``os.replace`` inside ``doRollover()`` can raise
-``PermissionError`` if any other process (or a lingering handle) still
-has the target file open. Because the combined file is shared
-project-wide and may be tailed / opened by editors, antivirus, or
-another Python process, rotation on Windows is unreliable. To avoid
-silently losing records (or crashing the emit path) we disable the
-combined handler pair on Windows (``os.name == "nt"``). Per-module
-files are still written on every platform, since each module owns a
-distinct path and therefore has no contention.
+The combined handler pair is enabled on every supported platform. Run one
+application process per logs directory; multiple worker processes should use
+a multiprocess-safe external logging collector.
 
 Why the combined file is a *single shared handler pair*
 ------------------------------------------------------
@@ -53,7 +44,7 @@ through the same handler is the standard, supported case.
 The file is opened in append mode, so a restart appends to the same
 combined file. Rotation is still per-handler: once the combined file
 hits ``COMBINED_MAX_LINES``, it rotates to ``.1`` … ``.N`` and starts
-a fresh ``local_project.log``. The per-module files have their own
+a fresh ``fastapp_project.log``. The per-module files have their own
 independent counters and rotation schedules.
 
 Changing the format of one destination
@@ -83,9 +74,7 @@ TEXT_LOGS_DIR = os.path.join(_PROJECT_ROOT, "logs_text")
 # Base name for the single combined project-wide log files.
 # Override with PROJECT_LOG_NAME=<name> in .env if you want e.g.
 # "fastapi_project.log" or "trading_engine.log".
-PROJECT_LOG_NAME = (
-    os.getenv("PROJECT_LOG_NAME", "").strip() or "local_project"
-)
+PROJECT_LOG_NAME = "fastapp_project"
 
 # Rotation thresholds for the combined project log. Kept larger than
 # the per-module thresholds because the combined file receives the
@@ -103,9 +92,9 @@ PER_MODULE_BACKUP_COUNT = int(os.getenv("PER_MODULE_BACKUP_COUNT", "3"))
 # Windows has unreliable rotation semantics (``os.replace`` can raise         #
 # ``PermissionError`` when a file is held open by another process, and        #
 # antivirus / editors frequently hold handles on the shared file), so we      #
-# only enable the combined handler pair on non-Windows platforms.            #
+# only enable the combined handler pair on every supported platform.            #
 # --------------------------------------------------------------------------- #
-ENABLE_COMBINED_LOG = os.name != "nt"
+ENABLE_COMBINED_LOG = True
 
 
 # --------------------------------------------------------------------------- #
@@ -245,7 +234,7 @@ def _build_formatter() -> logging.Formatter:
 # Combined (project-wide) handler singletons                                  #
 # --------------------------------------------------------------------------- #
 # These are created lazily, once per process, the first time
-# get_logger() is called — and only on non-Windows platforms (see
+# get_logger() is called — and on every supported platform (see
 # ENABLE_COMBINED_LOG above). Every subsequent get_logger() call
 # attaches the *same two handler instances* to that module's logger,
 # so there is exactly one writer on each combined file for the whole
@@ -261,7 +250,7 @@ def _ensure_combined_handlers() -> tuple[
 
     Called from ``get_logger()`` after the log directories are known
     to exist, and only when ``ENABLE_COMBINED_LOG`` is True (i.e. on
-    non-Windows platforms). Safe to call concurrently — Python's
+    every supported platform). Safe to call concurrently — Python's
     module import lock guarantees the ``if None:`` check is only
     executed once.
     """
@@ -311,7 +300,7 @@ def get_logger(filename: str, log_level=logging.DEBUG) -> logging.Logger:
       - a rotating .log file under logs/<module>.log
       - an append-only .txt file under logs_text/<module>.txt
 
-    and, **on non-Windows platforms only**, additionally to the shared
+    and, **on every supported platform**, additionally to the shared
     combined project log:
 
       - logs/<PROJECT_LOG_NAME>.log
@@ -394,7 +383,7 @@ def get_logger(filename: str, log_level=logging.DEBUG) -> logging.Logger:
     # ------------------------------------------------------------------ #
     # 4. Combined project-wide handler pair (shared singletons)           #
     #                                                                     #
-    # Enabled only on non-Windows platforms. On Windows the shared        #
+    # Enabled on every supported platform. On Windows the shared        #
     # rotating file can raise ``PermissionError`` during rollover, so     #
     # we skip the combined pair entirely there and rely on the            #
     # per-module files instead.                                           #

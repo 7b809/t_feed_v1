@@ -386,11 +386,20 @@ def _format_leg(title: str, leg: dict, *, isolated: bool = False) -> list[str]:
         ),
     ]
     ltp = _first(leg.get("ltp_at_isolation"), leg.get("isolated_option_ltp"), leg.get("ltp"))
-    if isolated:
+    ltp_source = _first(leg.get("ltp_source"), leg.get("option_ltp_source"))
+    try:
+        ltp_available = ltp not in (None, "") and float(ltp) > 0
+    except (TypeError, ValueError):
+        ltp_available = False
+    if ltp_available and str(ltp_source or "").lower() not in {
+        "unavailable", "no_feed", "not_available_for_backfill",
+    }:
         lines.append(
-            f"Option LTP at isolation: <b>{_number(ltp)}</b> "
-            f"({_safe(_first(leg.get('ltp_source'), leg.get('option_ltp_source')))})"
+            f"Option LTP at isolation: <b>₹{_number(ltp)}</b> "
+            f"({_safe(ltp_source or 'source unavailable')})"
         )
+    else:
+        lines.append("Option LTP at isolation: <b>Unavailable</b>")
     return lines
 
 
@@ -471,6 +480,23 @@ def format_option_chart_links(isolated_leg: dict, opposite_leg: dict) -> list[st
     return links
 
 
+def _isolation_leg_ltp_text(leg: dict) -> str:
+    """Format a positive captured option LTP; never render a missing quote as zero."""
+    leg = leg if isinstance(leg, dict) else {}
+    value = _first(leg.get("ltp_at_isolation"), leg.get("isolated_option_ltp"), leg.get("ltp"))
+    source = _first(leg.get("ltp_source"), leg.get("option_ltp_source"))
+    try:
+        available = value not in (None, "") and float(value) > 0
+    except (TypeError, ValueError):
+        available = False
+    if not available or str(source or "").lower() in {
+        "unavailable", "no_feed", "not_available_for_backfill",
+    }:
+        return "<b>Unavailable</b>"
+    source_text = f" <i>({_safe(source)})</i>" if source else ""
+    return f"<b>₹{_number(value)}</b>{source_text}"
+
+
 def _build_group_isolation_message(record: dict) -> str:
     """Build a strategy-safe isolation announcement for the public group."""
     archive = record if isinstance(record, dict) else {}
@@ -496,8 +522,8 @@ def _build_group_isolation_message(record: dict) -> str:
         f"<b>{title}</b>",
         f"<i>{_safe(trade_date)} · IST</i>",
         "",
-        f"🟢 <b>Isolated:</b> <code>{_safe(isolated.get('trading_symbol') or isolated.get('instrument_key'))}</code>",
-        f"🔴 <b>Opposite:</b> <code>{_safe(opposite.get('trading_symbol') or opposite.get('instrument_key'))}</code>",
+        f"🟢 <b>Isolated:</b> <code>{_safe(isolated.get('trading_symbol') or isolated.get('instrument_key'))}</code> · LTP: {_isolation_leg_ltp_text(isolated if is_archive else {**isolated, 'ltp_at_isolation': source.get('isolated_option_ltp'), 'ltp_source': source.get('isolated_option_ltp_source')})}",
+        f"🔴 <b>Opposite:</b> <code>{_safe(opposite.get('trading_symbol') or opposite.get('instrument_key'))}</code> · LTP: {_isolation_leg_ltp_text(opposite)}",
         f"🕒 <b>Created:</b> {_time_ist(created_at)}",
         f"<b>Status:</b> {_safe(_first(source.get('status'), archive.get('status'), 'ACTIVE'))}",
     ]

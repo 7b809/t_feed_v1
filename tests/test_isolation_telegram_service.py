@@ -47,6 +47,8 @@ def _record():
             "tick_size": 5.0,
             "exchange": "NSE",
             "segment": "NSE_FO",
+            "ltp_at_isolation": 202.7,
+            "ltp_source": "feed_ltp",
         },
         "isolation_backfilled": False,
         "explanation": {
@@ -168,3 +170,26 @@ def test_archive_document_shape_is_supported():
     assert "Local archive saved: 20 Nov 2026, 09:18:51 AM IST" in message
     assert "NSE_FO|64474" in message
     assert "BACKFILLED" not in message
+
+
+
+def test_group_isolation_announcement_includes_both_option_ltps():
+    record = _record()
+    group_message = telegram._build_group_isolation_message(record)
+    private_message = telegram._build_isolation_message(record)
+
+    assert "₹119.50" in group_message
+    assert "₹202.70" in group_message
+    assert "₹119.50" in private_message
+    assert "₹202.70" in private_message
+
+
+def test_group_isolation_announcement_labels_missing_opposite_ltp():
+    record = _record()
+    record["opposite_leg"]["ltp_at_isolation"] = None
+    record["opposite_leg"]["ltp_source"] = "unavailable"
+
+    group_message = telegram._build_group_isolation_message(record)
+
+    assert "LTP: <b>Unavailable</b>" in group_message
+    assert "₹0.00" not in group_message
