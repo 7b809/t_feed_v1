@@ -123,3 +123,33 @@ def test_shared_result_handler_requires_explicit_acceptance_for_preview_status()
         assert exc.status_code == 502
     else:
         raise AssertionError("PREVIEW must remain endpoint-specific, not globally accepted")
+
+
+def test_place_service_route_returns_422_for_inverted_budget_range():
+    try:
+        orders_routes.external_place_order_service({
+            "budget_min": 100,
+            "budget_max": 70,
+            "option_type": "CE",
+        })
+    except RequestValidationError as exc:
+        errors = exc.errors()
+        assert any("budget_max must be greater than or equal to budget_min." in str(item["msg"]) for item in errors)
+    else:
+        raise AssertionError("Expected request validation error for inverted budget range")
+
+
+def test_options_budget_request_rejects_inverted_budget_range():
+    from pydantic import ValidationError
+
+    try:
+        BudgetOptionOrdersRequest(
+            budget_min=100,
+            budget_max=70,
+            option_type="CE",
+        )
+    except ValidationError as exc:
+        assert any("budget_max must be greater than or equal to budget_min." in str(item["msg"]) for item in exc.errors())
+    else:
+        raise AssertionError("Expected model validation error for inverted budget range")
+
