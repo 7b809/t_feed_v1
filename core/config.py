@@ -223,6 +223,20 @@ def get_index_signal_auto_trade_collection():
     """Return the daily auto-trade idempotency/audit collection."""
     return _get_collection(INDEX_SIGNAL_AUTO_TRADE_COLLECTION)
 
+
+# Immutable daily Supertrend report archive. Kept separate from the
+# idempotency/lock collection so reporting history cannot affect execution.
+DAILY_SUPERTREND_SIGNAL_REPORT_COLLECTION = os.getenv(
+    "DAILY_SUPERTREND_SIGNAL_REPORT_COLLECTION",
+    "daily_supertrend_signal_reports",
+).strip() or "daily_supertrend_signal_reports"
+
+
+def get_daily_supertrend_signal_report_collection():
+    """Return the immutable daily Supertrend report collection."""
+    return _get_collection(DAILY_SUPERTREND_SIGNAL_REPORT_COLLECTION)
+
+
 def get_daily_profit_guard_collection():
     """Return the daily_profit_guard collection (PyMongo object)."""
     return _get_collection(DAILY_PROFIT_GUARD_COLLECTION)
