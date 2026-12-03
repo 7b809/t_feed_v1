@@ -188,6 +188,12 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
   color: #ffffff;
   box-shadow: 0 2px 8px rgba(236,72,153,0.4);
 }
+.label-toggle-btn[data-indicator="dayHLAvg"].active {
+  background: linear-gradient(90deg, #089981 0%, #f23645 52%, #f5c451 100%);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(8,153,129,0.35);
+}
 
 /* ---------- Timeframe / Interval Selector ---------- */
 .tf-presets {
@@ -865,6 +871,11 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
     <button type="button" class="label-toggle-btn" data-indicator="dayAvg"
             title="Plot the PREVIOUS trading day's average — (prevDayHigh + prevDayLow) / 2 — as a dashed pink line inside the current day's session">
       <i class="bi bi-activity me-1"></i>Prev Day AVG
+    </button>
+    <!-- Daily High / Low / Average indicator -->
+    <button type="button" class="label-toggle-btn" data-indicator="dayHLAvg"
+            title="Show or hide each loaded trading day's High, Low and Average (midpoint) as separate candle-bounded lines">
+      <i class="bi bi-bar-chart-steps me-1"></i>Day H/L/AVG
     </button>
   </div>
 
@@ -1558,6 +1569,12 @@ const indicatorState = {
     enabled: false,
     lines: [],
     labels: [],
+    data: {},
+  },
+  // Per-trading-day High / Low / Average indicator state
+  dayHLAvg: {
+    enabled: false,
+    lines: [],
     data: {},
   },
   // ── NEW: Supertrend — LABELS ONLY (no line plots, no markers) ──
@@ -3031,6 +3048,137 @@ function removeDayAvgLines() {
   indicatorState.dayAvg.data = {};
 }
 
+
+// ============================================================
+// PER-DAY HIGH / LOW / AVERAGE LINES
+// Each trading date gets its own three bounded line series.
+// Lines start at that date's first loaded candle and stop at
+// that date's last loaded candle; no line bridges date gaps.
+// ============================================================
+function removeDayHLAvgLines() {
+  if (chart) {
+    (indicatorState.dayHLAvg.lines || []).forEach(series => {
+      try { chart.removeSeries(series); } catch (e) {}
+    });
+  }
+  indicatorState.dayHLAvg.lines = [];
+  indicatorState.dayHLAvg.data = {};
+}
+
+function buildDayHLAvgInfo(dayCandles) {
+  if (!Array.isArray(dayCandles) || dayCandles.length === 0) return null;
+  const sorted = dayCandles.slice().sort((a, b) => a.time - b.time);
+  let high = -Infinity;
+  let low = Infinity;
+  for (const candle of sorted) {
+    const h = Number(candle.high);
+    const l = Number(candle.low);
+    if (Number.isFinite(h)) high = Math.max(high, h);
+    if (Number.isFinite(l)) low = Math.min(low, l);
+  }
+  if (!Number.isFinite(high) || !Number.isFinite(low)) return null;
+  return {
+    startTime: sorted[0].time,
+    endTime: sorted[sorted.length - 1].time,
+    high,
+    low,
+    avg: (high + low) / 2,
+  };
+}
+
+function setDayHLAvgSeriesData(series, startTime, endTime, value) {
+  if (!series) return;
+  const points = [{ time: startTime, value }];
+  if (endTime !== startTime) points.push({ time: endTime, value });
+  series.setData(points);
+}
+
+function drawDayHLAvgForDate(dateKey, info) {
+  if (!chart || !info) return;
+  const definitions = [
+    { key: "highSeries", title: "DAY HIGH", color: "#089981" },
+    { key: "lowSeries", title: "DAY LOW", color: "#f23645" },
+    { key: "avgSeries", title: "DAY AVG", color: "#f5c451" },
+  ];
+  const entry = { ...info, highSeries: null, lowSeries: null, avgSeries: null };
+
+  for (const definition of definitions) {
+    const series = addLineSeriesSafe({
+      title: definition.title,
+      color: definition.color,
+      lineWidth: 2,
+      lineStyle: LightweightCharts.LineStyle.Solid,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      autoscaleInfoProvider: () => null,
+    });
+    if (!series) continue;
+    try {
+      const value = definition.key === "highSeries" ? info.high
+        : definition.key === "lowSeries" ? info.low : info.avg;
+      setDayHLAvgSeriesData(series, info.startTime, info.endTime, value);
+      entry[definition.key] = series;
+      indicatorState.dayHLAvg.lines.push(series);
+    } catch (error) {
+      console.warn("[day-hl-avg] Unable to draw series:", definition.title, error);
+      try { chart.removeSeries(series); } catch (e) {}
+    }
+  }
+  indicatorState.dayHLAvg.data[dateKey] = entry;
+}
+
+function refreshDayHLAvgLines(candles) {
+  removeDayHLAvgLines();
+  if (!indicatorState.dayHLAvg.enabled || !chart || !candleSeries) return;
+  if (!Array.isArray(candles) || candles.length === 0) return;
+
+  const byDate = new Map();
+  for (const candle of candles) {
+    const dateKey = getDateKeyIST(candle.time);
+    if (!dateKey) continue;
+    if (!byDate.has(dateKey)) byDate.set(dateKey, []);
+    byDate.get(dateKey).push(candle);
+  }
+
+  Array.from(byDate.keys()).sort().forEach(dateKey => {
+    const info = buildDayHLAvgInfo(byDate.get(dateKey));
+    if (info) drawDayHLAvgForDate(dateKey, info);
+  });
+}
+
+function updateLastDayHLAvgLines(candles) {
+  if (!indicatorState.dayHLAvg.enabled || !chart || !candleSeries) return;
+  if (!Array.isArray(candles) || candles.length === 0) return;
+
+  const lastCandle = candles[candles.length - 1];
+  const dateKey = getDateKeyIST(lastCandle.time);
+  if (!dateKey) return;
+
+  const existing = indicatorState.dayHLAvg.data[dateKey];
+  if (!existing) {
+    refreshDayHLAvgLines(candles);
+    return;
+  }
+
+  const dayCandles = [];
+  for (const candle of candles) {
+    if (getDateKeyIST(candle.time) === dateKey) dayCandles.push(candle);
+  }
+  const info = buildDayHLAvgInfo(dayCandles);
+  if (!info) return;
+
+  try {
+    setDayHLAvgSeriesData(existing.highSeries, info.startTime, info.endTime, info.high);
+    setDayHLAvgSeriesData(existing.lowSeries, info.startTime, info.endTime, info.low);
+    setDayHLAvgSeriesData(existing.avgSeries, info.startTime, info.endTime, info.avg);
+    Object.assign(existing, info);
+  } catch (error) {
+    console.warn("[day-hl-avg] Live line update failed; rebuilding:", error);
+    refreshDayHLAvgLines(candles);
+  }
+}
+
 function refreshDayAvgLines(candles) {
   removeDayAvgLines();
   if (!indicatorState.dayAvg.enabled) return;
@@ -3201,6 +3349,7 @@ function refreshIndicators(candles) {
     refreshSRLevels(data);
     rebuildAllMarkers();
     refreshDayAvgLines(data);       // Prev-Day-AVG
+    refreshDayHLAvgLines(data);     // Per-day High / Low / Average
     renderSupertrendLabels(data);   // NEW — Supertrend BUY/SELL labels
   } catch (err) { console.warn("refreshIndicators error (swallowed):", err); }
 }
@@ -3234,6 +3383,9 @@ function scheduleIncrementalEMARefresh() {
       }
       if (indicatorState.dayAvg.enabled) {
         try { updateLastDayAvgLine(data); } catch (err) { console.warn("day-avg incremental refresh:", err); }
+      }
+      if (indicatorState.dayHLAvg.enabled) {
+        try { updateLastDayHLAvgLines(data); } catch (err) { console.warn("day-hl-avg incremental refresh:", err); }
       }
       // NEW: Supertrend labels — re-render (cheap; only flip bars produce DOM nodes)
       if (indicatorState.supertrend.enabled) {
@@ -3583,7 +3735,7 @@ function updateCandleOnChart(displayCandle) {
 
   if (indicatorState.ema9.enabled || indicatorState.ema21.enabled || indicatorState.emaCross.enabled ||
       indicatorState.srLevels.enabled || indicatorState.srLabels.enabled || indicatorState.dayAvg.enabled ||
-      indicatorState.supertrend.enabled) {
+      indicatorState.dayHLAvg.enabled || indicatorState.supertrend.enabled) {
     scheduleIncrementalEMARefresh();
   }
   if ((indicatorState.srLevels.enabled || indicatorState.srLabels.enabled) && isNewBucket) {
