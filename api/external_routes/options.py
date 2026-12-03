@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from api.external_routes._common import raise_from_service_result
 from core.logger import get_logger
@@ -106,6 +106,12 @@ class BudgetOptionOrdersRequest(BaseModel):
     tag: Optional[str] = Field(default=None, max_length=20)
     slice_order: bool = True
     strict_lot_size: bool = Field(default=True, description="Require a valid lot size; contract metadata is preferred.")
+
+    @model_validator(mode="after")
+    def validate_budget_range(self):
+        if self.budget_max < self.budget_min:
+            raise ValueError("budget_max must be greater than or equal to budget_min.")
+        return self
 
 
 @router.post("/contracts")
