@@ -431,11 +431,14 @@ The index-data HTTP endpoints are read-only. A separate optional scheduled task 
 The opt-in scheduler evaluates the same service used by `POST /api/v1/index/supertrend` at **15:39:10 Asia/Kolkata, Monday–Friday**. It reports the latest confirmed Supertrend signal for the underlying index, ATM CE and ATM PE. Signal freshness is evaluated using two independent inclusive IST windows based on each one-minute candle's confirmation time: **underlying index 15:20:10–15:29:10**, and **option legs 15:30:10–15:39:10**. When no fresh signal exists inside a window, the most recent available signal is still reported as PREVIOUS; if none exists, the report says NO SIGNAL. The scheduled task inspects all confirmed transitions, so a later signal outside the index window cannot hide an earlier in-window index signal.
 
 Decision rules:
-- Fresh CE=BULLISH and PE=BEARISH selects CE.
-- Fresh CE=BEARISH and PE=BULLISH selects PE.
-- If only one fresh side has a BULLISH signal, that side is selected.
-- A bearish-only signal, same-direction CE/PE signals, missing signals, stale signals, or option signals outside the option window produce NO_TRADE.
-- The underlying index signal is informational only. It is reported with its own freshness status and never blocks, confirms, or independently initiates an order. Only fresh CE/PE signals are used for order selection.
+- Each of NIFTY, ATM CE and ATM PE contributes at most one directional vote, and only when its signal is FRESH inside that instrument's configured window.
+- Vote mapping: NIFTY BULLISH → CE and BEARISH → PE; ATM CE BULLISH → CE and BEARISH → PE; ATM PE BULLISH → PE and BEARISH → CE.
+- PREVIOUS, NO SIGNAL, UNVERIFIED and UNAVAILABLE signals are reported but do not vote.
+- Buy CE or PE when at least two of the three votes agree on that side (two-of-three or three-of-three).
+- One fresh vote is insufficient; two fresh votes split one CE and one PE produce NO_TRADE; no fresh votes also produce NO_TRADE.
+- The notification shows each instrument's vote or why it was not counted, plus CE/PE vote totals.
+- At most one MARKET BUY order is attempted using the existing budget-filtered option-order service, configured premium range and discovered expiry. The budget service selects the lowest-premium eligible contract on the selected side, which might not be the exact ATM contract used to calculate the signals.
+- All three signals influence the directional decision; the underlying index is no longer informational-only for order selection.
 
 The selected side is sent directly to `place_option_orders_by_budget()`, the same Python business service used by `POST /api/external/v1/orders/place-service`. The task uses the existing `BUGDET_MIN`/`BUGDET_MAX` premium range, the selected expiry, one BUY lot, a MARKET order and at most one contract. The budget service selects the lowest-premium eligible contract on the selected side; it is not guaranteed to be the exact ATM contract whose Supertrend generated the signal.
 
