@@ -434,7 +434,7 @@ def api_list_logs():
         logger.exception("Failed to list log files.")
         raise HTTPException(status_code=500, detail=str(exc))
     return {"count": len(files), "files": files}
-
+ 
 @app.get("/api/v1/logs/{category}/{filename}")
 def api_get_log(
     category: str,
