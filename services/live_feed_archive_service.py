@@ -186,9 +186,12 @@ class LiveFeedArchiveService:
             self._window_state = "active"
             return True
 
+        was_active = self._window_state == "active"
         if live_feed_service.is_running():
             logger.info("[feed-archive] market window closed; stopping shared feed")
             live_feed_service.stop()
+        if was_active:
+            self.finalize_session()
         if self._window_state != "idle":
             next_start = self._next_market_start(now)
             logger.info(
@@ -366,7 +369,16 @@ class LiveFeedArchiveService:
             minute_ts = str(minute.get("ts")) if isinstance(minute, dict) else None
             if minute_ts:
                 if state and state.get("minute_ts") != minute_ts:
-                    self._finalize(instrument_key, state)
+                    # Never discard the previous minute when its disk write
+                    # fails. Keep it as the working state and retry on the
+                    # next feed update for this instrument.
+                    if not self._finalize(instrument_key, state):
+                        logger.error(
+                            "[feed-archive] retaining unfinalized minute "
+                            "instrument=%s minute_ts=%s",
+                            instrument_key, state.get("minute_ts"),
+                        )
+                        return
                     state = None
                 if state is None:
                     state = self._new_minute(minute_ts, minute, body)
@@ -438,13 +450,26 @@ class LiveFeedArchiveService:
 
     def _finalize(self, key, state):
         meta = self._metadata.get(key) or {}
-        file_path = config.PROJECT_ROOT / meta.get("file_path", "")
-        if not file_path.name:
-            return
+        relative_path = meta.get("file_path")
+        if not relative_path:
+            logger.error(
+                "[feed-archive] cannot finalize %s: instrument file path is missing",
+                key,
+            )
+            return False
+        file_path = config.PROJECT_ROOT / relative_path
         try:
-            existing = json.loads(file_path.read_text(encoding="utf-8")) if file_path.exists() else {}
+            existing = (
+                json.loads(file_path.read_text(encoding="utf-8"))
+                if file_path.exists() else {}
+            )
             candles = existing.setdefault("candles", [])
-            if not any(str(x.get("minute_ts")) == state["minute_ts"] for x in candles):
+            if not isinstance(candles, list):
+                raise ValueError(f"Invalid candles collection in {file_path}")
+            if not any(
+                str(item.get("minute_ts")) == str(state["minute_ts"])
+                for item in candles if isinstance(item, dict)
+            ):
                 candles.append({
                     "minute_ts": state["minute_ts"],
                     "upstox_ohlc": state["upstox_ohlc"],
@@ -452,11 +477,47 @@ class LiveFeedArchiveService:
                     "snapshot": state["snapshot"],
                     "finalized_at": _now().isoformat(),
                 })
-                candles.sort(key=lambda x: str(x.get("minute_ts")))
+                candles.sort(key=lambda item: str(item.get("minute_ts")))
             existing.update({"instrument": meta, "updated_at": _now().isoformat()})
             self._atomic_json(file_path, existing)
+            return True
         except Exception:
             logger.exception("[feed-archive] minute finalize failed for %s", key)
+            return False
+
+    def finalize_session(self):
+        """Finalize the last observed I1 candle after the market window closes."""
+        with self._lock:
+            finalized = 0
+            retained = 0
+            for key, state in list(self._working.items()):
+                if not self._finalize(key, state):
+                    retained += 1
+                    self._dirty.add(key)
+                    continue
+                self._working.pop(key, None)
+                self._dirty.discard(key)
+                meta = self._metadata.get(key) or {}
+                relative_path = meta.get("file_path")
+                if relative_path:
+                    sidecar = (config.PROJECT_ROOT / relative_path).with_suffix(
+                        ".state.json"
+                    )
+                    try:
+                        sidecar.unlink(missing_ok=True)
+                    except OSError:
+                        logger.exception(
+                            "[feed-archive] could not remove finalized state file %s",
+                            sidecar,
+                        )
+                finalized += 1
+            logger.info(
+                "[feed-archive] session close finalization complete "
+                "finalized=%d retained_for_retry=%d",
+                finalized, retained,
+            )
+        if retained:
+            self.flush(force=True)
 
     def flush(self, force=False):
         with self._lock:
