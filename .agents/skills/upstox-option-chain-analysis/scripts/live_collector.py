@@ -149,10 +149,17 @@ def main() -> int:
             sort=[("captured_at", -1)],
         )
         snapshot["snapshot_delta"] = _snapshot_delta(snapshot, previous)
-        try:
-            snapshot["event_ingestion"] = {"status": "ok", **_ingest_configured_feeds(events)}
-        except (requests.RequestException, ValueError, json.JSONDecodeError) as exc:
-            snapshot["event_ingestion"] = {"status": "error", "error": str(exc)}
+        refresh_minutes = max(1, int(os.getenv("MARKET_EVENT_REFRESH_EVERY_MINUTES", "5")))
+        if captured.minute % refresh_minutes == 0:
+            try:
+                snapshot["event_ingestion"] = {"status": "ok", **_ingest_configured_feeds(events)}
+            except (requests.RequestException, ValueError, json.JSONDecodeError) as exc:
+                snapshot["event_ingestion"] = {"status": "error", "error": str(exc)}
+        else:
+            snapshot["event_ingestion"] = {
+                "status": "skipped", "reason": "refresh_interval",
+                "refresh_every_minutes": refresh_minutes,
+            }
         snapshot_id = archive_snapshot(snapshots, snapshot)
         timestamped, latest = _write_json(snapshot, output_dir)
         print(json.dumps({
