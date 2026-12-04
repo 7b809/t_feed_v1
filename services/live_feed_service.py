@@ -236,6 +236,10 @@ class LiveFeedService:
             self._market_day_allowed = allowed
         return bool(self._market_day_allowed)
 
+    def is_market_session_open(self) -> bool:
+        """Public session gate used by scheduled token refresh workflows."""
+        return self._market_session_open()
+
     def is_running(self) -> bool:
         thread = self._thread
         return bool(thread and thread.is_alive() and not self._stop.is_set())
@@ -404,11 +408,21 @@ class LiveFeedService:
             logger.error("upstox_client is not installed; live feed disabled")
             return
         while not self._stop.is_set() and generation == self._generation:
+            if not self._market_session_open():
+                logger.info(
+                    "[live-feed] worker reached market-window boundary; "
+                    "remaining disconnected until the next eligible session"
+                )
+                break
             try:
                 self._connect_and_listen(sdk, generation)
             except Exception:
                 logger.exception("Live feed crashed; will retry")
-            if self._stop.is_set() or generation != self._generation:
+            if (
+                self._stop.is_set()
+                or generation != self._generation
+                or not self._market_session_open()
+            ):
                 break
             logger.info(
                 "Reconnecting live feed in %ds",
@@ -459,7 +473,11 @@ class LiveFeedService:
             config.UPSTOX_WS_MODE, len(self._subscribed), generation,
         )
         streamer.connect()
-        while not self._stop.is_set() and generation == self._generation:
+        while (
+            not self._stop.is_set()
+            and generation == self._generation
+            and self._market_session_open()
+        ):
             time.sleep(0.5)
         try:
             streamer.disconnect()
