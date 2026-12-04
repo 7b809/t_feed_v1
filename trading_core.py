@@ -61,6 +61,11 @@ _live_state = {
 _state_lock = threading.Lock()
 _run_lock = threading.Lock()
 
+# In-memory GIFT NIFTY candles are limited to the active continuous session.
+_gift_session_lock = threading.Lock()
+_gift_session_candles = pd.DataFrame()
+_gift_session_start = None
+
 
 def _get_instruments():
     with _instruments_lock:
@@ -884,6 +889,8 @@ def process_gift_nifty_live():
         derived = derive_flip_signals(
             GIFT_NIFTY_INDEX_KEY, inst_name, tf_label, combined
         )
+        for derived_signal in derived:
+            derived_signal["source"] = "LIVE_INTRADAY"
         merge_derived_into_signals(signals, derived)
 
         signal = check_signal(combined)
