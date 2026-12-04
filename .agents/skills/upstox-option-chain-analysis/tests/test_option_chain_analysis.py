@@ -105,12 +105,34 @@ class FormattingAndClassificationTests(unittest.TestCase):
                 self.assertEqual(analysis.classify_buildup(*values), expected)
 
     def test_expiry_keyword_and_validation(self):
-        self.assertEqual(analysis.normalize_expiry("nearest"), "current_week")
-        self.assertEqual(analysis.normalize_expiry("next_week"), "next_week")
-        self.assertEqual(analysis.normalize_expiry("current_month"), "current_month")
-        self.assertEqual(analysis.normalize_expiry("2026-12-10"), "2026-12-10")
-        with self.assertRaises(ValueError):
-            analysis.normalize_expiry("next Tuesday")
+        instrument_key = "NSE_INDEX|Nifty 50"
+        token = "test-token"
+
+        # When the contracts endpoint is unavailable, supported relative
+        # aliases are passed through for the option-chain endpoint to resolve.
+        with patch.object(
+            analysis,
+            "fetch_live_expiries",
+            side_effect=RuntimeError("Contracts API unavailable"),
+        ):
+            for expiry in ("nearest", "next_week", "current_month"):
+                with self.subTest(expiry=expiry):
+                    resolved, live_expiries = analysis.resolve_expiry(
+                        expiry, instrument_key, token
+                    )
+                    self.assertEqual(resolved, expiry)
+                    self.assertEqual(live_expiries, [])
+
+            resolved, live_expiries = analysis.resolve_expiry(
+                "2026-12-10", instrument_key, token
+            )
+            self.assertEqual(resolved, "2026-12-10")
+            self.assertEqual(live_expiries, [])
+
+            with self.assertRaises(ValueError):
+                analysis.resolve_expiry(
+                    "next Tuesday", instrument_key, token
+                )
 
 
 class ChainNormalizationTests(unittest.TestCase):
@@ -230,16 +252,34 @@ class AnalysisTests(unittest.TestCase):
             analysis.analyze_rows("NIFTY", "nearest", 23100, sample_rows(), window=0)
 
     def test_error_1010_is_terminal_and_actionable(self):
-        from urllib.error import HTTPError
-        import io
-        body = json.dumps({
-            "error_code": 1010, "error_name": "browser_signature_banned",
-            "ray_id": "ray-test", "timestamp": "2026-12-04T05:35:25Z",
-        }).encode()
-        exc = HTTPError("https://api.upstox.com", 403, "Forbidden", {}, io.BytesIO(body))
-        with patch.object(analysis, "urlopen", side_effect=exc):
-            with self.assertRaisesRegex(RuntimeError, "UPSTOX_ACCESS_BLOCKED"):
-                analysis._upstox_get("https://api.upstox.com/v2/option/chain", {}, "not-a-real-token")
+        import requests
+
+        error_payload = {
+            "error_code": 1010,
+            "error_name": "browser_signature_banned",
+            "ray_id": "ray-test",
+            "timestamp": "2026-12-04T05:35:25Z",
+        }
+        response = requests.Response()
+        response.status_code = 403
+        response.url = "https://api.upstox.com/v2/option/chain"
+        response._content = json.dumps(error_payload).encode("utf-8")
+        response.headers["Content-Type"] = "application/json"
+
+        # All HTTP traffic in this skill uses the requests package.
+        with patch.object(
+            analysis.requests, "get", return_value=response
+        ) as mock_get:
+            with self.assertRaisesRegex(
+                RuntimeError, "UPSTOX_ACCESS_BLOCKED"
+            ):
+                analysis._upstox_get(
+                    "https://api.upstox.com/v2/option/chain",
+                    {},
+                    "not-a-real-token",
+                )
+
+        mock_get.assert_called_once()
 
     def test_output_has_schema_required_fields(self):
         schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
