@@ -117,7 +117,7 @@ def _reset_instruments_for_date(trade_date):
         INSTRUMENTS.clear()
         INSTRUMENTS[NIFTY_INDEX_KEY] = "NIFTY 50"
     _loaded_event_signature = None
-    _loaded_event_date = trade_date.strftime("%Y-%m-%d")
+    _loaded_event_date = None
 
 
 def _run_preopen_cleanup_once(trade_date):
