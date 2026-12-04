@@ -13,10 +13,10 @@ from algoai.utils.skill_parser import SkillMeta
 
 class OptionChainIntentTests(unittest.TestCase):
     def test_run_command_accepts_natural_language_as_positional_task(self):
-        args = parse_args([\"run\", \"Analyse\", \"NIFTY\", \"option\", \"chain\"])
-        self.assertEqual(args.skill_name, \"Analyse\")
-        self.assertEqual(args.context, [\"NIFTY\", \"option\", \"chain\"])
-        self.assertEqual(args.prompt, \"NIFTY option chain\")
+        args = parse_args(["run", "Analyse", "NIFTY", "option", "chain"])
+        self.assertEqual(args.skill_name, "Analyse")
+        self.assertEqual(args.context, ["NIFTY", "option", "chain"])
+        self.assertEqual(args.prompt, "NIFTY option chain")
 
     def test_natural_language_nifty_current_week(self):
         request = detect_option_chain_request(
