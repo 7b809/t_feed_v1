@@ -222,7 +222,19 @@ def validate_spot_data(
         "ltp_inside_live_ohlc_range": ltp_inside_candle,
         "candle_fresh": candle_fresh,
     }
-    validated = all(value is True for value in checks.values())
+    # A missing legacy V2 previous-close field is a skipped comparison, not
+    # proof that the independent V3 LTP/candle data is bad. If V2 supplied it,
+    # however, a mismatch must fail validation.
+    validated = (
+        ltp_available
+        and previous_close_available
+        and chain_ltp_match is True
+        and chain_close_match is not False
+        and ltp_ohlc_match is True
+        and ohlc_valid is True
+        and ltp_inside_candle is True
+        and candle_fresh is True
+    )
     if validated:
         status = "OK"
     elif not ltp_available or not previous_close_available or live_ohlc is None:
