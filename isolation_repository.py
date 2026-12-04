@@ -17,6 +17,11 @@ MONGO_URL = os.getenv("MONGO_URL")
 MONGO_DB_NAME = os.getenv("MONGO_DB_NAME")
 MONGO_COLLECTION_NAME = os.getenv("MONGO_COLLECTION_NAME")
 NIFTY_INDEX_KEY = "NSE_INDEX|Nifty 50"
+GIFT_NIFTY_INDEX_KEY = "GLOBAL_INDEX|SGX NIFTY"
+MANDATORY_INSTRUMENTS = {
+    NIFTY_INDEX_KEY: "NIFTY 50",
+    GIFT_NIFTY_INDEX_KEY: "GIFT NIFTY",
+}
 
 _client: MongoClient | None = None
 _client_lock = threading.Lock()
@@ -84,7 +89,7 @@ def load_isolation_snapshot(trade_date_ist: str) -> dict[str, Any]:
     import hashlib
     import json
 
-    instruments: dict[str, str] = {NIFTY_INDEX_KEY: "NIFTY 50"}
+    instruments: dict[str, str] = dict(MANDATORY_INSTRUMENTS)
     collection = _get_collection()
     projection = {
         "_id": 1,
