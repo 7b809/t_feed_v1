@@ -65,6 +65,7 @@ class OptionAnalysisAliasTests(unittest.TestCase):
                 execution="direct-python",
                 script="scripts/handler.py",
                 result_schema="schemas/result.json",
+                decision_schema="schemas/final_decision.schema.json",
             )
             args = parse_args([
                 "run", "option-analysis", "--index", "BANKNIFTY",
@@ -94,6 +95,10 @@ class OptionAnalysisAliasTests(unittest.TestCase):
             self.assertIn('"read_only": true', launch.call_args.kwargs["prompt"])
             self.assertIn("complete original JSON", launch.call_args.kwargs["prompt"])
             self.assertEqual(launch.call_args.kwargs["skill_name"], skill.name)
+
+    def test_final_decision_flag_parses(self):
+        args = parse_args(["run", "option-analysis", "--final-decision"])
+        self.assertTrue(args.final_decision)
 
     def test_option_analysis_is_always_read_only(self):
         skill = SkillMeta(

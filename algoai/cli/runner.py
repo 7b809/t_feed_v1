@@ -37,6 +37,48 @@ def _script_args(raw: str | None) -> list[str]:
     return value
 
 
+def _emit_final_decision(skill: SkillMeta, args, script: Path, source_schema: dict,
+                            decision_schema: dict, script_args: list[str]) -> int:
+    """Fetch once, calculate locally, validate and emit exactly one JSON document."""
+    from algoai.cli.option_decision import build_final_decision
+    from algoai.utils.json_contract import validate_json_contract
+    captured = StringIO()
+    source = None
+    execution_code = 1
+    try:
+        with redirect_stdout(captured):
+            execution_code = run_python_json(
+                script, source_schema, env_path=args.env_file, skill_name=skill.name,
+                access_level=skill.access, script_args=script_args, write_authorized=False)
+        raw = captured.getvalue().strip()
+        source = json.loads(raw) if raw else None
+        if not isinstance(source, dict):
+            raise ValueError("Option-chain handler did not emit a JSON object.")
+        report = build_final_decision(source)
+        if execution_code != 0 and source.get("status") == "ok":
+            report["status"] = "error"
+            report["final_decision"].update({
+                "decision": "NO_CLEAR_EDGE", "underlying_direction": "UNAVAILABLE",
+                "suggested_option_side": "NONE", "confidence": "LOW",
+                "summary": "The source handler exited unsuccessfully; no directional conclusion is emitted."})
+    except Exception as exc:
+        report = build_final_decision({
+            "read_only": True, "status": "error",
+            "index": getattr(args, "index", None) or "NIFTY",
+            "expiry": getattr(args, "expiry", None) or "nearest", "error": str(exc)})
+        report["market_data"]["complete_original_option_chain_json"] = source
+    errors = validate_json_contract(report, decision_schema)
+    if errors:
+        report = build_final_decision({
+            "read_only": True, "status": "error",
+            "index": getattr(args, "index", None) or "NIFTY",
+            "expiry": getattr(args, "expiry", None) or "nearest",
+            "error": "Decision report schema validation failed: " + "; ".join(errors)})
+        errors = validate_json_contract(report, decision_schema)
+    print(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
+    return 0 if report.get("status") == "ok" and not errors else 1
+
+
 def _run_option_analysis(skill: SkillMeta, args, request, user_context: str = "") -> int:
     """Execute the existing read-only option-chain handler and optionally explain it with AGY."""
     if skill.access != "read-only":
@@ -64,6 +106,21 @@ def _run_option_analysis(skill: SkillMeta, args, request, user_context: str = ""
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
+
+    if getattr(args, "final_decision", False):
+        if user_context.strip():
+            print("[ERROR] --final-decision does not accept extra positional context; use --index, --expiry and --window.", file=sys.stderr)
+            return 2
+        if not skill.decision_schema:
+            print("[ERROR] Option-analysis skill does not declare decision_schema.", file=sys.stderr)
+            return 2
+        try:
+            decision_schema_path = _safe_skill_file(skill, skill.decision_schema)
+            decision_schema = json.loads(decision_schema_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
+        return _emit_final_decision(skill, args, script, schema, decision_schema, script_args)
 
     if args.result_format == "json":
         if user_context.strip():
@@ -136,6 +193,9 @@ def run_skill(skill: SkillMeta, context: str, args) -> int:
         )
         return _run_option_analysis(skill, args, request, context)
 
+    if getattr(args, "final_decision", False):
+        print("[ERROR] --final-decision is only supported by option-analysis.", file=sys.stderr)
+        return 2
     if any(getattr(args, field, None) is not None for field in ("index", "expiry", "window")):
         print("[ERROR] --index, --expiry and --window are only supported by option-analysis.", file=sys.stderr)
         return 2
@@ -241,6 +301,9 @@ def _launch_auto_agent(prompt: str, skills: list[SkillMeta], args) -> int:
 
 def run_auto(prompt: str, skills: list[SkillMeta], args) -> int:
     """Route a natural-language algoai run request to an installed skill."""
+    if getattr(args, "final_decision", False):
+        print("[ERROR] --final-decision requires: algoai run option-analysis --final-decision.", file=sys.stderr)
+        return 2
     if args.result_format == "json":
         return _launch_auto_agent(prompt, skills, args)
 

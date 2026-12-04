@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AlgoAI Option Analysis Final Decision",
+  "type": "object",
+  "required": [
+    "status",
+    "read_only",
+    "index",
+    "expiry",
+    "final_decision",
+    "market_data"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "ok",
+        "error",
+        "insufficient_data"
+      ]
+    },
+    "read_only": {
+      "const": true
+    },
+    "index": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expiry": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "final_decision": {
+      "type": "object",
+      "required": [
+        "decision",
+        "underlying_direction",
+        "suggested_option_side",
+        "confidence",
+        "summary",
+        "bullish_score",
+        "bearish_score",
+        "score_margin",
+        "directional_evidence_groups",
+        "calculations",
+        "supporting_evidence",
+        "contradicting_evidence",
+        "invalidation_conditions",
+        "risk_notes"
+      ],
+      "properties": {
+        "decision": {
+          "enum": [
+            "CALL_BIAS",
+            "PUT_BIAS",
+            "NO_CLEAR_EDGE"
+          ]
+        },
+        "underlying_direction": {
+          "enum": [
+            "BULLISH",
+            "BEARISH",
+            "NEUTRAL",
+            "UNAVAILABLE"
+          ]
+        },
+        "suggested_option_side": {
+          "enum": [
+            "CALL",
+            "PUT",
+            "NONE"
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "LOW",
+            "MODERATE",
+            "HIGH"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "bullish_score": {
+          "type": "integer"
+        },
+        "bearish_score": {
+          "type": "integer"
+        },
+        "score_margin": {
+          "type": "integer"
+        },
+        "directional_evidence_groups": {
+          "type": "integer"
+        },
+        "calculations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "supporting_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "contradicting_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "invalidation_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "risk_notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "market_data": {
+      "type": "object",
+      "required": [
+        "complete_original_option_chain_json"
+      ],
+      "properties": {
+        "complete_original_option_chain_json": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

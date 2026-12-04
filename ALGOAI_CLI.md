@@ -13,6 +13,8 @@ The modular CLI retains the existing launch_upstox_agy.py entry point and ~/.loc
     algoai run option-analysis
     algoai run option-analysis --index BANKNIFTY --expiry next_week --window 10
     algoai run option-analysis --result-format json
+    algoai run option-analysis --final-decision
+    algoai run option-analysis --index BANKNIFTY --expiry current_week --window 12 --final-decision
     algoai run upstox-orders-fetch --result-format json --script-args-json '["--kind","all"]'
     algoai run upstox-portfolio --result-format json --script-args-json '["--kind","holdings"]'
     algoai run upstox-order --allow-write --result-format json --script-args-json '["--instrument","<instrument_key>","--quantity","1","--order-type","LIMIT","--price","100"]'
@@ -115,3 +117,15 @@ does not place, modify or cancel orders.
 The existing natural-language invocation remains supported:
 
     algoai run "Analyse NIFTY option chain for current week and explain the JSON"
+
+
+## Deterministic option-chain final decision
+
+The named option-analysis skill accepts --final-decision. This is an additional output mode; existing default AI explanation and --result-format json behaviour are retained unchanged.
+
+    algoai run option-analysis --final-decision
+    algoai run option-analysis --index NIFTY --expiry current_week --window 12 --final-decision
+
+The mode fetches the option chain once using the existing direct-Python handler and MongoDB-backed Upstox token provider, validates the original result, and passes that exact in-memory payload to deterministic local calculations. Stdout contains one JSON object only. Calculation details, formulas, thresholds, raw inputs, evidence, caveats, and the complete source payload are included in the JSON.
+
+Decision values are CALL_BIAS (bullish underlying bias), PUT_BIAS (bearish underlying bias), or NO_CLEAR_EDGE (insufficient/conflicting evidence). PCR >= 1.15 scores +2 bullish; PCR <= 0.75 scores +2 bearish. Underlying session change >= +0.15% scores +2 bullish; <= -0.15% scores +2 bearish. Near-ATM buildup contributes one point only for a net classification imbalance of at least two. A directional result requires two independent evidence groups and a score margin >= 2. These are explicit heuristics, not calibrated probabilities or a backtested win rate. OI changes and support/resistance are included as context, not standalone proof. Source errors fail closed to NO_CLEAR_EDGE. This mode remains strictly read-only.

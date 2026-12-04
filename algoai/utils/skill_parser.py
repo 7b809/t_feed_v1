@@ -15,6 +15,7 @@ class SkillMeta:
     execution: str = "agy"
     script: Optional[str] = None
     result_schema: Optional[str] = None
+    decision_schema: Optional[str] = None
     aliases: Tuple[str, ...] = ()
 
 def _unquote(value: str) -> str:
@@ -109,6 +110,7 @@ def discover_skills(roots: List[Path]) -> List[SkillMeta]:
                 execution=meta.get("execution", "agy").strip().lower() or "agy",
                 script=meta.get("script", "").strip() or None,
                 result_schema=meta.get("result_schema", "").strip() or None,
+                decision_schema=meta.get("decision_schema", "").strip() or None,
                 aliases=tuple(
                     alias.strip() for alias in meta.get("aliases", "").split(",")
                     if alias.strip()

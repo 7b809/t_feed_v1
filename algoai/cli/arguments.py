@@ -62,6 +62,8 @@ def parse_subcommand_args(argv: List[str]) -> argparse.Namespace:
                             help="Option-analysis expiry: nearest, current_week, next_week, far_week, current_month, next_month, far_month, or YYYY-MM-DD (default: nearest).")
         parser.add_argument("--window", type=int, default=None,
                             help="Option-analysis strike intervals around ATM, 1-50 (default: 12).")
+        parser.add_argument("--final-decision", action="store_true",
+                            help="Return deterministic CALL/PUT/NO_CLEAR_EDGE decision JSON only.")
         parser.add_argument("skill_name")
         parser.add_argument("context", nargs="*")
         args = parser.parse_intermixed_args(argv[1:])

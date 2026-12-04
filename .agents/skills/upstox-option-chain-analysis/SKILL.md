@@ -7,6 +7,7 @@ access: read-only
 execution: direct-python
 script: scripts/fetch_option_chain_analysis.py
 result_schema: schemas/result.schema.json
+decision_schema: schemas/final_decision.schema.json
 ---
 
 # Upstox Option Chain Analysis
@@ -21,7 +22,7 @@ algoai run option-analysis --index BANKNIFTY --expiry next_week --window 10
 algoai run option-analysis --result-format json
 ```
 
-Defaults are NIFTY, nearest available expiry and a 12-interval strike window. The default text mode runs the validated handler first, then asks AGY to explain the result and include the complete JSON. JSON mode returns only the validated handler JSON.
+Defaults are NIFTY, nearest available expiry and a 12-interval strike window. The default text mode runs the validated handler first, then asks AGY to explain the result and include the complete JSON. JSON mode returns only the validated handler JSON. The additional --final-decision flag returns a deterministic decision report as JSON only, including calculations and the complete original option-chain JSON.
 
 ## Purpose and safety
 
@@ -101,6 +102,19 @@ Authentication uses the repository's existing Upstox token provider; this skill 
 python3 .agents/skills/upstox-option-chain-analysis/scripts/fetch_option_chain_analysis.py \
   --index NIFTY --expiry current_week --window 12
 ```
+
+## Deterministic final-decision mode
+
+Examples:
+
+    algoai run option-analysis --final-decision
+    algoai run option-analysis --index BANKNIFTY --expiry current_week --window 12 --final-decision
+
+This mode executes the existing option-chain handler once, validates its JSON, and calculates a deterministic assessment locally. It does not ask AGY to generate or alter the decision. Stdout contains one JSON object only; calculation explanations are JSON fields, and the complete validated source payload is preserved in market_data.complete_original_option_chain_json.
+
+Decision meanings: CALL_BIAS means bullish underlying bias; PUT_BIAS means bearish underlying bias; NO_CLEAR_EDGE means evidence is missing, conflicting or too weak. Neither directional bias guarantees that an option premium will rise.
+
+Scoring: PCR >= 1.15 contributes +2 bullish; PCR <= 0.75 contributes +2 bearish. Underlying session change >= +0.15% contributes +2 bullish; <= -0.15% contributes +2 bearish. Near-ATM buildup contributes one point only when mapped bullish classifications outnumber bearish classifications by at least two, or vice versa. A directional result requires at least two independent directional evidence groups and a score margin of at least two. Confidence is based on score margin and agreeing groups. Aggregate OI changes and support/resistance are disclosed as context, not treated as standalone directional proof. Source errors fail closed to NO_CLEAR_EDGE. The mode is strictly read-only.
 
 ## Interpretation rules
 

@@ -28,6 +28,7 @@ Run options:
   --index INDEX           Option-analysis index: NIFTY, BANKNIFTY, MIDCPNIFTY, SENSEX.
   --expiry EXPIRY         Option-analysis expiry (default: nearest).
   --window N              Option-analysis strike intervals (default: 12; range: 1-50).
+  --final-decision        Return deterministic decision JSON only (CALL_BIAS/PUT_BIAS/NO_CLEAR_EDGE).
   --env-file PATH         Environment file (default: project .env).
   -y, --elapsed-log       Show elapsed-time progress.
   --progress-interval N   Progress interval in seconds (default: 5).
@@ -39,6 +40,8 @@ Examples:
   algoai run option-analysis
   algoai run option-analysis --index BANKNIFTY --expiry next_week --window 10
   algoai run option-analysis --result-format json
+  algoai run option-analysis --final-decision
+  algoai run option-analysis --index BANKNIFTY --expiry current_week --window 12 --final-decision
   algoai run upstox-orders-fetch --result-format json --script-args-json '[ "--kind", "all" ]'
   algoai run upstox-portfolio --result-format json --script-args-json '[ "--kind", "holdings" ]'
   algoai run upstox-margin --result-format json --script-args-json '[ "--kind", "brokerage", "--instrument", "NSE_EQ|<ISIN>", "--quantity", "1", "--transaction-type", "BUY", "--product", "D", "--price", "100" ]'
@@ -53,7 +56,8 @@ Natural-language run:
   For AI explanation plus JSON, leave --result-format at its default 'text'.
   Use 'algoai run option-analysis' for the predefined option-chain skill.
   Defaults: index=NIFTY, expiry=nearest, window=12. Use --index, --expiry and --window to override.
-  Use --result-format json for raw validated JSON only; default text mode includes AGY explanation and complete JSON.
+  Use --result-format json for raw validated option-chain JSON only; default text mode includes AGY explanation and complete JSON.
+  Add --final-decision for deterministic calculation report as JSON only, including the complete source JSON and no prose outside the JSON object.
 
 JSON mode:
   Available only for skills declaring execution: direct-python, script and result_schema.
