@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 
 import requests
+from dotenv import load_dotenv
 from pymongo import MongoClient
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -27,6 +28,7 @@ TIMEOUT_SECONDS = 15
 
 
 def main() -> int:
+    load_dotenv(dotenv_path=ROOT / ".env", override=False)
     mongo_url = os.getenv("MONGO_URL", "").strip()
     feeds_raw = os.getenv("MARKET_EVENT_FEEDS_JSON", "").strip()
     if not mongo_url:
