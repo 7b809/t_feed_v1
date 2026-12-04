@@ -500,6 +500,24 @@ def check_signal(df: pd.DataFrame):
     return None
 
 
+def get_supertrend_snapshot(df: pd.DataFrame):
+    """Return the current Supertrend direction and active trailing band."""
+    if df is None or len(df) < ATR_PERIOD + 2:
+        return {"supertrend_signal": "WARMUP", "supertrend_value": None}
+
+    st = calc_supertrend(df, ATR_PERIOD, MULTIPLIER, USE_SMA_ATR)
+    if st is None or st.empty:
+        return {"supertrend_signal": "WARMUP", "supertrend_value": None}
+
+    trend = int(st["trend"].iloc[-1])
+    signal = "BUY" if trend == 1 else "SELL"
+    active_band = st["up"].iloc[-1] if trend == 1 else st["dn"].iloc[-1]
+    return {
+        "supertrend_signal": signal,
+        "supertrend_value": round(float(active_band), 2),
+    }
+
+
 def detect_all_flips(df: pd.DataFrame, period=ATR_PERIOD, multiplier=MULTIPLIER, use_atr=USE_SMA_ATR):
     if df is None or len(df) < period + 2:
         return []
@@ -946,10 +964,13 @@ def run_once_for_today(force: bool = False):
                         "tf": tf_label,
                         "bars": bar_count,
                         "ltp": last_price,
+                        "supertrend_signal": "WARMUP",
+                        "supertrend_value": None,
                         "status": "INSUFFICIENT BARS",
                     }
                     continue
 
+                supertrend = get_supertrend_snapshot(combined)
                 derived = derive_flip_signals(inst_key, inst_name, tf_label, combined)
                 merge_derived_into_signals(signals, derived)
 
@@ -961,6 +982,7 @@ def run_once_for_today(force: bool = False):
                         "tf": tf_label,
                         "bars": bar_count,
                         "ltp": last_price,
+                        **supertrend,
                         "status": f"NO SIGNAL (derived {len(derived)})",
                     }
                     continue
@@ -974,6 +996,7 @@ def run_once_for_today(force: bool = False):
                     "tf": tf_label,
                     "bars": bar_count,
                     "ltp": last_price,
+                    **supertrend,
                     "status": f"NEW {sig}" if is_new else f"{sig} (SEEN)",
                 }
                 if is_new:
@@ -1063,8 +1086,10 @@ def process_gift_nifty_live():
     bar_count = len(combined)
     last_price = float(combined["close"].iloc[-1])
     if bar_count < ATR_PERIOD + 2:
+        supertrend = {"supertrend_signal": "WARMUP", "supertrend_value": None}
         status = f"LIVE WARMUP ({bar_count}/{ATR_PERIOD + 2} candles)"
     else:
+        supertrend = get_supertrend_snapshot(combined)
         # All calculations use only candles collected during the current
         # continuous GIFT NIFTY session; no previous-day history is requested.
         derived = derive_flip_signals(
@@ -1104,6 +1129,7 @@ def process_gift_nifty_live():
         "tf": tf_label,
         "bars": bar_count,
         "ltp": last_price,
+        **supertrend,
         "status": status,
     }
     payload = {
@@ -1191,8 +1217,10 @@ def process_global_index_live(instrument_key, instrument_name, metadata):
     bar_count = len(combined)
     last_price = float(combined["close"].iloc[-1])
     if bar_count < ATR_PERIOD + 2:
+        supertrend = {"supertrend_signal": "WARMUP", "supertrend_value": None}
         status = f"LIVE WARMUP ({bar_count}/{ATR_PERIOD + 2} candles)"
     else:
+        supertrend = get_supertrend_snapshot(combined)
         derived = derive_flip_signals(
             instrument_key, instrument_name, tf_label, combined
         )
@@ -1230,6 +1258,7 @@ def process_global_index_live(instrument_key, instrument_name, metadata):
         "tf": tf_label,
         "bars": bar_count,
         "ltp": last_price,
+        **supertrend,
         "status": status,
     }
     payload = {
