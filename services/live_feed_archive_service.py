@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -43,7 +44,9 @@ def _now():
 
 
 def _safe(value):
-    if isinstance(value, (str, int, float, bool)) or value is None:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (str, int, bool)) or value is None:
         return value
     if isinstance(value, dict):
         return {str(k): _safe(v) for k, v in value.items()}
@@ -383,9 +386,20 @@ class LiveFeedArchiveService:
                 if state is None:
                     state = self._new_minute(minute_ts, minute, body)
                 else:
+                    # Upstox owns the I1 OHLC. Keep its latest update for
+                    # this same minute; never synthesize OHLC from LTP.
+                    state["upstox_ohlc"] = _safe(minute)
                     state["snapshot"] = body
                     self._update_greeks(state, body.get("greeks") or {})
                     state["updated_at"] = _now().isoformat()
+                self._working[instrument_key] = state
+            elif state is not None:
+                # Some full-feed updates may carry LTPC/depth/Greeks without
+                # an I1 row. Refresh the snapshot, but do not create a candle
+                # or change its Upstox minute OHLC.
+                state["snapshot"] = body
+                self._update_greeks(state, body.get("greeks") or {})
+                state["updated_at"] = _now().isoformat()
                 self._working[instrument_key] = state
             record = self._metadata.setdefault(instrument_key, {})
             record.update(meta)
@@ -407,13 +421,28 @@ class LiveFeedArchiveService:
         rows = ohlc.get("ohlc") if isinstance(ohlc, dict) else []
         i1 = next((x for x in reversed(rows or [])
                    if isinstance(x, dict) and str(x.get("interval")).upper() == "I1"), None)
-        ltpc = source.get("ltpc") or market.get("ltpc") or index.get("ltpc") or feed.get("ltpc") or {}
-        if not i1:
+        ltpc = (
+            feed.get("ltpc") or ff.get("ltpc") or source.get("ltpc")
+            or market.get("ltpc") or index.get("ltpc") or {}
+        )
+        market_level = (
+            feed.get("marketLevel") or ff.get("marketLevel")
+            or market.get("marketLevel") or index.get("marketLevel") or {}
+        )
+        extended_feed = (
+            feed.get("eFeedDetails") or ff.get("eFeedDetails")
+            or market.get("eFeedDetails") or index.get("eFeedDetails") or {}
+        )
+        greeks = market.get("optionGreeks") or feed.get("optionGreeks") or {}
+        # Retain snapshot-only updates too. A candle is created/advanced
+        # exclusively when Upstox supplies an I1 row with its own timestamp.
+        if not i1 and not any((ltpc, market_level, extended_feed, market, index)):
             return None
         return {
             "i1": _safe(i1), "ltpc": _safe(ltpc),
-            "greeks": _safe(market.get("optionGreeks") or feed.get("optionGreeks") or {}),
-            "market_depth": _safe(market.get("marketLevel") or feed.get("marketLevel") or {}),
+            "greeks": _safe(greeks),
+            "market_depth": _safe(market_level),
+            "extended_feed": _safe(extended_feed),
             "market_snapshot": _safe(market),
             "index_snapshot": _safe(index),
             "one_day_ohlc": _safe(next((x for x in rows or []
