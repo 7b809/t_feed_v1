@@ -49,6 +49,14 @@ def _get_collection():
     return client[MONGO_DB_NAME][MONGO_COLLECTION_NAME]
 
 
+def _is_index_key(key: Any) -> bool:
+    """Return True only for exchange index instrument keys, never option contracts."""
+    if not isinstance(key, str) or "|" not in key:
+        return False
+    segment = key.split("|", 1)[0].strip().upper()
+    return segment.endswith("_INDEX")
+
+
 def _add_instrument(target: dict[str, str], key: Any, symbol: Any) -> None:
     if not isinstance(key, str) or "|" not in key:
         return
@@ -99,13 +107,21 @@ def load_isolation_snapshot(trade_date_ist: str) -> dict[str, Any]:
 
         _add_instrument(instruments, event.get("instrument_key"), event.get("trading_symbol"))
         _add_instrument(instruments, opposite.get("instrument_key"), opposite.get("trading_symbol"))
-        if isinstance(trigger_index, str):
+
+        # The underlying trigger index is part of the monitored universe.
+        if _is_index_key(trigger_index):
             _add_instrument(instruments, trigger_index, _index_display_name(trigger_index))
-        _add_instrument(
-            instruments,
-            event.get("trigger_instrument_key"),
-            event.get("trigger_trading_symbol"),
-        )
+
+        # A trigger instrument is included only when it is itself an index key.
+        # Option contracts used as trigger/context metadata are intentionally excluded.
+        trigger_instrument_key = event.get("trigger_instrument_key")
+        include_trigger_instrument = _is_index_key(trigger_instrument_key)
+        if include_trigger_instrument:
+            _add_instrument(
+                instruments,
+                trigger_instrument_key,
+                event.get("trigger_trading_symbol"),
+            )
 
         events_for_signature.append({
             "_id": str(event.get("_id", "")),
@@ -116,8 +132,8 @@ def load_isolation_snapshot(trade_date_ist: str) -> dict[str, Any]:
                 "trading_symbol": opposite.get("trading_symbol"),
             },
             "trigger_index": trigger_index,
-            "trigger_instrument_key": event.get("trigger_instrument_key"),
-            "trigger_trading_symbol": event.get("trigger_trading_symbol"),
+            "trigger_instrument_key": trigger_instrument_key if include_trigger_instrument else None,
+            "trigger_trading_symbol": event.get("trigger_trading_symbol") if include_trigger_instrument else None,
         })
 
     events_for_signature.sort(key=lambda item: item["_id"])
