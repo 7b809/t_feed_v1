@@ -14,6 +14,43 @@ def sample(pcr=1.25, change=0.4, ce="Short Buildup", pe="Short Buildup"):
 
 
 class FinalDecisionTests(unittest.TestCase):
+    def test_final_decision_runner_emits_one_json_document_only(self):
+        import json
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from algoai.cli.runner import _emit_final_decision
+
+        source = {
+            "read_only": True, "status": "ok", "index": "NIFTY", "expiry": "2026-12-10",
+            "resolved_expiry": "2026-12-10", "metrics": {"pcr": 1.3},
+            "spot": {"ltp": 25000, "prev_close": 24900, "change_pct": 0.5},
+            "buildup_summary": [],
+            "option_totals": {"call_oi_change": 10, "put_oi_change": 20},
+            "levels": {"support_strikes": [], "resistance_strikes": []},
+            "data_quality": {"warnings": []},
+        }
+        def fake_runner(*args, **kwargs):
+            print(json.dumps(source))
+            return 0
+        output = StringIO()
+        with patch("algoai.cli.runner.run_python_json", side_effect=fake_runner):
+            with redirect_stdout(output):
+                code = _emit_final_decision(
+                    SimpleNamespace(env_file=".env", index="NIFTY", expiry="nearest"),
+                    SimpleNamespace(name="option-analysis", access="read-only"),
+                    Path("handler.py"), {}, {"type": "object"}, ["--index", "NIFTY"])
+        rendered = output.getvalue()
+        parsed = json.loads(rendered)
+        self.assertEqual(code, 0)
+        self.assertEqual(parsed["final_decision"]["decision"], "CALL_BIAS")
+        self.assertEqual(parsed["market_data"]["complete_original_option_chain_json"], source)
+        self.assertEqual(rendered.count("\n{"), 1)
+        self.assertTrue(rendered.lstrip().startswith("{"))
+        self.assertTrue(rendered.rstrip().endswith("}"))
+
     def test_bullish(self):
         src = sample(); out = build_final_decision(src)
         self.assertEqual(out["final_decision"]["decision"], "CALL_BIAS")

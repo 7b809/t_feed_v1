@@ -96,6 +96,26 @@ class OptionAnalysisAliasTests(unittest.TestCase):
             self.assertIn("complete original JSON", launch.call_args.kwargs["prompt"])
             self.assertEqual(launch.call_args.kwargs["skill_name"], skill.name)
 
+    def test_legacy_skill_name_still_uses_native_option_handler(self):
+        skill = SkillMeta(
+            name="option-analysis",
+            aliases=("upstox-option-chain-analysis",),
+            description="Read-only option chain",
+            category="Market Analysis",
+            access="read-only",
+            path=Path("/not-used/SKILL.md"),
+            root=Path("/not-used"),
+            execution="direct-python",
+            script="scripts/handler.py",
+            result_schema="schemas/result.json",
+        )
+        args = parse_args(["run", "upstox-option-chain-analysis"])
+        args.env_file = ".env"
+        with patch("algoai.cli.runner._run_option_analysis", return_value=0) as run_native:
+            code = run_skill(skill, "", args)
+        self.assertEqual(code, 0)
+        run_native.assert_called_once()
+
     def test_final_decision_flag_parses(self):
         args = parse_args(["run", "option-analysis", "--final-decision"])
         self.assertTrue(args.final_decision)

@@ -184,7 +184,7 @@ def _run_option_analysis(skill: SkillMeta, args, request, user_context: str = ""
 
 def run_skill(skill: SkillMeta, context: str, args) -> int:
     requested_name = getattr(args, "skill_name", "").strip().casefold()
-    if requested_name == "option-analysis":
+    if skill.name.casefold() == "option-analysis" or requested_name in {"option-analysis", "upstox-option-chain-analysis"}:
         from algoai.cli.auto_router import OptionChainRequest
         request = OptionChainRequest(
             index=getattr(args, "index", None) or "NIFTY",
