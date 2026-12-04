@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -243,12 +244,19 @@ def analyze_rows(
     session_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute OI walls, buildup classifications, and inflection triggers."""
+    if window < 1:
+        raise ValueError("window must be >= 1")
+    if spot_ltp <= 0:
+        raise ValueError("spot_ltp must be greater than zero")
+
     cfg = INDEX_CONFIG.get(index_name.upper(), INDEX_CONFIG["NIFTY"])
     step = float(cfg["step"])
     lot_size = int(cfg["lot_size"])
     meta = session_meta or {}
 
-    atm_strike = round(spot_ltp / step) * step
+    # Use conventional half-up strike rounding instead of Python's
+    # banker's rounding (which can select the lower strike on exact ties).
+    atm_strike = math.floor((spot_ltp / step) + 0.5) * step
     filtered = [r for r in rows if abs(float(r["strike"]) - atm_strike) <= (window * step)]
     filtered.sort(key=lambda r: float(r["strike"]))
 
@@ -366,8 +374,13 @@ def analyze_rows(
     immediate_res = resistance_strikes[0]["strike"] if resistance_strikes else atm_strike + step
     immediate_sup = support_strikes[0]["strike"] if support_strikes else atm_strike - step
 
-    pcr_val = overall_pcr if overall_pcr is not None else 0.85
-    if pcr_val >= 1.15:
+    pcr_val = overall_pcr
+    if pcr_val is None:
+        bias = (
+            f"PCR unavailable; monitor price acceptance between "
+            f"{immediate_sup:.0f} support and {immediate_res:.0f} resistance."
+        )
+    elif pcr_val >= 1.15:
         bias = f"Bullish positioning (PCR {pcr_val:.2f}) with Put writers defending {immediate_sup:.0f}."
     elif pcr_val <= 0.75:
         bias = f"Bearish / capped upside (PCR {pcr_val:.2f}) with heavy Call supply at {immediate_res:.0f}."
