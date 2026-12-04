@@ -18,6 +18,11 @@ MARKET_START = (9, 0)
 MARKET_END = (16, 0)
 NIFTY_INDEX_KEY = "NSE_INDEX|Nifty 50"
 GIFT_NIFTY_INDEX_KEY = "GLOBAL_INDEX|SGX NIFTY"
+GIFT_NIFTY_REFRESH_SECONDS = max(120, int(os.getenv("GIFT_NIFTY_REFRESH_SECONDS", "120")))
+GIFT_SESSION_1_START = (5, 15)
+GIFT_SESSION_1_END = (15, 40)
+GIFT_SESSION_2_START = (16, 5)
+GIFT_SESSION_2_END = (2, 45)
 LOCAL_RUNTIME_DIR = ".runtime"
 LOCAL_INSTRUMENT_SNAPSHOT = os.path.join(LOCAL_RUNTIME_DIR, "isolation_instruments.json")
 PREOPEN_CLEANUP_MARKER_DIR = os.path.join(LOCAL_RUNTIME_DIR, "preopen_cleanup")
@@ -65,6 +70,29 @@ def _get_instruments():
 def _is_market_hours(now):
     current = (now.hour, now.minute)
     return MARKET_START <= current < MARKET_END
+
+
+def _get_gift_nifty_session_start(now):
+    """Return the active continuous GIFT NIFTY session start, or None.
+
+    Regular trading is Monday-Friday, 05:15-15:40 and 16:05-02:45 IST.
+    The second session may continue into the following calendar day.
+    """
+    current = (now.hour, now.minute)
+    if now.weekday() < 5:
+        if GIFT_SESSION_1_START <= current < GIFT_SESSION_1_END:
+            return now.replace(hour=5, minute=15, second=0, microsecond=0)
+        if current >= GIFT_SESSION_2_START:
+            return now.replace(hour=16, minute=5, second=0, microsecond=0)
+
+    if current < GIFT_SESSION_2_END:
+        previous_day = now.date() - timedelta(days=1)
+        if previous_day.weekday() < 5:
+            return datetime(
+                previous_day.year, previous_day.month, previous_day.day,
+                16, 5, tzinfo=IST,
+            )
+    return None
 
 
 def _read_local_instrument_snapshot(trade_date):
@@ -559,12 +587,14 @@ def _collect_from_instrument_stores(d):
     new_found = []
     saved_times = []
     loaded_count = 0
+    loaded_keys = []
 
     for inst_key, inst_name in _get_instruments().items():
         store = load_instrument_store(inst_key, d, inst_name)
         if not store:
             continue
         loaded_count += 1
+        loaded_keys.append(inst_key)
         if store.get("saved_at"):
             saved_times.append(store["saved_at"])
         all_signals.extend(store.get("signals", []))
@@ -584,6 +614,7 @@ def _collect_from_instrument_stores(d):
 
     return {
         "loaded_count": loaded_count,
+        "loaded_keys": loaded_keys,
         "saved_at": latest_saved,
         "cycle_rows": cycle_rows,
         "latest_signals": latest_rows,
@@ -648,10 +679,15 @@ def run_once_for_today(force: bool = False):
 
         cleanup_previous_days(cycle_date)
 
-        instruments = _get_instruments()
+        # GIFT NIFTY has its own extended-session live-only processor.
+        # The regular Indian-market batch must never historical-backfill it.
+        instruments = {
+            key: name for key, name in _get_instruments().items()
+            if key != GIFT_NIFTY_INDEX_KEY
+        }
         if not force:
             bundle = _collect_from_instrument_stores(cycle_date)
-            if bundle["loaded_count"] == len(instruments) and bundle["cycle_rows"]:
+            if all(key in bundle.get("loaded_keys", []) for key in instruments) and bundle["cycle_rows"]:
                 print(f"  [CACHE] Using saved stores in {os.path.join(DATA_ROOT_DIR, today_str)}/")
                 _publish_bundle(
                     bundle,
@@ -788,10 +824,137 @@ def run_once_for_today(force: bool = False):
         return get_state()
 
 
+def process_gift_nifty_live():
+    """Update GIFT NIFTY from current-session intraday candles only.
+
+    No historical candle API is called for this instrument. The Upstox global
+    instrument metadata advertises 120-second data latency, so the watcher
+    refreshes no faster than that interval.
+    """
+    global _gift_session_candles, _gift_session_start
+
+    now = datetime.now(IST)
+    session_start = _get_gift_nifty_session_start(now)
+    if session_start is None:
+        return False
+
+    intraday_df = fetch_intraday(GIFT_NIFTY_INDEX_KEY, "minutes", "1")
+    if intraday_df is None or intraday_df.empty:
+        print("  [GIFT][WAIT] No current-session intraday candles returned")
+        return False
+
+    session_start_naive = session_start.replace(tzinfo=None)
+    intraday_df = intraday_df[intraday_df["timestamp"] >= session_start_naive].copy()
+    if intraday_df.empty:
+        print("  [GIFT][WAIT] Intraday response has no candles in the active session")
+        return False
+
+    with _gift_session_lock:
+        if _gift_session_start != session_start:
+            _gift_session_start = session_start
+            _gift_session_candles = pd.DataFrame()
+
+        if not _gift_session_candles.empty:
+            combined = pd.concat([_gift_session_candles, intraday_df], ignore_index=True)
+        else:
+            combined = intraday_df.copy()
+
+        combined = (
+            combined.sort_values("timestamp")
+            .drop_duplicates(subset=["timestamp"], keep="last")
+            .reset_index(drop=True)
+        )
+        _gift_session_candles = combined.copy()
+
+    cycle_date = now.date()
+    today_str = cycle_date.strftime("%Y-%m-%d")
+    inst_name = "GIFT NIFTY"
+    tf_label = "1min"
+    prior_store = load_instrument_store(GIFT_NIFTY_INDEX_KEY, cycle_date, inst_name)
+    signals = list(prior_store.get("signals", [])) if prior_store else []
+    new_found = []
+
+    bar_count = len(combined)
+    last_price = float(combined["close"].iloc[-1])
+    if bar_count < ATR_PERIOD + 2:
+        status = f"LIVE WARMUP ({bar_count}/{ATR_PERIOD + 2} candles)"
+    else:
+        # All calculations use only candles collected during the current
+        # continuous GIFT NIFTY session; no previous-day history is requested.
+        derived = derive_flip_signals(
+            GIFT_NIFTY_INDEX_KEY, inst_name, tf_label, combined
+        )
+        merge_derived_into_signals(signals, derived)
+
+        signal = check_signal(combined)
+        if signal:
+            signal_time = pd.Timestamp(combined["timestamp"].iloc[-1]).to_pydatetime()
+            is_new = append_signal(
+                signals,
+                GIFT_NIFTY_INDEX_KEY,
+                inst_name,
+                tf_label,
+                signal,
+                last_price,
+                signal_time,
+                source="LIVE_INTRADAY",
+            )
+            status = f"LIVE NEW {signal}" if is_new else f"LIVE {signal} (SEEN)"
+            if is_new:
+                new_found.append({
+                    "name": inst_name,
+                    "timeframe": tf_label,
+                    "side": signal,
+                    "price": last_price,
+                })
+        else:
+            status = f"LIVE (no flip; {len(derived)} session flip(s))"
+
+    cycle_row = {
+        "name": inst_name,
+        "key": GIFT_NIFTY_INDEX_KEY,
+        "tf": tf_label,
+        "bars": bar_count,
+        "ltp": last_price,
+        "status": status,
+    }
+    payload = {
+        "date": today_str,
+        "instrument_key": GIFT_NIFTY_INDEX_KEY,
+        "name": inst_name,
+        "saved_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "data_mode": "INTRADAY_ONLY",
+        "session_start": session_start.isoformat(),
+        "live_candle_count": bar_count,
+        "signals": signals,
+        "cycle_row": cycle_row,
+        "new_live": new_found,
+    }
+    save_instrument_store(GIFT_NIFTY_INDEX_KEY, cycle_date, payload, inst_name)
+
+    bundle = _collect_from_instrument_stores(cycle_date)
+    display_path = os.path.join(
+        DATA_ROOT_DIR, today_str, "gift_nifty", "signals.json"
+    )
+    _publish_bundle(
+        bundle,
+        display_path,
+        from_cache=False,
+        status_message=f"GIFT NIFTY live session update: {status}",
+        is_fetching=False,
+    )
+    print(
+        f"  [GIFT][LIVE] {bar_count} session candle(s); "
+        f"LTP {last_price}; {status}"
+    )
+    return True
+
+
 def _initial_load_and_watch_isolation_events():
     """Poll MongoDB during market hours; outside hours, bootstrap once and use the local snapshot."""
     prepared_date = None
     bootstrapped_date = None
+    last_gift_refresh = 0.0
 
     while True:
         now = datetime.now(IST)
@@ -875,6 +1038,17 @@ def _initial_load_and_watch_isolation_events():
                     # bootstrap read, process it once so the dashboard is populated.
                     run_once_for_today(force=False)
                     bootstrapped_date = today
+
+            # GIFT NIFTY has a separate extended-hours schedule. Its data is
+            # processed only while its continuous trading session is active.
+            gift_session_start = _get_gift_nifty_session_start(now)
+            monotonic_now = time.monotonic()
+            if (
+                gift_session_start is not None
+                and monotonic_now - last_gift_refresh >= GIFT_NIFTY_REFRESH_SECONDS
+            ):
+                process_gift_nifty_live()
+                last_gift_refresh = monotonic_now
 
         except Exception as exc:
             # If the one-time outside-hours MongoDB read fails, do not mark the
