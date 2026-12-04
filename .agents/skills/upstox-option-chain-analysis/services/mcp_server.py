@@ -108,17 +108,30 @@ def get_breaking_market_news(instrument_key: str = "", hours: int = 48, limit: i
 
 @mcp.tool()
 def get_event_market_context(event_id: str, index: str = "NIFTY", snapshot_limit: int = 120) -> str:
-    """Return an event and recent snapshots; temporal association is not causal proof."""
+    """Return an event and nearby snapshots aligned to its known timestamp."""
     client, snapshots, events = _collections()
     try:
         event = event_by_id(events, event_id)
         if not event:
             return _serialize({"status": "not_found", "event_id": event_id})
-        reference_time = event.get("scheduled_at") or event.get("published_at") or event.get("source_timestamp")\n        reference_kind = ("scheduled_at" if event.get("scheduled_at") else\n                          "published_at" if event.get("published_at") else "source_timestamp")\n        history = snapshots_near_event(snapshots, index, reference_time, limit=max(1, min(snapshot_limit, 500)))
+        reference_time = event.get("scheduled_at") or event.get("published_at") or event.get("source_timestamp")
+        reference_kind = (
+            "scheduled_at" if event.get("scheduled_at")
+            else "published_at" if event.get("published_at")
+            else "source_timestamp"
+        )
+        history = snapshots_near_event(
+            snapshots, index, reference_time, limit=max(1, min(snapshot_limit, 500))
+        ) if reference_time else []
         return _serialize({
             "event": event,
+            "reference_time": reference_time,
+            "reference_time_kind": reference_kind,
             "recent_market_snapshots": history,
-            "interpretation_guardrail": "Snapshots are aligned to scheduled time, publication time, or provider source timestamp as labelled. A provider source timestamp is not necessarily occurrence time; temporal association does not establish causation.",
+            "interpretation_guardrail": (
+                "Snapshots are aligned to scheduled time, publication time, or provider source timestamp as labelled. "
+                "A provider source timestamp is not necessarily occurrence time; temporal association does not establish causation."
+            ),
         })
     finally:
         client.close()
