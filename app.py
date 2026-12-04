@@ -17,6 +17,7 @@ def _state_payload(state):
         "status_message": state.get("status_message", ""),
         "instruments": state.get("instruments", []),
         "instrument_count": state.get("instrument_count", 0),
+        "global_instruments": state.get("global_instruments", []),
     }
 
 
