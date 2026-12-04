@@ -5,7 +5,7 @@ from algoai.cli.option_decision import build_final_decision
 def sample(pcr=1.25, change=0.4, ce="Short Buildup", pe="Short Buildup"):
     return {"read_only": True, "status": "ok", "index": "NIFTY", "expiry": "2026-12-10",
             "resolved_expiry": "2026-12-10", "metrics": {"pcr": pcr},
-            "spot": {"ltp": 24900 * (1 + change / 100), "prev_close": 24900, "change_pct": change},
+            "spot": {"ltp": 24900 * (1 + change / 100) if change is not None else None, "prev_close": 24900, "change_pct": change},
             "option_totals": {"call_oi_change": 1000, "put_oi_change": 2500,
                               "oi_change_coverage": {"call_rows": 3, "put_rows": 3, "total_rows": 3}},
             "buildup_summary": [{"ce_buildup": ce, "pe_buildup": pe} for _ in range(3)],
