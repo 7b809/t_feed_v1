@@ -10,7 +10,7 @@ from event_calendar import ensure_event_indexes,normalize_event,ingest_feed_payl
 TIMEOUT=20
 UA="AlgoAppV2-MarketEvents/1.0"
 DEFAULT_RSS=(
- {"name":"RBI","url":"https://www.rbi.org.in/pressreleases_rss.xml","country":"IN","category":"CENTRAL_BANK"},
+ {"name":"RBI_PRESS_RELEASES","url":"https://www.rbi.org.in/pressreleases_rss.xml","country":"IN","category":"CENTRAL_BANK"},\n {"name":"RBI_NOTIFICATIONS","url":"https://www.rbi.org.in/notifications_rss.xml","country":"IN","category":"CENTRAL_BANK"},
  {"name":"SEBI","url":"https://www.sebi.gov.in/sebirss.xml","country":"IN","category":"REGULATORY"})
 def _time(value:Any)->str|None:
  if value is None:return None

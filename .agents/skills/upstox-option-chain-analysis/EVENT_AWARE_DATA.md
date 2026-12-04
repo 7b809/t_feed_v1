@@ -16,7 +16,7 @@ Events remain in `MARKET_EVENTS_COLLECTION` (default `market_events`) in `MARKET
 ## Sources
 
 RBI and SEBI RSS are enabled by default:
-- RBI press releases: https://www.rbi.org.in/pressreleases_rss.xml
+- RBI press releases: https://www.rbi.org.in/pressreleases_rss.xml\n- RBI notifications: https://www.rbi.org.in/notifications_rss.xml
 - SEBI RSS: https://www.sebi.gov.in/sebirss.xml
 
 RSS entries are breaking-news records, not calendar entries. Add other official RSS feeds (including NSE) using `MARKET_EVENT_RSS_FEEDS_JSON`; copy NSE URLs directly from the official NSE RSS directory rather than guessing them.
