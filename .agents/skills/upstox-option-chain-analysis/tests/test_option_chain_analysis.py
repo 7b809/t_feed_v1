@@ -162,6 +162,32 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn("direction", result["market_bias"])
         self.assertIn("warnings", result["data_quality"])
 
+    def test_heavy_oi_addition_notes_distinguish_writing_and_buying(self):
+        cases = [
+            ("ce", -1.0, "Heavy fresh Call writing", "potential resistance"),
+            ("ce", 1.0, "Heavy fresh Call buying", "bullish option-premium participation"),
+            ("pe", -1.0, "Heavy fresh Put writing", "potential support"),
+            ("pe", 1.0, "Heavy fresh Put buying", "bearish option-premium participation"),
+        ]
+        for side, premium_change, expected_action, expected_interpretation in cases:
+            with self.subTest(side=side, premium_change=premium_change):
+                rows = sample_rows()
+                atm = next(row for row in rows if row["strike"] == 23100)
+                oi_key = f"{side}_oi"
+                change_key = f"{side}_oi_chg"
+                premium_key = f"{side}_ltp_chg"
+                atm[change_key] = atm[oi_key] * 0.50
+                atm[premium_key] = premium_change
+
+                other_side = "pe" if side == "ce" else "ce"
+                atm[f"{other_side}_oi_chg"] = 0.0
+
+                result = analysis.analyze_rows("NIFTY", "nearest", 23112, rows)
+                notes = result["triggers"]["squeeze_notes"]
+                self.assertEqual(len(notes), 1)
+                self.assertIn(expected_action, notes[0])
+                self.assertIn(expected_interpretation, notes[0])
+
     def test_half_step_rounds_up(self):
         result = analysis.analyze_rows("NIFTY", "nearest", 23125, sample_rows())
         self.assertEqual(result["metrics"]["atm_strike"], 23150)
