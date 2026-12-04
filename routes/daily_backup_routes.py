@@ -102,8 +102,10 @@ def daily_backup_status(
             "mega_enabled":       true,
             "mega_email_set":     true,      # boolean, never the value
             "mega_password_set":  true,      # boolean, never the value
-            "root_folder":        "market_engine_backup",
-            "folders":            ["data"],
+            "root_folder":        "engine_v5",
+            "source":              "data/",
+            "staging":            "backups/",
+            "archive_pattern":    "YYYYMMDD_data.zip",
             "state_db":           "UPSTOX_APP_V2",
             "state_collection":   "daily_backup_state",
             "schedule":           "16:00",
@@ -147,7 +149,9 @@ def daily_backup_status(
             "mega_email_set": bool((config.MEGA_EMAIL or "").strip()),
             "mega_password_set": bool((config.MEGA_PASSWORD or "").strip()),
             "root_folder": config.MEGA_BACKUP_ROOT,
-            "folders": list(config.DAILY_BACKUP_FOLDERS),
+            "source": "data/",
+            "staging": config.DAILY_BACKUP_STAGING_DIR,
+            "cleanup_session_data": config.DAILY_BACKUP_CLEANUP_SESSION_DATA,
             "state_db": config.DAILY_BACKUP_MONGO_DB,
             "state_collection": config.DAILY_BACKUP_STATE_COLLECTION,
             "schedule": (
