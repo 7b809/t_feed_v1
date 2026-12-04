@@ -15,8 +15,8 @@ class SkillMeta:
     execution: str = "agy"
     script: Optional[str] = None
     result_schema: Optional[str] = None
-    decision_schema: Optional[str] = None
     aliases: Tuple[str, ...] = ()
+    decision_schema: Optional[str] = None
 
 def _unquote(value: str) -> str:
     value = value.strip()
