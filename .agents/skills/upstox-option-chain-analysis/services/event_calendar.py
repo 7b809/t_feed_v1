@@ -8,7 +8,7 @@ and verification_state defaults to source_attributed.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 import re
 from typing import Any
@@ -28,7 +28,9 @@ def _timestamp(value: Any, field: str) -> str:
 
 def _fingerprint(title: str, scheduled_at: str) -> str:
     normalized = re.sub(r"[^a-z0-9]+", " ", title.casefold()).strip()
-    return sha256(f"{normalized}|{scheduled_at[:10]}".encode()).hexdigest()
+    parsed = datetime.fromisoformat(scheduled_at)
+    instant = parsed.astimezone(timezone.utc).isoformat()
+    return sha256(f"{normalized}|{instant}".encode()).hexdigest()
 
 
 def normalize_event(raw: dict[str, Any], *, feed_url: str,
