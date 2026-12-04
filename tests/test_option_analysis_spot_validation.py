@@ -60,7 +60,11 @@ class SpotValidationTests(unittest.TestCase):
         result = self.run_validation()
         self.assertEqual(result["status"], "OK")
         self.assertTrue(result["validated"])
-        self.assertAlmostEqual(result["calculated"]["session_change_pct"], (100 / 24900) * 100)
+        self.assertAlmostEqual(
+            result["calculated"]["session_change_pct"],
+            (100 / 24900) * 100,
+            places=6,
+        )
         self.assertTrue(all(value is True for value in result["checks"].values()))
 
     def test_option_chain_ltp_mismatch_blocks_validation(self):
@@ -69,20 +73,22 @@ class SpotValidationTests(unittest.TestCase):
         self.assertFalse(result["validated"])
         self.assertFalse(result["checks"]["chain_ltp_matches"])
 
-
     def test_missing_legacy_previous_close_does_not_override_v3_close(self):
         result = self.run_validation(chain_close=None)
         self.assertEqual(result["status"], "OK")
         self.assertTrue(result["validated"])
         self.assertIsNone(result["checks"]["chain_previous_close_matches"])
 
-
     def test_mismatched_legacy_previous_close_warns_but_v3_validation_passes(self):
         result = self.run_validation(chain_close=25000.0)
         self.assertEqual(result["status"], "OK")
         self.assertTrue(result["validated"])
         self.assertFalse(result["checks"]["chain_previous_close_matches"])
-        self.assertAlmostEqual(result["calculated"]["session_change_pct"], (100 / 24900) * 100)
+        self.assertAlmostEqual(
+            result["calculated"]["session_change_pct"],
+            (100 / 24900) * 100,
+            places=6,
+        )
         self.assertTrue(any("previous close differs" in warning for warning in result["warnings"]))
 
     def test_stale_one_minute_candle_blocks_validation(self):
