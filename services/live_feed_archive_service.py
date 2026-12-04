@@ -208,6 +208,12 @@ class LiveFeedArchiveService:
                         instrument_key,
                         trading_symbol=contract.get("trading_symbol") or instrument_key,
                         underlying=slug,
+                        strike_price=contract.get("strike_price"),
+                        strike_type=contract.get("instrument_type"),
+                        expiry=contract.get("expiry"),
+                        lot_size=contract.get("lot_size"),
+                        exchange=contract.get("exchange"),
+                        segment=contract.get("segment"),
                     )
                 if live_feed_service.subscribe_instrument(instrument_key):
                     subscribed.append(instrument_key)
