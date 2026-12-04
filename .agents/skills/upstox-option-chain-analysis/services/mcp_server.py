@@ -114,7 +114,7 @@ def get_event_market_context(event_id: str, index: str = "NIFTY", snapshot_limit
         event = event_by_id(events, event_id)
         if not event:
             return _serialize({"status": "not_found", "event_id": event_id})
-        history = snapshots_near_event(snapshots, index, event.get("scheduled_at"), limit=max(1, min(snapshot_limit, 500)))
+        reference_time = event.get("scheduled_at") or event.get("published_at")\n        reference_kind = "scheduled_at" if event.get("scheduled_at") else "published_at"\n        history = snapshots_near_event(snapshots, index, reference_time, limit=max(1, min(snapshot_limit, 500)))
         return _serialize({
             "event": event,
             "recent_market_snapshots": history,
