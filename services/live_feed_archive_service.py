@@ -123,6 +123,16 @@ class LiveFeedArchiveService:
 
     def select_due_option_chains(self, force=False):
         today = _now().date().isoformat()
+        try:
+            from services.market_holiday_service import market_holiday_service
+            holiday = market_holiday_service.get_today()
+            if holiday.get("is_holiday"):
+                self._last_status = {"status": "skipped", "date": today,
+                                     "reason": "market_holiday"}
+                return self._last_status
+        except Exception:
+            # Provider failure must not suppress collection on a real session.
+            logger.warning("[feed-archive] holiday lookup unavailable; continuing")
         with self._lock:
             if self._selected_day == today and not force:
                 return self._last_status
