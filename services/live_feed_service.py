@@ -374,21 +374,12 @@ class LiveFeedService:
 
             streamer = self._streamer
             if streamer is None or not (self._thread and self._thread.is_alive()):
-                self._stop.clear()
-                self._generation += 1
-                generation = self._generation
-                self._thread = threading.Thread(
-                    target=self._run,
-                    args=(generation,),
-                    name="upstox-live-feed",
-                    daemon=True,
-                )
-                self._thread.start()
-                self._started_at = datetime.now(timezone.utc)
+                # Do not create a partial feed worker from a subscription
+                # callback. The session manager calls start(), which rebuilds
+                # the complete registry + configured-index subscription set.
                 logger.info(
-                    "Live feed starting with %d instruments "
-                    "(generation=%d, via subscribe_instrument)",
-                    len(self._subscribed), generation,
+                    "[live-feed] queued subscription until managed feed start: %s",
+                    key,
                 )
                 return True
             try:
