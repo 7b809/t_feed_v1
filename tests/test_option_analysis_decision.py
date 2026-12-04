@@ -68,6 +68,7 @@ class FinalDecisionTests(unittest.TestCase):
         src = sample(change=0.4)
         # Deliberately make the provider percentage disagree with the price inputs.
         src["spot"]["ltp"] = 25000
+        src["spot_validation"]["sources"]["upstox_ltp_v3"]["last_price"] = 25000
         out = build_final_decision(src)["final_decision"]
         calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
         expected = (25000 - 24900) / 24900 * 100
