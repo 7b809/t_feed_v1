@@ -44,7 +44,8 @@ def _get_collection():
             )
         client = _client
 
-    client.admin.command("ping")
+    # The collection's read operation establishes connectivity; avoid a
+    # separate admin command on every polling cycle.
     return client[MONGO_DB_NAME][MONGO_COLLECTION_NAME]
 
 
