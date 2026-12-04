@@ -881,8 +881,44 @@ def _initial_load_and_watch_isolation_events():
         time.sleep(ISOLATION_POLL_SECONDS)
 
 
+# ================= Startup Reset =================
+_startup_cleanup_lock = threading.Lock()
+_startup_cleanup_done = False
+
+
+def _clear_startup_artifacts():
+    """Clear generated data and runtime cache once before starting the watcher.
+
+    This intentionally removes only the project-managed data/ and .runtime/
+    directories. Source files, configuration, virtual environments, and other
+    project content are never touched.
+    """
+    global _startup_cleanup_done
+
+    with _startup_cleanup_lock:
+        if _startup_cleanup_done:
+            return False
+
+        for managed_path in (DATA_ROOT_DIR, LOCAL_RUNTIME_DIR):
+            if os.path.islink(managed_path) or os.path.isfile(managed_path):
+                os.remove(managed_path)
+            elif os.path.isdir(managed_path):
+                shutil.rmtree(managed_path)
+
+        os.makedirs(DATA_ROOT_DIR, exist_ok=True)
+        os.makedirs(LOCAL_RUNTIME_DIR, exist_ok=True)
+        _reset_instruments_for_date(datetime.now(IST).date())
+        _startup_cleanup_done = True
+
+        print("  [CLEANUP] Startup reset completed")
+        print(f"  [CLEANUP] Cleared generated directory: {DATA_ROOT_DIR}/")
+        print(f"  [CLEANUP] Cleared runtime cache directory: {LOCAL_RUNTIME_DIR}/")
+        return True
+
+
 def start_initial_load():
-    """Start the MongoDB bootstrap and ongoing isolation-event watcher."""
+    """Reset generated state, then start the MongoDB watcher from scratch."""
+    _clear_startup_artifacts()
     t = threading.Thread(
         target=_initial_load_and_watch_isolation_events,
         name="isolation-event-watcher",
