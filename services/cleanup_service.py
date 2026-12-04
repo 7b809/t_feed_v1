@@ -91,6 +91,10 @@ class CleanupService:
             for s in config.CLEANUP_RESERVED_FOLDERS
             if _normalise(s)
         }
+        # Market-feed archives, working-minute recovery state, and other
+        # persisted application data must survive startup/daily cleanup.
+        # Enforce this protection even if .env overrides the reserved list.
+        reserved.update({"data", "data/live_feed"})
         targets = [
             _normalise(s)
             for s in config.CLEANUP_REMOVE_FOLDERS
