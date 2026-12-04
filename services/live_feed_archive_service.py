@@ -309,7 +309,7 @@ class LiveFeedArchiveService:
 
     def _new_minute(self, ts, candle, body):
         state = {
-            "minute_ts": ts, "upstox_ohlc": _safe(candle),
+            "minute_ts": ts, "session_date": _now().date().isoformat(), "upstox_ohlc": _safe(candle),
             "snapshot": body, "greeks_ohlc": {},
             "started_at": _now().isoformat(), "updated_at": _now().isoformat(),
         }
@@ -377,18 +377,22 @@ class LiveFeedArchiveService:
     def _restore_working_state(self):
         # State files are intentionally restored only for the current
         # session date; prior days remain immutable history.
-        for file_path in self.root.glob("option_chain/*/*/live_feed/*.state.json"):
+        state_files = list(self.root.glob("option_chain/*/*/live_feed/*.state.json"))
+        state_files += list(self.root.glob("index/*/*.state.json"))
+        for file_path in state_files:
             try:
                 payload = json.loads(file_path.read_text(encoding="utf-8"))
                 meta = payload.get("instrument") or {}
-                if meta.get("date") != _now().date().isoformat():
-                    continue
-                key = str(meta.get("contract", {}).get("instrument_key") or "")
                 state = payload.get("working_minute")
-                if key and state:
+                if not state or state.get("session_date") != _now().date().isoformat():
+                    continue
+                contract = meta.get("contract") or {}
+                key = str(meta.get("instrument_key") or contract.get("instrument_key") or "")
+                if key:
                     self._metadata[key] = meta
                     self._working[key] = state
-                    self._option_keys.add(key)
+                    if meta.get("kind") == "option":
+                        self._option_keys.add(key)
                     live_feed_service.subscribe_instrument(key)
             except Exception:
                 logger.exception("[feed-archive] state restore failed: %s", file_path)
@@ -403,10 +407,8 @@ class LiveFeedArchiveService:
             payload = {}
         entries = payload.setdefault("instruments", [])
         key = meta.get("instrument_key") or (meta.get("contract") or {}).get("instrument_key")
-        entries[:] = [
-            item for item in entries
-            if (item.get("instrument_key") or (item.get("contract") or {}).get("instrument_key")) != key
-        ]
+        if any((item.get("instrument_key") or (item.get("contract") or {}).get("instrument_key")) == key for item in entries):
+            return
         entries.append(_safe(meta))
         payload["updated_at"] = _now().isoformat()
         self._atomic_json(manifest, payload)
