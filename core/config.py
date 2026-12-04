@@ -278,19 +278,20 @@ LIVE_RESOLVE_ON_MISS = _bool("LIVE_RESOLVE_ON_MISS", True)
 # ===========================================================================
 # DAILY BACKUP — zip configured folders, upload to MEGA, track state in Mongo
 # ===========================================================================
-DAILY_BACKUP_ENABLED = False
+DAILY_BACKUP_ENABLED = _bool("DAILY_BACKUP_ENABLED", False)
 DAILY_BACKUP_HOUR = _int("DAILY_BACKUP_HOUR", 16)
 DAILY_BACKUP_MINUTE = _int("DAILY_BACKUP_MINUTE", 0)
-DAILY_BACKUP_DAYS = _str("DAILY_BACKUP_DAYS", "mon,tue,wed,thu,fri,sat,sun")
-DAILY_BACKUP_FOLDERS = _csv("DAILY_BACKUP_FOLDERS", "data")
-DAILY_BACKUP_SOURCE_LABEL = _str(
-    "DAILY_BACKUP_SOURCE_LABEL", PROJECT_ROOT.name
+DAILY_BACKUP_DAYS = _str("DAILY_BACKUP_DAYS", "mon-fri")
+DAILY_BACKUP_STAGING_DIR = _str("DAILY_BACKUP_STAGING_DIR", "backups")
+DAILY_BACKUP_CLEANUP_SESSION_DATA = _bool(
+    "DAILY_BACKUP_CLEANUP_SESSION_DATA", True
 )
+DAILY_BACKUP_SOURCE_LABEL = _str("DAILY_BACKUP_SOURCE_LABEL", PROJECT_ROOT.name)
 
-MEGA_ENABLED = False
+MEGA_ENABLED = _bool("MEGA_ENABLED", False)
 MEGA_EMAIL = _str("MEGA_EMAIL")
 MEGA_PASSWORD = _str("MEGA_PASSWORD")
-MEGA_BACKUP_ROOT = _str("MEGA_BACKUP_ROOT", "market_engine_backup")
+MEGA_BACKUP_ROOT = _str("MEGA_BACKUP_ROOT", "engine_v5")
 
 DAILY_BACKUP_MONGO_DB = _str("DAILY_BACKUP_MONGO_DB", "UPSTOX_APP_V2")
 DAILY_BACKUP_STATE_COLLECTION = _str(
