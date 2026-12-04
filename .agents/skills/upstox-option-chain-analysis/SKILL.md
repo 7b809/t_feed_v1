@@ -161,3 +161,18 @@ For event-aware reports, retrieve the current market snapshot, previous compatib
 Every statement must be classified as `SOURCED_FACT`, `CALCULATED_METRIC` or `AI_INTERPRETATION`. Include source URL, source timestamp and verification state for event facts; include market capture timestamps and spot validation for market facts. A temporal relationship is not proof of causation. If event feeds or comparable historical snapshots are unavailable, state that explicitly.
 
 Keep the existing `CALL_BIAS`, `PUT_BIAS` and `NO_CLEAR_EDGE` scoring unchanged. Event impact is a separate assessment and must not change the deterministic decision. Do not infer or estimate missing historical OI/IV. Use Python `requests` for HTTP requests; no other HTTP client is permitted. All Upstox access remains GET-only.
+
+
+## Event intelligence workflow
+
+When event context is relevant to an option-chain analysis, use the read-only market MCP tools if they are available:
+
+1. Retrieve upcoming/past scheduled events with `get_live_event_radar`, `get_upcoming_events` and `get_past_events`.
+2. Retrieve breaking headlines separately with `get_breaking_market_news`; pass the tracked Upstox instrument key when known. Do not interpret a headline's publication time as the time the underlying event occurred.
+3. Prioritize high-impact events and determine whether their source-provided scheduled time overlaps the NSE/BSE market session. If no reliable event time or trading calendar is available, state that overlap is unknown.
+4. For historical context, use `get_event_market_context` and compatible archived snapshots. Compare only matching index, instrument, expiry and strike coverage. Historical association is not causal evidence.
+5. Compare actual, forecast, previous and revised previous values only when the provider actually supplied them; do not infer missing values.
+6. Report source name, original URL, source timestamp and verification state. Treat GDELT and aggregator reports as source-attributed discovery, not independent verification.
+7. Separate `SOURCED_FACT`, `CALCULATED_METRIC` and `AI_INTERPRETATION`. Event context must not alter deterministic `CALL_BIAS`, `PUT_BIAS` or `NO_CLEAR_EDGE` scoring.
+
+If an MCP tool or source is unavailable, state that limitation rather than inventing event coverage.

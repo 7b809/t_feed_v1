@@ -98,7 +98,6 @@ def get_upcoming_events(index: str = "NIFTY", window_hours: int = 168) -> str:
         client.close()
 
 @mcp.tool()
-@mcp.tool()
 def get_breaking_market_news(instrument_key: str = "", hours: int = 48, limit: int = 100) -> str:
     """Return recent source-attributed breaking news, optionally filtered to one tracked instrument."""
     client, _, events = _collections()
@@ -107,6 +106,7 @@ def get_breaking_market_news(instrument_key: str = "", hours: int = 48, limit: i
     finally:
         client.close()
 
+@mcp.tool()
 def get_event_market_context(event_id: str, index: str = "NIFTY", snapshot_limit: int = 120) -> str:
     """Return an event and recent snapshots; temporal association is not causal proof."""
     client, snapshots, events = _collections()
