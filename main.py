@@ -292,6 +292,7 @@ from routes.expired_chart_routes import router as expired_chart_router
 
 from services.config_validation import validate_config
 from services.live_feed_service import live_feed_service
+from services.live_feed_archive_service import live_feed_archive_service
 from services.token_service import token_service
 from services.market_holiday_service import market_holiday_service
 from services.scheduler_service import scheduler_service
@@ -808,6 +809,9 @@ async def app_lifespan(app: FastAPI):
     try:
         # Prime the in-process cache before the first feed connection.
         await asyncio.to_thread(token_service.refresh_tokens)
+        # Register the archive consumer before the shared feed starts so no
+        # initial full-mode payload is missed. It runs in viewer and full modes.
+        await asyncio.to_thread(live_feed_archive_service.start)
         token_refresh_task = asyncio.create_task(
             _periodic_token_refresh(), name="upstox-token-cache-refresh"
         )
@@ -1122,6 +1126,7 @@ async def app_lifespan(app: FastAPI):
         )
 
         stop_targets = [
+            ("Live-feed archive", live_feed_archive_service.stop),
             ("Live feed", live_feed_service.stop),
             ("External SR WebSocket", __import__("services.external_sr_websocket_service", fromlist=["external_sr_websocket_service"]).external_sr_websocket_service.stop),
             ("Telegram token bot", telegram_token_bot.stop),
