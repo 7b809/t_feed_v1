@@ -132,3 +132,15 @@ Scoring: PCR >= 1.15 contributes +2 bullish; PCR <= 0.75 contributes +2 bearish.
 - Do not fabricate missing values or claim independent validation of the calculations.
 - Explain `spot_validation.status`: `OK` means every required comparison passed; `WARNING` means quotes disagree or a candle check failed; `UNAVAILABLE` means a required V3 source could not be read. Do not emit a directional final decision unless validation is `OK`.
 - Always state that the skill is read-only and does not place trades.
+
+
+## Event calendar and immutable market snapshots (algocli_v2)
+
+The first event-aware data foundation is implemented separately from the deterministic scoring rules. See `EVENT_AWARE_DATA.md` for feed contracts, configuration and run commands.
+
+- Event calendar collection is opt-in through explicitly configured HTTPS JSON feeds. Every accepted event requires a source URL, source timestamp and scheduled timestamp; verification state is retained and never automatically promoted to independently verified.
+- Event duplicates are detected by normalized title and scheduled date. Existing event records are not overwritten.
+- The Upstox snapshot archiver reuses this skill's existing token manager, `requests` GET-only market-data functions and V3 spot validation.
+- Snapshot documents are immutable inserts containing capture time, resolved expiry, instrument key, strike coverage, spot validation, normalized option rows and calculated metrics.
+- Missing OI/IV values remain null. Historical comparisons must use matching index, instrument, expiry and strike coverage.
+- The archiver never calls order endpoints. The existing deterministic option-decision thresholds and scoring are unchanged.
