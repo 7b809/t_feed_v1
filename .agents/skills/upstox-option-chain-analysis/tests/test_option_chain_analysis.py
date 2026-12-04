@@ -91,8 +91,19 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn("PCR 0.00", result["triggers"]["bias_summary"])
 
     def test_missing_pcr_is_not_fabricated_in_bias(self):
+        no_call_oi_rows = [{
+            "strike": 23_100.0,
+            "ce_oi": 0.0,
+            "ce_oi_chg": 0.0,
+            "ce_ltp": 0.0,
+            "ce_ltp_chg": 0.0,
+            "pe_oi": 100.0,
+            "pe_oi_chg": 0.0,
+            "pe_ltp": 10.0,
+            "pe_ltp_chg": 0.0,
+        }]
         result = analysis.analyze_rows(
-            "NIFTY", "nearest", 23_100, self.sample_rows(), overall_pcr=None
+            "NIFTY", "nearest", 23_100, no_call_oi_rows, overall_pcr=None
         )
         self.assertIn("PCR unavailable", result["triggers"]["bias_summary"])
 
