@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
-from services.event_calendar import normalize_event, ingest_feed_payload
+from event_calendar import normalize_event, ingest_feed_payload
 
 
 class DuplicateError(Exception):
