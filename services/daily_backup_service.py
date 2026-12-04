@@ -239,6 +239,7 @@ class DailyBackupService:
                   "removed_sidecars": 0, "errors": []}
         if not feed_root.exists():
             result["message"] = "data/live_feed does not exist"
+            result["status"] = "completed"
             return result
 
         # Working-minute sidecars are disposable only when their explicit
