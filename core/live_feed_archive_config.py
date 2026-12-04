@@ -34,6 +34,13 @@ INDEX_ARCHIVE_CONFIG = {
         "option_chain_enabled": False,
     },
 }
+# Market-data WebSocket session window (Asia/Kolkata).
+# Start at 09:16 and stop at 15:40; the end time is exclusive.
+MARKET_FEED_START_HOUR = 9
+MARKET_FEED_START_MINUTE = 16
+MARKET_FEED_STOP_HOUR = 15
+MARKET_FEED_STOP_MINUTE = 40
+
 OPTION_CHAIN_SELECTION_HOUR = 9
 OPTION_CHAIN_SELECTION_MINUTE = 16
 OPTION_CHAIN_RETRY_SECONDS = 60
