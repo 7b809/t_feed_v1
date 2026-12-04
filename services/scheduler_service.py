@@ -148,7 +148,28 @@ class SchedulerService:
                 replace_existing=True, misfire_grace_time=120,
             )
 
-        # V5 intentionally has no scheduled archive/MEGA backup job.
+        # -- verified daily MEGA data snapshot (16:00 IST, weekdays) -- #
+        if getattr(config, "DAILY_BACKUP_ENABLED", False) and getattr(config, "MEGA_ENABLED", False):
+            from token_tasks.daily_backup_task import run_daily_backup
+
+            scheduler.add_job(
+                run_daily_backup, "cron",
+                day_of_week=config.DAILY_BACKUP_DAYS,
+                hour=config.DAILY_BACKUP_HOUR,
+                minute=config.DAILY_BACKUP_MINUTE,
+                id="daily_mega_data_backup",
+                replace_existing=True,
+                misfire_grace_time=900,
+                max_instances=1,
+                coalesce=True,
+            )
+        else:
+            logger.info(
+                "[scheduler] daily MEGA backup not scheduled — "
+                "DAILY_BACKUP_ENABLED=%s MEGA_ENABLED=%s",
+                getattr(config, "DAILY_BACKUP_ENABLED", False),
+                getattr(config, "MEGA_ENABLED", False),
+            )
 
         # -- Dummy order live tracker ----------------------------------- #
         # Every DUMMY_ORDER_TRACK_INTERVAL_SECONDS (default 30 s) the
