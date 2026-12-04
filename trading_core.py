@@ -431,7 +431,7 @@ def get_last_but_one(signals, inst_key, tf, today_str=None):
 
 def build_last_but_one_rows(signals, today_str=None):
     rows = []
-    for inst_key, inst_name in _get_instruments().items()
+    for inst_key, inst_name in _get_instruments().items():
         for unit, mult in TIMEFRAMES:
             tf_label = f"{mult}min"
             rec = get_last_but_one(signals, inst_key, tf_label, today_str)
@@ -455,7 +455,7 @@ def _collect_from_instrument_stores(d):
     saved_times = []
     loaded_count = 0
 
-    for inst_key, inst_name in _get_instruments().items()
+    for inst_key, inst_name in _get_instruments().items():
         store = load_instrument_store(inst_key, d, inst_name)
         if not store:
             continue
