@@ -37,3 +37,21 @@ algoai run upstox-option-chain-analysis --result-format json \
   --script-args-json '["--index","NIFTY","--expiry","current_week","--window","12"]'
 algoai run upstox-option-chain-analysis --result-format json \
   --script-args-json '["--index","BANKNIFTY","--expiry","next_week","--window","10"]'
+
+## Authentication and standalone execution
+
+Authentication uses the repository's existing Upstox token provider; this skill does not implement a separate token store or token-rotation process.
+
+- Under normal `algoai run` execution, the launcher injects the token loaded from the shared MongoDB token manager as `UPSTOX_ACCESS_TOKEN`.
+- When invoked directly with Python, the script calls `algoai.core.token_manager.load_access_token()` with the repository `.env` path. That provider reads the latest token from `UPSTOX_APP_V2.app_tokens` (document `_id: upstox_access_token`) on each invocation.
+- The skill never prints the token or writes it to disk.
+- Daily OAuth refresh/rotation remains the responsibility of the existing token-refresh application or scheduled process that updates the MongoDB document. This skill only reads the current document.
+- The `.env` file is used only by the existing provider to obtain MongoDB connection configuration; do not print or expose its contents.
+
+Standalone diagnostic invocation:
+
+```bash
+python3 .agents/skills/upstox-option-chain-analysis/scripts/fetch_option_chain_analysis.py \
+  --index NIFTY --expiry current_week --window 12
+```
+

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -53,6 +54,35 @@ def raw_chain_item(strike=23100):
             "option_greeks": {"iv": 14.5, "delta": -0.5, "gamma": 0.001, "theta": -2, "vega": 3},
         },
     }
+
+
+class TokenResolutionTests(unittest.TestCase):
+    def test_environment_token_takes_precedence_without_database_lookup(self):
+        with patch.dict(os.environ, {"UPSTOX_ACCESS_TOKEN": "env-token"}):
+            with patch("algoai.core.token_manager.load_access_token") as loader:
+                self.assertEqual(analysis.resolve_token(), "env-token")
+                loader.assert_not_called()
+
+    def test_direct_python_uses_shared_mongodb_token_manager(self):
+        with patch.dict(os.environ, {"UPSTOX_ACCESS_TOKEN": ""}):
+            with patch(
+                "algoai.core.token_manager.load_access_token",
+                return_value="mongodb-token",
+            ) as loader:
+                self.assertEqual(analysis.resolve_token(), "mongodb-token")
+                loader.assert_called_once_with(analysis.REPO_ROOT / ".env")
+
+    def test_database_lookup_failure_is_reported_without_secret_details(self):
+        with patch.dict(os.environ, {"UPSTOX_ACCESS_TOKEN": ""}):
+            with patch(
+                "algoai.core.token_manager.load_access_token",
+                side_effect=RuntimeError("sensitive mongo connection detail"),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "MongoDB-backed Upstox token lookup failed"
+                ) as raised:
+                    analysis.resolve_token()
+                self.assertNotIn("sensitive mongo connection detail", str(raised.exception))
 
 
 class FormattingAndClassificationTests(unittest.TestCase):

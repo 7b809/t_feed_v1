@@ -99,28 +99,44 @@ def classify_buildup(oi_chg: float | None, ltp_chg: float | None) -> str:
 
 
 def resolve_token() -> str | None:
-    """Load token without ever returning or logging it in diagnostics."""
-    for env_key in ("UPSTOX_ACCESS_TOKEN", "UPSTOX_SANDBOX_TOKEN"):
-        token = os.getenv(env_key, "").strip()
-        if token:
-            return token
+    """
+    Resolve the production Upstox token using the same MongoDB-backed provider
+    used by the AlgoAI launcher.
+
+    The launcher injects UPSTOX_ACCESS_TOKEN, so normal AlgoAI execution avoids
+    a second database lookup. Direct Python execution falls back to the shared
+    token manager, which reads the latest token document from MongoDB on every
+    invocation. The token is never printed or persisted by this skill.
+    """
+    token = os.getenv("UPSTOX_ACCESS_TOKEN", "").strip()
+    if token:
+        return token
+
     try:
-        from algoai.core import token_manager  # type: ignore
-        for name in ("get_access_token", "load_token", "get_token"):
-            fn = getattr(token_manager, name, None)
-            if callable(fn):
-                token = fn()
-                if isinstance(token, str) and token.strip():
-                    return token.strip()
-    except Exception:
-        pass
-    config_path = REPO_ROOT / ".agents" / "skills" / "upstox" / "config.json"
+        from algoai.core.token_manager import load_access_token
+    except Exception as exc:
+        raise RuntimeError(
+            "Could not import the repository Upstox token manager. "
+            "Run this script from a complete AlgoAI repository checkout."
+        ) from exc
+
+    env_file = REPO_ROOT / ".env"
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        token = config.get("access_token")
-        return token.strip() if isinstance(token, str) and token.strip() else None
-    except (OSError, json.JSONDecodeError, AttributeError):
-        return None
+        token = load_access_token(env_file)
+    except Exception as exc:
+        # Do not echo exception text: database-driver errors can contain
+        # connection details. Keep diagnostics actionable but secret-safe.
+        raise RuntimeError(
+            "MongoDB-backed Upstox token lookup failed. Verify MONGO_URL, "
+            "MongoDB connectivity, and UPSTOX_APP_V2.app_tokens document "
+            "with _id='upstox_access_token'."
+        ) from exc
+
+    if not isinstance(token, str) or not token.strip():
+        raise RuntimeError(
+            "MongoDB token manager returned an empty Upstox access token."
+        )
+    return token.strip()
 
 
 def _decode_json_response(body: bytes, context: str) -> dict[str, Any]:
