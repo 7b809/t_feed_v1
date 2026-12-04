@@ -72,8 +72,13 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
         evidence.append({"indicator": "PCR", "signal": pcr_signal, "value": pcr, "explanation": pcr_explain})
 
     spot = source.get("spot") if isinstance(source.get("spot"), dict) else {}
+    spot_validation = source.get("spot_validation") if isinstance(source.get("spot_validation"), dict) else {}
+    validation_sources = spot_validation.get("sources") if isinstance(spot_validation.get("sources"), dict) else {}
+    v3_ltp = validation_sources.get("upstox_ltp_v3") if isinstance(validation_sources.get("upstox_ltp_v3"), dict) else {}
+    spot_reliable = spot_validation.get("status") == "OK" and spot_validation.get("validated") is True
     provider_change = _num(spot.get("change_pct"))
-    change = _calculated_spot_change(spot)
+    validated_spot = {"ltp": _num(v3_ltp.get("last_price")), "prev_close": _num(v3_ltp.get("previous_close"))}
+    change = _calculated_spot_change(validated_spot) if spot_reliable else None
     price_signal = "UNAVAILABLE" if change is None else "BULLISH" if change >= SPOT_CHANGE_THRESHOLD_PCT else "BEARISH" if change <= -SPOT_CHANGE_THRESHOLD_PCT else "NEUTRAL"
     if price_signal == "BULLISH": bull += 2; groups += 1
     if price_signal == "BEARISH": bear += 2; groups += 1
@@ -89,8 +94,11 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
     calculations.append({
         "indicator": "UNDERLYING_SESSION_CHANGE",
         "formula": "(spot_ltp - previous_close) / previous_close * 100",
-        "inputs": {"spot_ltp": spot.get("ltp"), "previous_close": spot.get("prev_close"),
-                   "provider_change_pct": provider_change},
+        "inputs": {"option_chain_spot_ltp": spot.get("ltp"),
+                   "validated_upstox_v3_ltp": validated_spot["ltp"],
+                   "validated_upstox_v3_previous_close": validated_spot["prev_close"],
+                   "provider_change_pct": provider_change,
+                   "spot_validation_status": spot_validation.get("status", "UNAVAILABLE")},
         "provider_comparison": {"provider_change_pct": provider_change,
                                 "calculated_minus_provider_pct_points": discrepancy},
         "thresholds": {"bullish_gte_pct": SPOT_CHANGE_THRESHOLD_PCT, "bearish_lte_pct": -SPOT_CHANGE_THRESHOLD_PCT},
@@ -127,10 +135,14 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
                          "explanation": build_explain})
 
     margin = abs(bull - bear)
-    if bull - bear >= 2 and groups >= 2: decision, direction, side = "CALL_BIAS", "BULLISH", "CALL"
+    if not spot_reliable:
+        decision, direction, side = "NO_CLEAR_EDGE", "UNAVAILABLE", "NONE"
+        confidence = "LOW"
+        summary = "Spot validation is missing, stale or inconsistent; directional decisions are blocked until independent Upstox V3 LTP and I1 OHLC checks pass."
+    elif bull - bear >= 2 and groups >= 2: decision, direction, side = "CALL_BIAS", "BULLISH", "CALL"
     elif bear - bull >= 2 and groups >= 2: decision, direction, side = "PUT_BIAS", "BEARISH", "PUT"
     else: decision, direction, side = "NO_CLEAR_EDGE", "NEUTRAL", "NONE"
-    if decision == "NO_CLEAR_EDGE": confidence, summary = "LOW", "No directional edge met both the score-margin and independent-evidence requirements."
+    if decision == "NO_CLEAR_EDGE" and spot_reliable: confidence, summary = "LOW", "No directional edge met both the score-margin and independent-evidence requirements."
     elif margin >= 5 and groups >= 3: confidence, summary = "HIGH", f"{decision} has score margin {margin} across {groups} evidence groups."
     elif margin >= 3: confidence, summary = "MODERATE", f"{decision} has score margin {margin} across {groups} evidence groups."
     else: confidence, summary = "LOW", f"{decision} meets the minimum rule but has limited score separation; confirmation is important."
@@ -146,8 +158,12 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
         "Thresholds are heuristics, not calibrated probabilities or a backtested win rate.",
         "This report is read-only analysis, not an order instruction.",
     ] + [str(w) for w in quality.get("warnings", [])]
+    validation_warnings = spot_validation.get("warnings") if isinstance(spot_validation.get("warnings"), list) else []
+    risk.extend(str(w) for w in validation_warnings)
+    if not spot_reliable:
+        risk.append("Directional decision is blocked because independent Upstox V3 spot validation did not pass.")
     if change is None:
-        risk.append("Underlying session-change scoring was skipped because spot LTP or positive previous close was unavailable/invalid.")
+        risk.append("Underlying session-change scoring was skipped because validated Upstox V3 LTP and positive previous close were unavailable or spot validation did not pass.")
     if discrepancy is not None and abs(discrepancy) >= 0.01:
         risk.append(f"Provider change_pct differs from the LTP/previous-close calculation by {discrepancy:+.3f} percentage points; scoring uses the calculated value.")
     total_rows = _num(coverage.get("total_rows")) or 0
@@ -169,6 +185,8 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
             "invalidation_conditions": invalidation, "risk_notes": risk,
             "context": {"pcr": pcr, "spot_change_pct": change, "provider_spot_change_pct": provider_change,
                         "call_oi_change": totals.get("call_oi_change"), "put_oi_change": totals.get("put_oi_change"),
+                        "spot_validation": spot_validation,
                         "support_levels": levels.get("support_strikes", []), "resistance_levels": levels.get("resistance_strikes", []),
                         "atm_greeks": source.get("greeks"), "data_quality": quality}},
-        "market_data": {"complete_original_option_chain_json": source}}
+        "market_data": {"complete_original_option_chain_json": source,
+                        "spot_validation": spot_validation}}
