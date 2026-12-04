@@ -1,6 +1,11 @@
 ---
 name: upstox-option-chain-analysis
 description: Read-only live index option-chain analysis for NIFTY, BANKNIFTY, MIDCPNIFTY and SENSEX. Reports PCR, ATM implied straddle range, OI support/resistance, buildup classification and price triggers.
+category: Market Analysis
+access: read-only
+execution: direct-python
+script: scripts/fetch_option_chain_analysis.py
+result_schema: schemas/result.schema.json
 ---
 
 # Upstox Option Chain Analysis
@@ -29,7 +34,7 @@ Lot sizes can change. Verify current exchange contract specifications before usi
 ```bash
 algoai run upstox-option-chain-analysis --result-format json
 algoai run upstox-option-chain-analysis --result-format json \
-  --script-args-json '["--index","BANKNIFTY","--expiry","nearest","--window","12"]'
+  --script-args-json '["--index","NIFTY","--expiry","nearest","--window","12"]'
 ```
 
 Arguments:
