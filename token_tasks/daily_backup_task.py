@@ -52,7 +52,7 @@ def _completion_message(summary: dict[str, Any]) -> str:
             sections=[("MEGA", "☁️", bullets or ["—"])],
             status="success",
             status_detail=(
-                f"{summary.get('uploaded_count')} file(s) uploaded"
+                "1 archive uploaded and remotely verified"
             ),
         )
 
@@ -176,7 +176,7 @@ def run_daily_backup() -> None:
         )
 
         logger.info(
-            "Daily backup completed: status=%s uploaded=%s size=%s date=%s",
+            "Daily backup completed: status=%s archive=%s size=%s date=%s",
             status,
             summary.get("filename"),
             summary.get("total_size_human"),
