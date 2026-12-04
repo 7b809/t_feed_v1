@@ -141,7 +141,7 @@ class FinalDecisionTests(unittest.TestCase):
 
 
     def test_unreliable_spot_validation_blocks_directional_decision(self):
-        src = sample()
+        src = sample(ce="Short Covering", pe="Short Buildup")
         src["spot_validation"]["status"] = "WARNING"
         src["spot_validation"]["validated"] = False
         src["spot_validation"]["warnings"] = ["V3 LTP does not match option-chain spot."]
