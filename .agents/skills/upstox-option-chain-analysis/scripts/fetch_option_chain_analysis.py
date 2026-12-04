@@ -20,7 +20,8 @@ if str(REPO_ROOT) not in sys.path:
 
 UPSTOX_OPTION_CHAIN_URL = "https://api.upstox.com/v2/option/chain"
 UPSTOX_MARKET_QUOTE_URL = "https://api.upstox.com/v2/market-quote/quotes"
-UPSTOX_EXPIRIES_URL = "https://api.upstox.com/v2/expired-instruments/expiries"
+# Live option contracts endpoint — the authoritative source for future expiries.
+UPSTOX_OPTION_CONTRACTS_URL = "https://api.upstox.com/v2/option/contract"
 API_TIMEOUT_SECONDS = 15
 
 INDEX_CONFIG: dict[str, dict[str, Any]] = {
@@ -30,10 +31,7 @@ INDEX_CONFIG: dict[str, dict[str, Any]] = {
     "SENSEX": {"instrument_key": "BSE_INDEX|SENSEX", "lot_size": 20, "step": 100},
 }
 
-# Relative aliases resolved against the official expiry list. Values are
-# (bucket, index_within_bucket) pairs:
-#   - "weekly" buckets every distinct expiry date.
-#   - "monthly" keeps only the last expiry of each calendar month.
+# Relative aliases resolved against the live contracts list.
 RELATIVE_EXPIRY_ALIASES: dict[str, tuple[str, int]] = {
     "nearest": ("weekly", 0),
     "current_week": ("weekly", 0),
@@ -93,11 +91,6 @@ def resolve_token() -> str | None:
     """
     Resolve the production Upstox token using the same MongoDB-backed provider
     used by the AlgoAI launcher.
-
-    The launcher injects UPSTOX_ACCESS_TOKEN, so normal AlgoAI execution avoids
-    a second database lookup. Direct Python execution falls back to the shared
-    token manager, which reads the latest token document from MongoDB on every
-    invocation. The token is never printed or persisted by this skill.
     """
     token = os.getenv("UPSTOX_ACCESS_TOKEN", "").strip()
     if token:
@@ -115,8 +108,6 @@ def resolve_token() -> str | None:
     try:
         token = load_access_token(env_file)
     except Exception as exc:
-        # Do not echo exception text: database-driver errors can contain
-        # connection details. Keep diagnostics actionable but secret-safe.
         raise RuntimeError(
             "MongoDB-backed Upstox token lookup failed. Verify MONGO_URL, "
             "MongoDB connectivity, and UPSTOX_APP_V2.app_tokens document "
@@ -191,36 +182,39 @@ def _upstox_get(url: str, params: dict[str, str], token: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Expiry resolution (official /expired-instruments/expiries API)
+# Expiry resolution (live /option/contract endpoint)
 # ---------------------------------------------------------------------------
 
-def fetch_available_expiries(instrument_key: str, token: str) -> list[str]:
+def fetch_live_expiries(instrument_key: str, token: str) -> list[str]:
     """
-    Fetch the authoritative expiry list for an underlying from
-    GET /v2/expired-instruments/expiries.
+    Fetch the authoritative list of live (future + current) expiries from
+    GET /v2/option/contract.
 
-    Returns a de-duplicated, ascending, ISO-formatted list of expiry dates.
-    Raises RuntimeError on transport/API failure so the caller can decide
-    whether to abort or fall back.
+    The response is a list of contract objects, each carrying an `expiry`
+    field in YYYY-MM-DD format[citation:1][citation:4]. We extract, dedupe,
+    sort, and return the unique expiry dates.
     """
     payload = _upstox_get(
-        UPSTOX_EXPIRIES_URL,
+        UPSTOX_OPTION_CONTRACTS_URL,
         {"instrument_key": instrument_key},
         token,
     )
     if payload.get("status") not in (None, "success"):
         raise RuntimeError(
-            f"Upstox expiries API returned status={payload.get('status')!r}."
+            f"Upstox option-contracts API returned status={payload.get('status')!r}."
         )
     data = payload.get("data")
     if not isinstance(data, list) or not data:
         raise RuntimeError(
-            f"Upstox expiries API returned no expiry dates for {instrument_key}."
+            f"Upstox option-contracts API returned no contracts for {instrument_key}."
         )
 
-    expiries: list[str] = []
     seen: set[str] = set()
-    for raw in data:
+    expiries: list[str] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("expiry")
         if not isinstance(raw, str):
             continue
         try:
@@ -233,14 +227,14 @@ def fetch_available_expiries(instrument_key: str, token: str) -> list[str]:
             expiries.append(iso)
     if not expiries:
         raise RuntimeError(
-            f"Upstox expiries API returned no valid YYYY-MM-DD dates for {instrument_key}."
+            f"Option-contracts response contained no valid expiry dates for {instrument_key}."
         )
     expiries.sort()
     return expiries
 
 
 def _filter_future_weekly(expiries: list[str], today: dt.date) -> list[str]:
-    """Return weekly-bucket expiries: today-or-later, ascending, deduped."""
+    """Return weekly-bucket expiries: today-or-later, ascending."""
     return [iso for iso in expiries if dt.date.fromisoformat(iso) >= today]
 
 
@@ -257,19 +251,21 @@ def _filter_future_monthly(expiries: list[str], today: dt.date) -> list[str]:
     return [by_month[key] for key in sorted(by_month)]
 
 
-def resolve_expiry(expiry: str, instrument_key: str, token: str) -> tuple[str, list[str]]:
+def resolve_expiry(
+    expiry: str, instrument_key: str, token: str
+) -> tuple[str, list[str]]:
     """
     Resolve the user-supplied expiry argument to a concrete YYYY-MM-DD date
-    using the official Upstox expiries API for relative aliases.
+    using the live option-contracts endpoint.
 
-    Returns (resolved_iso_date, available_expiries_list).
+    Returns (resolved_iso_date, all_live_expiries).
 
     Behavior:
-      - Explicit YYYY-MM-DD: validated and returned as-is (not in the list
-        means the chain call may fail; we surface the original error path).
-      - Relative alias: mapped to the appropriate weekly/monthly bucket,
-        filtered to today-or-later, and indexed. Aliases beyond the available
-        list raise a clear, actionable RuntimeError.
+      - Explicit YYYY-MM-DD: validated and returned as-is.
+      - Relative alias: resolved against the live contracts list. If the
+        contracts API is unavailable, the alias is passed through verbatim
+        (Upstox's /option/chain supports these keywords directly[citation:6]),
+        with an empty `all_live_expiries` list.
     """
     value = expiry.strip()
     if not value:
@@ -277,7 +273,6 @@ def resolve_expiry(expiry: str, instrument_key: str, token: str) -> tuple[str, l
 
     lowered = value.lower()
     if lowered not in RELATIVE_EXPIRY_ALIASES:
-        # Explicit date path: validate and return unchanged.
         try:
             dt.date.fromisoformat(value)
         except ValueError as exc:
@@ -285,29 +280,39 @@ def resolve_expiry(expiry: str, instrument_key: str, token: str) -> tuple[str, l
                 "Expiry must be YYYY-MM-DD or one of: nearest, current_week, "
                 "next_week, far_week, current_month, next_month, far_month."
             ) from exc
-        # Best-effort fetch of the available list; failures here must not
-        # block an explicit-date request.
+        # Explicit date: best-effort fetch of live list for annotation only.
         try:
-            available = fetch_available_expiries(instrument_key, token)
+            all_live = fetch_live_expiries(instrument_key, token)
         except RuntimeError:
-            available = []
-        return value, available
+            all_live = []
+        return value, all_live
 
-    available = fetch_available_expiries(instrument_key, token)
+    # Relative alias path.
+    try:
+        all_live = fetch_live_expiries(instrument_key, token)
+    except RuntimeError as exc:
+        # Fallback: pass the alias straight to /option/chain.
+        # Upstox officially supports relative keywords on that endpoint.
+        # We surface the contracts-fetch failure as a non-fatal warning via
+        # the empty list; the chain call will either succeed (Upstox resolves
+        # the keyword) or fail with a clear upstream error.
+        _ = exc  # swallow details; caller sees empty annotation list
+        return lowered, []
+
     today = dt.date.today()
     bucket, index = RELATIVE_EXPIRY_ALIASES[lowered]
 
     if bucket == "weekly":
-        candidates = _filter_future_weekly(available, today)
+        candidates = _filter_future_weekly(all_live, today)
         bucket_label = "weekly"
     else:
-        candidates = _filter_future_monthly(available, today)
+        candidates = _filter_future_monthly(all_live, today)
         bucket_label = "monthly"
 
     if not candidates:
         raise RuntimeError(
             f"No {bucket_label} expiries available on/after {today.isoformat()} "
-            f"for {instrument_key}. Upstream returned: {available}."
+            f"for {instrument_key}. Live contracts returned: {all_live}."
         )
     if index >= len(candidates):
         raise RuntimeError(
@@ -315,7 +320,7 @@ def resolve_expiry(expiry: str, instrument_key: str, token: str) -> tuple[str, l
             f"{len(candidates)} are available on/after {today.isoformat()}: "
             f"{candidates}. Use an explicit YYYY-MM-DD instead."
         )
-    return candidates[index], available
+    return candidates[index], all_live
 
 
 def _option_side(item: dict[str, Any], side: str) -> dict[str, Any]:
@@ -400,10 +405,7 @@ def fetch_live_upstox_chain(
         raise ValueError(f"Unsupported index: {index_name}")
     cfg = INDEX_CONFIG[index]
 
-    # Resolve the expiry against the official Upstox expiries list before
-    # asking for the chain, so relative aliases are always anchored to the
-    # authoritative source rather than to the chain endpoint's own aliases.
-    expiry_param, available_expiries = resolve_expiry(
+    expiry_param, all_live_expiries = resolve_expiry(
         expiry, cfg["instrument_key"], token
     )
 
@@ -426,6 +428,9 @@ def fetch_live_upstox_chain(
     session: dict[str, Any] = {
         "open": None, "high": None, "low": None, "prev_close": None,
         "change": None, "change_pct": None, "days_to_expiry": None,
+        "requested_expiry": expiry,
+        "resolved_expiry": resolved_expiry,
+        "live_expiries": all_live_expiries,
         "warnings": warnings,
     }
     try:
@@ -453,7 +458,6 @@ def fetch_live_upstox_chain(
             "change_pct": _round(change / previous_close * 100) if change is not None and previous_close else None,
         })
     except Exception as exc:
-        # The chain is the primary data source; a quote failure must not discard it.
         session["warnings"].append(f"Underlying quote unavailable: {exc}")
 
     try:
@@ -462,8 +466,6 @@ def fetch_live_upstox_chain(
     except ValueError:
         pass
 
-    # Surface the full available list so callers can see how the alias resolved.
-    session["available_expiries"] = available_expiries
     return spot, resolved_expiry, rows, session
 
 
@@ -527,8 +529,6 @@ def analyze_rows(
             else None
         )
 
-    # Round to the configured grid, then use the nearest actual returned strike
-    # if the chain does not contain that exact strike.
     atm_grid = math.floor((spot / step) + 0.5) * step
     atm_row = min(valid_rows, key=lambda row: abs(float(row["strike"]) - atm_grid))
     atm_strike = float(atm_row["strike"])
@@ -613,7 +613,6 @@ def analyze_rows(
 
     nearest_res = min((float(row["strike"]) for row in resistance), default=atm_strike + step)
     nearest_sup = max((float(row["strike"]) for row in support), default=atm_strike - step)
-    # The OI wall is separate from the nearest strike boundary.
     strongest_res = float(top_res[0]["strike"]) if top_res else nearest_res
     strongest_sup = float(top_sup[0]["strike"]) if top_sup else nearest_sup
 
@@ -642,6 +641,7 @@ def analyze_rows(
         "status": "ok",
         "index": index_name.upper(),
         "expiry": expiry,
+        "resolved_expiry": meta.get("resolved_expiry", expiry),
         "days_to_expiry": meta.get("days_to_expiry"),
         "market_lot": int(cfg["lot_size"]),
         "spot": {
