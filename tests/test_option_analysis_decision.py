@@ -138,6 +138,18 @@ class FinalDecisionTests(unittest.TestCase):
         self.assertEqual(out["final_decision"]["decision"], "NO_CLEAR_EDGE")
         self.assertEqual(out["final_decision"]["underlying_direction"], "UNAVAILABLE")
 
+
+    def test_unreliable_spot_validation_blocks_directional_decision(self):
+        src = sample()
+        src["spot_validation"]["status"] = "WARNING"
+        src["spot_validation"]["validated"] = False
+        src["spot_validation"]["warnings"] = ["V3 LTP does not match option-chain spot."]
+        out = build_final_decision(src)["final_decision"]
+        self.assertEqual(out["decision"], "NO_CLEAR_EDGE")
+        self.assertEqual(out["underlying_direction"], "UNAVAILABLE")
+        self.assertEqual(out["suggested_option_side"], "NONE")
+        self.assertIn("V3 LTP does not match option-chain spot.", out["risk_notes"])
+
     def test_missing_metrics(self):
         out = build_final_decision(sample(None, None, "Insufficient Data", "Insufficient Data"))
         self.assertEqual(out["final_decision"]["decision"], "NO_CLEAR_EDGE")
