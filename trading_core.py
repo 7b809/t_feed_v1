@@ -22,7 +22,6 @@ LOCAL_INSTRUMENT_SNAPSHOT = os.path.join(LOCAL_RUNTIME_DIR, "isolation_instrumen
 PREOPEN_CLEANUP_MARKER_DIR = os.path.join(LOCAL_RUNTIME_DIR, "preopen_cleanup")
 INSTRUMENTS = {NIFTY_INDEX_KEY: "NIFTY 50"}
 _instruments_lock = threading.RLock()
-_snapshot_lock = threading.Lock()
 _loaded_event_signature = None
 _loaded_event_date = None
 ISOLATION_POLL_SECONDS = max(5, int(os.getenv("ISOLATION_POLL_SECONDS", "30")))
