@@ -14,11 +14,11 @@ from typing import Any
 
 import requests
 
-from algoai.cli.spot_validation import validate_spot_data
-
 REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+from algoai.cli.spot_validation import validate_spot_data
 
 UPSTOX_OPTION_CHAIN_URL = "https://api.upstox.com/v2/option/chain"
 UPSTOX_MARKET_QUOTE_URL = "https://api.upstox.com/v2/market-quote/quotes"
