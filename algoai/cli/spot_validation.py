@@ -109,6 +109,7 @@ def _unavailable(instrument_key: str, warnings: list[str]) -> dict[str, Any]:
             "chain_ltp_matches": None, "chain_previous_close_matches": None,
             "ltp_matches_ohlc_last_price": None, "live_ohlc_valid": None,
             "candle_fresh": None,
+            "ltp_inside_live_ohlc_range": None,
         },
         "warnings": warnings,
     }
