@@ -27,8 +27,14 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, time as dt_time, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from core.live_feed_archive_config import (
+    MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE,
+    MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE,
+)
 
 from core import config
 from core.logger import get_logger
@@ -74,6 +80,8 @@ class LiveFeedService:
         self._generation: int = 0
         self._feed_listeners = []
         self._feed_listener_lock = threading.Lock()
+        self._market_day_cache: str | None = None
+        self._market_day_allowed: bool | None = None
 
     def add_feed_listener(self, callback) -> None:
         """Register a synchronous raw-feed consumer on the shared socket."""
@@ -183,9 +191,60 @@ class LiveFeedService:
             )
 
     # ------------------------------------------------------------------ #
+    # Market-session gate                                                 #
+    # ------------------------------------------------------------------ #
+    def _market_session_open(self) -> bool:
+        """Return True only during the configured weekday, non-holiday feed window."""
+        try:
+            market_tz = ZoneInfo(getattr(config, "MARKET_TIMEZONE", "Asia/Kolkata"))
+        except Exception:
+            market_tz = ZoneInfo("Asia/Kolkata")
+        now = datetime.now(market_tz)
+        start = dt_time(MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE)
+        stop = dt_time(MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE)
+        if now.weekday() >= 5 or not (start <= now.time() < stop):
+            return False
+
+        day_key = now.date().isoformat()
+        if self._market_day_cache != day_key:
+            allowed = True
+            try:
+                from services.market_holiday_service import market_holiday_service
+                holiday = market_holiday_service.get_holiday(day_key)
+                if holiday.get("status") == "error":
+                    logger.warning(
+                        "[live-feed] holiday lookup failed for %s; "
+                        "allowing weekday session: %s",
+                        day_key, holiday.get("error"),
+                    )
+                else:
+                    allowed = not bool(holiday.get("is_holiday"))
+            except Exception:
+                logger.exception(
+                    "[live-feed] holiday lookup unavailable for %s; "
+                    "allowing weekday session", day_key,
+                )
+            self._market_day_cache = day_key
+            self._market_day_allowed = allowed
+        return bool(self._market_day_allowed)
+
+    def is_running(self) -> bool:
+        thread = self._thread
+        return bool(thread and thread.is_alive() and not self._stop.is_set())
+
+    # ------------------------------------------------------------------ #
     # Lifecycle                                                          #
     # ------------------------------------------------------------------ #
     def start(self) -> bool:
+        if not self._market_session_open():
+            logger.info(
+                "[live-feed] idle — outside configured market window "
+                "(weekdays %02d:%02d-%02d:%02d %s)",
+                MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE,
+                MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE,
+                getattr(config, "MARKET_TIMEZONE", "Asia/Kolkata"),
+            )
+            return False
         with self._lifecycle_lock:
             if self._thread and self._thread.is_alive():
                 return True
@@ -280,6 +339,13 @@ class LiveFeedService:
             if key in self._subscribed:
                 return True
             self._subscribed.append(key)
+
+            if not self._market_session_open():
+                logger.info(
+                    "[live-feed] subscription queued while idle: %s",
+                    key,
+                )
+                return True
 
             if (
                 config.LIVE_SR_ENABLED
