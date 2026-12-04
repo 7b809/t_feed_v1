@@ -121,6 +121,9 @@ def _load_selected_global_indexes():
     else:
         records = []
 
+    if isinstance(records, dict):
+        records = list(records.values())
+
     selected = {}
     metadata = {}
     aliases = {
@@ -348,7 +351,9 @@ def get_state():
         key = item["instrument_key"]
         if key.startswith("GLOBAL_INDEX|"):
             item["segment"] = "GLOBAL_INDEX"
-            item["latency"] = GLOBAL_INDEX_METADATA.get(key, {}).get("latency")
+            item["latency"] = GLOBAL_INDEX_METADATA.get(key, {}).get("latency") or (
+                "120 Seconds" if key == GIFT_NIFTY_INDEX_KEY else None
+            )
             item["data_mode"] = "INTRADAY_CANDLES"
         elif key.startswith("GLOBAL_INDICATOR|"):
             item["segment"] = "GLOBAL_INDICATOR"
@@ -358,9 +363,15 @@ def get_state():
         {
             "instrument_key": key,
             "name": name,
-            "latency": GLOBAL_INDEX_METADATA.get(key, {}).get("latency"),
-            "start_time": GLOBAL_INDEX_METADATA.get(key, {}).get("start_time"),
-            "end_time": GLOBAL_INDEX_METADATA.get(key, {}).get("end_time"),
+            "latency": GLOBAL_INDEX_METADATA.get(key, {}).get("latency") or (
+                "120 Seconds" if key == GIFT_NIFTY_INDEX_KEY else None
+            ),
+            "start_time": GLOBAL_INDEX_METADATA.get(key, {}).get("start_time") or (
+                "05:15 IST Mon-Fri" if key == GIFT_NIFTY_INDEX_KEY else None
+            ),
+            "end_time": GLOBAL_INDEX_METADATA.get(key, {}).get("end_time") or (
+                "02:45 IST Saturday" if key == GIFT_NIFTY_INDEX_KEY else None
+            ),
         }
         for key, name in _get_instruments().items()
         if key.startswith("GLOBAL_INDEX|")
