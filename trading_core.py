@@ -767,7 +767,7 @@ def run_once_for_today(force: bool = False):
 
 
 def _initial_load_and_watch_isolation_events():
-    """Use a local event snapshot; consult MongoDB only during 09:00-16:00 IST."""
+    """Poll MongoDB during market hours; outside hours, bootstrap once and use the local snapshot."""
     prepared_date = None
     bootstrapped_date = None
 
@@ -778,8 +778,8 @@ def _initial_load_and_watch_isolation_events():
 
         try:
             if prepared_date != today:
-                # If the app starts after 09:00, retain today's files but remove
-                # older dated files. Full data-tree deletion is pre-open only.
+                # Before 09:00, perform the once-per-day cleanup. At all other
+                # times retain today's data and prune only older dated files.
                 if (now.hour, now.minute) < MARKET_START:
                     _run_preopen_cleanup_once(today)
                 else:
@@ -796,14 +796,9 @@ def _initial_load_and_watch_isolation_events():
                 prepared_date = today
                 preload_today_snapshot()
 
-            if (now.hour, now.minute) < MARKET_START:
-                _set_state(
-                    is_fetching=False,
-                    status_message=f"Pre-market cleanup complete; waiting for 09:00 IST ({today_str})",
-                )
-
-            elif _is_market_hours(now):
-                # One read-only find per polling interval. No Mongo writes.
+            if _is_market_hours(now):
+                # During 09:00-16:00, compare MongoDB with the local snapshot
+                # at the configured interval. MongoDB operations are read-only.
                 database_snapshot = load_isolation_snapshot(today_str)
                 previous_signature = _loaded_event_signature
                 signature_changed = (
@@ -821,32 +816,49 @@ def _initial_load_and_watch_isolation_events():
                     changed_keys = set()
 
                 if bootstrapped_date != today:
-                    # First in-session read always establishes the day's instrument
-                    # universe before the initial Supertrend fetch.
+                    # The first in-session read establishes today's universe
+                    # before the initial Supertrend processing.
                     run_once_for_today(force=False)
                     bootstrapped_date = today
                 elif changed_keys:
-                    # run_once_for_today skips existing per-instrument stores and
-                    # calculates only new/missing instrument keys.
+                    # Existing instrument stores are reused; only new/missing
+                    # instruments are processed.
                     run_once_for_today(force=False)
 
             else:
-                # After 16:00, never query MongoDB. Reuse only today's local cache.
+                # Outside 09:00-16:00, never poll repeatedly. Reuse today's
+                # local event snapshot when present. If the app was started
+                # outside the window and today's snapshot is missing, perform
+                # exactly one successful MongoDB bootstrap read, persist it,
+                # and use it for the rest of the day.
                 if bootstrapped_date != today:
-                    if _loaded_event_date == today_str:
-                        run_once_for_today(force=False)
-                    else:
-                        _set_state(
-                            is_fetching=False,
-                            status_message=(
-                                f"Outside MongoDB read window (09:00-16:00 IST); "
-                                f"using mandatory NIFTY 50 only for {today_str}"
-                            ),
+                    if _loaded_event_date != today_str:
+                        print(
+                            f"  [MONGO] Outside market window; performing one-time "
+                            f"bootstrap read for {today_str}"
                         )
+                        database_snapshot = load_isolation_snapshot(today_str)
+                        _apply_instrument_snapshot(database_snapshot, persist=True)
+                        print(
+                            f"  [MONGO] One-time bootstrap saved: {database_snapshot['event_count']} event(s), "
+                            f"{len(database_snapshot['instruments'])} unique instrument(s)"
+                        )
+                    else:
+                        print(
+                            f"  [CACHE] Outside market window; reusing today's local "
+                            f"event snapshot ({len(_get_instruments())} instrument(s))"
+                        )
+
+                    # Whether the universe came from disk or the one-time
+                    # bootstrap read, process it once so the dashboard is populated.
+                    run_once_for_today(force=False)
                     bootstrapped_date = today
 
         except Exception as exc:
-            message = f"Isolation-event refresh failed; retaining local instrument snapshot: {exc}"
+            # If the one-time outside-hours MongoDB read fails, do not mark the
+            # date bootstrapped. The next interval can retry until a snapshot
+            # is successfully saved; after success, no more outside-hours reads.
+            message = f"Isolation-event refresh/bootstrap failed; retaining local instrument snapshot: {exc}"
             print(f"  [MONGO][WARN] {message}")
             _set_state(is_fetching=False, status_message=message)
 
