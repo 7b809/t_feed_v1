@@ -15,6 +15,8 @@ def _state_payload(state):
         "from_cache": state.get("from_cache", False),
         "is_fetching": state.get("is_fetching", False),
         "status_message": state.get("status_message", ""),
+        "instruments": state.get("instruments", []),
+        "instrument_count": state.get("instrument_count", 0),
     }
 
 
