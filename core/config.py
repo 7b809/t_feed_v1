@@ -261,7 +261,7 @@ VERBOSE_LOG = _bool("VERBOSE_LOG", False)
 # ---------------------------------------------------------------------------
 CLEANUP_REMOVE_FOLDERS = _csv(
     "CLEANUP_REMOVE_FOLDERS",
-    "data,downloads,output,__pycache__,.pytest_cache,htmlcov,test_logs",
+    "downloads,output,__pycache__,.pytest_cache,htmlcov,test_logs",
 )
 
 CLEANUP_RESERVED_FOLDERS = _csv(
