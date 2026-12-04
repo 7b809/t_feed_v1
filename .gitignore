@@ -41,3 +41,5 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+# Runtime market-data artifacts (never commit snapshots)
+data/option_chain_live/
