@@ -10,14 +10,22 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import upstox_client
-from isolation_repository import load_isolation_instruments
+from isolation_repository import load_isolation_snapshot
 
 # ================= Configuration =================
 IST = ZoneInfo("Asia/Kolkata")
-# Rebuilt from today's MongoDB isolation_events; NIFTY spot is always mandatory.
-INSTRUMENTS = {"NSE_INDEX|Nifty 50": "NIFTY 50"}
+MARKET_START = (9, 0)
+MARKET_END = (16, 0)
+NIFTY_INDEX_KEY = "NSE_INDEX|Nifty 50"
+LOCAL_RUNTIME_DIR = ".runtime"
+LOCAL_INSTRUMENT_SNAPSHOT = os.path.join(LOCAL_RUNTIME_DIR, "isolation_instruments.json")
+PREOPEN_CLEANUP_MARKER_DIR = os.path.join(LOCAL_RUNTIME_DIR, "preopen_cleanup")
+INSTRUMENTS = {NIFTY_INDEX_KEY: "NIFTY 50"}
 _instruments_lock = threading.RLock()
-ISOLATION_POLL_SECONDS = max(2, int(os.getenv("ISOLATION_POLL_SECONDS", "5")))
+_snapshot_lock = threading.Lock()
+_loaded_event_signature = None
+_loaded_event_date = None
+ISOLATION_POLL_SECONDS = max(5, int(os.getenv("ISOLATION_POLL_SECONDS", "30")))
 
 ATR_PERIOD = 10
 MULTIPLIER = 3.0
@@ -51,19 +59,95 @@ def _get_instruments():
         return dict(INSTRUMENTS)
 
 
-def refresh_instruments_from_mongo(trade_date):
-    """Replace the active instrument universe with today's isolation event keys."""
-    discovered = load_isolation_instruments(trade_date.strftime("%Y-%m-%d"))
-    if not discovered:
-        discovered = {"NSE_INDEX|Nifty 50": "NIFTY 50"}
+def _is_market_hours(now):
+    current = (now.hour, now.minute)
+    return MARKET_START <= current < MARKET_END
+
+
+def _read_local_instrument_snapshot(trade_date):
+    try:
+        with open(LOCAL_INSTRUMENT_SNAPSHOT, "r", encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+        if snapshot.get("trade_date_ist") != trade_date.strftime("%Y-%m-%d"):
+            return None
+        if not isinstance(snapshot.get("instruments"), dict):
+            return None
+        return snapshot
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        print(f"  [CACHE][WARN] Could not load local instrument snapshot: {exc}")
+        return None
+
+
+def _save_local_instrument_snapshot(snapshot):
+    os.makedirs(LOCAL_RUNTIME_DIR, exist_ok=True)
+    temp_path = LOCAL_INSTRUMENT_SNAPSHOT + ".tmp"
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(snapshot, handle, indent=2, ensure_ascii=False)
+    os.replace(temp_path, LOCAL_INSTRUMENT_SNAPSHOT)
+
+
+def _apply_instrument_snapshot(snapshot, persist=False):
+    global _loaded_event_signature, _loaded_event_date
+    discovered = dict(snapshot.get("instruments") or {})
+    discovered.setdefault(NIFTY_INDEX_KEY, "NIFTY 50")
     with _instruments_lock:
-        previous_keys = set(INSTRUMENTS)
+        previous = dict(INSTRUMENTS)
         INSTRUMENTS.clear()
         INSTRUMENTS.update(discovered)
-        added_keys = set(discovered) - previous_keys
-    if added_keys:
-        print(f"  [MONGO] Added {len(added_keys)} instrument(s): {', '.join(sorted(added_keys))}")
-    return added_keys
+    changed_keys = {
+        key for key in set(previous) | set(discovered)
+        if previous.get(key) != discovered.get(key)
+    }
+    _loaded_event_signature = snapshot.get("signature")
+    _loaded_event_date = snapshot.get("trade_date_ist")
+    if persist:
+        _save_local_instrument_snapshot(snapshot)
+    if changed_keys:
+        print(
+            f"  [INSTRUMENTS] Refreshed local universe: {len(discovered)} instrument(s); "
+            f"{len(changed_keys)} key/name change(s)"
+        )
+    return changed_keys
+
+
+def _reset_instruments_for_date(trade_date):
+    global _loaded_event_signature, _loaded_event_date
+    with _instruments_lock:
+        INSTRUMENTS.clear()
+        INSTRUMENTS[NIFTY_INDEX_KEY] = "NIFTY 50"
+    _loaded_event_signature = None
+    _loaded_event_date = trade_date.strftime("%Y-%m-%d")
+
+
+def _run_preopen_cleanup_once(trade_date):
+    """Delete the previous data tree once per calendar date, strictly before 09:00 IST."""
+    now = datetime.now(IST)
+    if now.date() != trade_date or (now.hour, now.minute) >= MARKET_START:
+        return False
+
+    os.makedirs(PREOPEN_CLEANUP_MARKER_DIR, exist_ok=True)
+    marker = os.path.join(PREOPEN_CLEANUP_MARKER_DIR, trade_date.strftime("%Y-%m-%d") + ".done")
+    if os.path.exists(marker):
+        return False
+
+    if os.path.isdir(DATA_ROOT_DIR):
+        shutil.rmtree(DATA_ROOT_DIR)
+        print(f"  [CLEANUP] Removed previous data tree: {DATA_ROOT_DIR}/")
+    os.makedirs(DATA_ROOT_DIR, exist_ok=True)
+
+    # A prior date's cached event set must never seed today's instruments.
+    try:
+        os.remove(LOCAL_INSTRUMENT_SNAPSHOT)
+    except FileNotFoundError:
+        pass
+
+    with open(marker, "w", encoding="utf-8") as handle:
+        handle.write(now.isoformat())
+    _reset_instruments_for_date(trade_date)
+    print(f"  [CLEANUP] Pre-market cleanup completed for {trade_date}")
+    return True
 
 
 def get_state():
@@ -684,22 +768,89 @@ def run_once_for_today(force: bool = False):
 
 
 def _initial_load_and_watch_isolation_events():
-    """Bootstrap today's dynamic instrument set and poll for newly saved events."""
-    initialized_date = None
+    """Use a local event snapshot; consult MongoDB only during 09:00-16:00 IST."""
+    prepared_date = None
+    bootstrapped_date = None
+
     while True:
-        today = datetime.now(IST).date()
+        now = datetime.now(IST)
+        today = now.date()
+        today_str = today.strftime("%Y-%m-%d")
+
         try:
-            added_keys = refresh_instruments_from_mongo(today)
-            if initialized_date != today:
+            if prepared_date != today:
+                # If the app starts after 09:00, retain today's files but remove
+                # older dated files. Full data-tree deletion is pre-open only.
+                if (now.hour, now.minute) < MARKET_START:
+                    _run_preopen_cleanup_once(today)
+                else:
+                    cleanup_previous_days(today)
+
+                _reset_instruments_for_date(today)
+                local_snapshot = _read_local_instrument_snapshot(today)
+                if local_snapshot:
+                    _apply_instrument_snapshot(local_snapshot, persist=False)
+                    print(
+                        f"  [CACHE] Loaded {len(_get_instruments())} instrument(s) "
+                        f"from local event snapshot for {today_str}"
+                    )
+                prepared_date = today
                 preload_today_snapshot()
-                run_once_for_today(force=False)
-                initialized_date = today
-            elif added_keys:
-                run_once_for_today(force=False)
+
+            if (now.hour, now.minute) < MARKET_START:
+                _set_state(
+                    is_fetching=False,
+                    status_message=f"Pre-market cleanup complete; waiting for 09:00 IST ({today_str})",
+                )
+
+            elif _is_market_hours(now):
+                # One read-only find per polling interval. No Mongo writes.
+                database_snapshot = load_isolation_snapshot(today_str)
+                previous_signature = _loaded_event_signature
+                signature_changed = (
+                    _loaded_event_date != today_str
+                    or database_snapshot.get("signature") != previous_signature
+                )
+
+                if signature_changed:
+                    changed_keys = _apply_instrument_snapshot(database_snapshot, persist=True)
+                    print(
+                        f"  [MONGO] Event snapshot changed: {database_snapshot['event_count']} event(s), "
+                        f"{len(database_snapshot['instruments'])} unique instrument(s)"
+                    )
+                else:
+                    changed_keys = set()
+
+                if bootstrapped_date != today:
+                    # First in-session read always establishes the day's instrument
+                    # universe before the initial Supertrend fetch.
+                    run_once_for_today(force=False)
+                    bootstrapped_date = today
+                elif changed_keys:
+                    # run_once_for_today skips existing per-instrument stores and
+                    # calculates only new/missing instrument keys.
+                    run_once_for_today(force=False)
+
+            else:
+                # After 16:00, never query MongoDB. Reuse only today's local cache.
+                if bootstrapped_date != today:
+                    if _loaded_event_date == today_str:
+                        run_once_for_today(force=False)
+                    else:
+                        _set_state(
+                            is_fetching=False,
+                            status_message=(
+                                f"Outside MongoDB read window (09:00-16:00 IST); "
+                                f"using mandatory NIFTY 50 only for {today_str}"
+                            ),
+                        )
+                    bootstrapped_date = today
+
         except Exception as exc:
-            message = f"Waiting for MongoDB isolation_events: {exc}"
+            message = f"Isolation-event refresh failed; retaining local instrument snapshot: {exc}"
             print(f"  [MONGO][WARN] {message}")
-            _set_state(is_fetching=True, status_message=message)
+            _set_state(is_fetching=False, status_message=message)
+
         time.sleep(ISOLATION_POLL_SECONDS)
 
 
