@@ -274,7 +274,7 @@ class LiveFeedArchiveService:
             record.update(meta)
             record["file_path"] = str(file_path.relative_to(config.PROJECT_ROOT))
             self._dirty.add(instrument_key)
-            self._write_instrument_manifest(path.parent, record)
+            self._write_instrument_manifest(path, record)
 
     def _feed_body(self, feed, kind):
         ff = feed.get("fullFeed") or feed.get("ff") or {}
@@ -333,7 +333,7 @@ class LiveFeedArchiveService:
 
     def _finalize(self, key, state):
         meta = self._metadata.get(key) or {}
-        file_path = self.root / meta.get("file_path", "")
+        file_path = config.PROJECT_ROOT / meta.get("file_path", "")
         if not file_path.name:
             return
         try:
@@ -397,9 +397,19 @@ class LiveFeedArchiveService:
         if folder.name == "live_feed":
             folder = folder.parent
         manifest = folder / "instruments.json"
-        if manifest.exists():
-            return
-        self._atomic_json(manifest, {"instruments": [meta], "created_at": _now().isoformat()})
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
+        except Exception:
+            payload = {}
+        entries = payload.setdefault("instruments", [])
+        key = meta.get("instrument_key") or (meta.get("contract") or {}).get("instrument_key")
+        entries[:] = [
+            item for item in entries
+            if (item.get("instrument_key") or (item.get("contract") or {}).get("instrument_key")) != key
+        ]
+        entries.append(_safe(meta))
+        payload["updated_at"] = _now().isoformat()
+        self._atomic_json(manifest, payload)
 
     @staticmethod
     def _atomic_json(path, payload):
