@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 
 UPSTOX_OPTION_CHAIN_URL = "https://api.upstox.com/v2/option/chain"
 UPSTOX_MARKET_QUOTE_URL = "https://api.upstox.com/v2/market-quote/quotes"
+UPSTOX_EXPIRIES_URL = "https://api.upstox.com/v2/expired-instruments/expiries"
 API_TIMEOUT_SECONDS = 15
 
 INDEX_CONFIG: dict[str, dict[str, Any]] = {
@@ -28,14 +29,19 @@ INDEX_CONFIG: dict[str, dict[str, Any]] = {
     "MIDCPNIFTY": {"instrument_key": "NSE_INDEX|NIFTY MID SELECT", "lot_size": 75, "step": 25},
     "SENSEX": {"instrument_key": "BSE_INDEX|SENSEX", "lot_size": 20, "step": 100},
 }
-RELATIVE_EXPIRIES = {
-    "nearest": "current_week",
-    "current_week": "current_week",
-    "next_week": "next_week",
-    "far_week": "far_week",
-    "current_month": "current_month",
-    "next_month": "next_month",
-    "far_month": "far_month",
+
+# Relative aliases resolved against the official expiry list. Values are
+# (bucket, index_within_bucket) pairs:
+#   - "weekly" buckets every distinct expiry date.
+#   - "monthly" keeps only the last expiry of each calendar month.
+RELATIVE_EXPIRY_ALIASES: dict[str, tuple[str, int]] = {
+    "nearest": ("weekly", 0),
+    "current_week": ("weekly", 0),
+    "next_week": ("weekly", 1),
+    "far_week": ("weekly", 2),
+    "current_month": ("monthly", 0),
+    "next_month": ("monthly", 1),
+    "far_month": ("monthly", 2),
 }
 
 
@@ -52,20 +58,6 @@ def _number(value: Any) -> float | None:
 
 def _round(value: float | None, digits: int = 2) -> float | None:
     return round(value, digits) if value is not None else None
-
-
-def normalize_expiry(expiry: str) -> str:
-    value = expiry.strip().lower()
-    if value in RELATIVE_EXPIRIES:
-        return RELATIVE_EXPIRIES[value]
-    try:
-        dt.date.fromisoformat(value)
-    except ValueError as exc:
-        raise ValueError(
-            "Expiry must be YYYY-MM-DD or one of: nearest, current_week, "
-            "next_week, far_week, current_month, next_month, far_month."
-        ) from exc
-    return value
 
 
 def format_indian_oi(value: float | int | None) -> str | None:
@@ -198,6 +190,134 @@ def _upstox_get(url: str, params: dict[str, str], token: str) -> dict[str, Any]:
     return _decode_json_response(response.content, "API response")
 
 
+# ---------------------------------------------------------------------------
+# Expiry resolution (official /expired-instruments/expiries API)
+# ---------------------------------------------------------------------------
+
+def fetch_available_expiries(instrument_key: str, token: str) -> list[str]:
+    """
+    Fetch the authoritative expiry list for an underlying from
+    GET /v2/expired-instruments/expiries.
+
+    Returns a de-duplicated, ascending, ISO-formatted list of expiry dates.
+    Raises RuntimeError on transport/API failure so the caller can decide
+    whether to abort or fall back.
+    """
+    payload = _upstox_get(
+        UPSTOX_EXPIRIES_URL,
+        {"instrument_key": instrument_key},
+        token,
+    )
+    if payload.get("status") not in (None, "success"):
+        raise RuntimeError(
+            f"Upstox expiries API returned status={payload.get('status')!r}."
+        )
+    data = payload.get("data")
+    if not isinstance(data, list) or not data:
+        raise RuntimeError(
+            f"Upstox expiries API returned no expiry dates for {instrument_key}."
+        )
+
+    expiries: list[str] = []
+    seen: set[str] = set()
+    for raw in data:
+        if not isinstance(raw, str):
+            continue
+        try:
+            parsed = dt.date.fromisoformat(raw.strip())
+        except ValueError:
+            continue
+        iso = parsed.isoformat()
+        if iso not in seen:
+            seen.add(iso)
+            expiries.append(iso)
+    if not expiries:
+        raise RuntimeError(
+            f"Upstox expiries API returned no valid YYYY-MM-DD dates for {instrument_key}."
+        )
+    expiries.sort()
+    return expiries
+
+
+def _filter_future_weekly(expiries: list[str], today: dt.date) -> list[str]:
+    """Return weekly-bucket expiries: today-or-later, ascending, deduped."""
+    return [iso for iso in expiries if dt.date.fromisoformat(iso) >= today]
+
+
+def _filter_future_monthly(expiries: list[str], today: dt.date) -> list[str]:
+    """Return monthly-bucket expiries: the last expiry of each month >= today."""
+    by_month: dict[tuple[int, int], str] = {}
+    for iso in expiries:
+        d = dt.date.fromisoformat(iso)
+        if d < today:
+            continue
+        key = (d.year, d.month)
+        if key not in by_month or iso > by_month[key]:
+            by_month[key] = iso
+    return [by_month[key] for key in sorted(by_month)]
+
+
+def resolve_expiry(expiry: str, instrument_key: str, token: str) -> tuple[str, list[str]]:
+    """
+    Resolve the user-supplied expiry argument to a concrete YYYY-MM-DD date
+    using the official Upstox expiries API for relative aliases.
+
+    Returns (resolved_iso_date, available_expiries_list).
+
+    Behavior:
+      - Explicit YYYY-MM-DD: validated and returned as-is (not in the list
+        means the chain call may fail; we surface the original error path).
+      - Relative alias: mapped to the appropriate weekly/monthly bucket,
+        filtered to today-or-later, and indexed. Aliases beyond the available
+        list raise a clear, actionable RuntimeError.
+    """
+    value = expiry.strip()
+    if not value:
+        raise ValueError("Expiry must not be empty.")
+
+    lowered = value.lower()
+    if lowered not in RELATIVE_EXPIRY_ALIASES:
+        # Explicit date path: validate and return unchanged.
+        try:
+            dt.date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError(
+                "Expiry must be YYYY-MM-DD or one of: nearest, current_week, "
+                "next_week, far_week, current_month, next_month, far_month."
+            ) from exc
+        # Best-effort fetch of the available list; failures here must not
+        # block an explicit-date request.
+        try:
+            available = fetch_available_expiries(instrument_key, token)
+        except RuntimeError:
+            available = []
+        return value, available
+
+    available = fetch_available_expiries(instrument_key, token)
+    today = dt.date.today()
+    bucket, index = RELATIVE_EXPIRY_ALIASES[lowered]
+
+    if bucket == "weekly":
+        candidates = _filter_future_weekly(available, today)
+        bucket_label = "weekly"
+    else:
+        candidates = _filter_future_monthly(available, today)
+        bucket_label = "monthly"
+
+    if not candidates:
+        raise RuntimeError(
+            f"No {bucket_label} expiries available on/after {today.isoformat()} "
+            f"for {instrument_key}. Upstream returned: {available}."
+        )
+    if index >= len(candidates):
+        raise RuntimeError(
+            f"Expiry alias {lowered!r} requested {bucket_label}[{index}] but only "
+            f"{len(candidates)} are available on/after {today.isoformat()}: "
+            f"{candidates}. Use an explicit YYYY-MM-DD instead."
+        )
+    return candidates[index], available
+
+
 def _option_side(item: dict[str, Any], side: str) -> dict[str, Any]:
     option = item.get(side) or {}
     if not isinstance(option, dict):
@@ -279,7 +399,14 @@ def fetch_live_upstox_chain(
     if index not in INDEX_CONFIG:
         raise ValueError(f"Unsupported index: {index_name}")
     cfg = INDEX_CONFIG[index]
-    expiry_param = normalize_expiry(expiry)
+
+    # Resolve the expiry against the official Upstox expiries list before
+    # asking for the chain, so relative aliases are always anchored to the
+    # authoritative source rather than to the chain endpoint's own aliases.
+    expiry_param, available_expiries = resolve_expiry(
+        expiry, cfg["instrument_key"], token
+    )
+
     chain_response = _upstox_get(
         UPSTOX_OPTION_CHAIN_URL,
         {"instrument_key": cfg["instrument_key"], "expiry_date": expiry_param},
@@ -334,6 +461,9 @@ def fetch_live_upstox_chain(
         session["days_to_expiry"] = max((expiry_date - dt.date.today()).days, 0)
     except ValueError:
         pass
+
+    # Surface the full available list so callers can see how the alias resolved.
+    session["available_expiries"] = available_expiries
     return spot, resolved_expiry, rows, session
 
 
@@ -422,7 +552,6 @@ def analyze_rows(
     def level(row: dict[str, Any], side: str) -> dict[str, Any]:
         oi = row.get(f"{side}_oi")
         oi_change = row.get(f"{side}_oi_chg")
-        opposite = row.get("pe_oi" if side == "ce" else "ce_oi")
         return {
             "strike": float(row["strike"]),
             f"{side}_oi": oi,
