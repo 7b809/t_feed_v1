@@ -80,7 +80,17 @@ def _candle_age_seconds(timestamp: Any, now: datetime) -> float | None:
         return None
     # Upstox OHLC quote timestamps are Unix epoch milliseconds.
     candle_time = datetime.fromtimestamp(raw / 1000.0, tz=timezone.utc)
-    return max((now - candle_time).total_seconds(), 0.0)
+    return (now - candle_time).total_seconds()
+
+
+def _price_inside_candle(price: float | None, candle: dict[str, Any] | None) -> bool | None:
+    if price is None or not isinstance(candle, dict):
+        return None
+    low, high = _number(candle.get("low")), _number(candle.get("high"))
+    if low is None or high is None:
+        return None
+    tolerance = max(0.05, abs(price) * LTP_TOLERANCE_PCT / 100.0)
+    return low - tolerance <= price <= high + tolerance
 
 
 def _unavailable(instrument_key: str, warnings: list[str]) -> dict[str, Any]:
@@ -170,7 +180,8 @@ def validate_spot_data(
     ltp_ohlc_match = _close_enough(ltp, ohlc_ltp, LTP_TOLERANCE_PCT)
     ohlc_valid = _valid_ohlc(live_ohlc) if live_ohlc is not None else None
     candle_age = _candle_age_seconds(live_ohlc.get("ts"), current_time) if live_ohlc else None
-    candle_fresh = candle_age is not None and candle_age <= CANDLE_MAX_AGE_SECONDS
+    candle_fresh = candle_age is not None and -30.0 <= candle_age <= CANDLE_MAX_AGE_SECONDS
+    ltp_inside_candle = _price_inside_candle(ltp, live_ohlc)
 
     if chain_ltp_match is False:
         warnings.append("Option-chain spot LTP differs from independent Upstox V3 LTP.")
@@ -189,7 +200,9 @@ def validate_spot_data(
     elif ohlc_valid is None:
         warnings.append("The current one-minute OHLC candle is unavailable or incomplete.")
     if candle_fresh is False:
-        warnings.append("The current one-minute OHLC candle is missing a timestamp or is older than 180 seconds.")
+        warnings.append("The current one-minute OHLC candle is missing a timestamp, is future-dated, or is older than 180 seconds.")
+    if ltp_inside_candle is False:
+        warnings.append("Upstox V3 LTP is outside the current one-minute OHLC high/low range.")
 
     checks = {
         "ltp_available": ltp_available,
@@ -198,6 +211,7 @@ def validate_spot_data(
         "chain_previous_close_matches": chain_close_match,
         "ltp_matches_ohlc_last_price": ltp_ohlc_match,
         "live_ohlc_valid": ohlc_valid,
+        "ltp_inside_live_ohlc_range": ltp_inside_candle,
         "candle_fresh": candle_fresh,
     }
     validated = all(value is True for value in checks.values())
