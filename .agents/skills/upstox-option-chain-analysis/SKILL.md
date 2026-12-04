@@ -121,6 +121,8 @@ Scoring: PCR >= 1.15 contributes +2 bullish; PCR <= 0.75 contributes +2 bearish.
 - Explain PCR and OI positioning as observations, not deterministic direction.
 - Identify strongest returned support/resistance observations and explain that price confirmation is required.
 - Describe ATM premiums, IV and Greeks using only returned values.
+- Interpret heavy near-ATM OI additions using both OI change and option-premium change: rising OI with falling Call/Put premium indicates fresh writing (potential resistance/support respectively); rising OI with rising premium indicates Call/Put buying (bullish/bearish option-premium participation respectively).
+- Treat these OI/price combinations as positioning observations only; they do not guarantee support, resistance or future underlying movement.
 - Mention every relevant `data_quality.warnings` item.
 - If `status` is `error`, explain the error and do not infer market direction.
 - Do not fabricate missing values or claim independent validation of the calculations.
