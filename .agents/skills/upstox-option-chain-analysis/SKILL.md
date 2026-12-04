@@ -26,9 +26,13 @@ Defaults are NIFTY, nearest available expiry and a 12-interval strike window. Th
 
 ## Purpose and safety
 
-Fetches the Upstox v2 put/call option chain and produces a structured analytical snapshot. This skill is strictly **read-only**.
+Fetches the Upstox v2 put/call option chain and produces a structured analytical snapshot. It independently validates underlying spot data with Upstox V3 LTP and one-minute OHLC quotes. This skill is strictly **read-only**.
 
-- Calls only Upstox GET endpoints for option-chain and optional underlying quote data.
+- Calls only Upstox GET endpoints for option-chain and underlying quote validation.
+- Uses `/v3/market-quote/ltp` for independent last price and previous-day close (`cp`).
+- Uses `/v3/market-quote/ohlc?interval=I1` for current and previous one-minute OHLC candles.
+- Compares option-chain spot against V3 LTP, checks previous close, validates OHLC bounds, checks LTP against the candle range, and rejects missing or stale candles (older than 180 seconds).
+- Uses Python `requests` for every HTTP request.
 - Never places, modifies, cancels, or submits orders.
 - Never converts an analytical trigger into an automatic trade.
 - Levels are positioning observations from one snapshot, not guaranteed support/resistance or predictions.
@@ -126,4 +130,5 @@ Scoring: PCR >= 1.15 contributes +2 bullish; PCR <= 0.75 contributes +2 bearish.
 - Mention every relevant `data_quality.warnings` item.
 - If `status` is `error`, explain the error and do not infer market direction.
 - Do not fabricate missing values or claim independent validation of the calculations.
+- Explain `spot_validation.status`: `OK` means every required comparison passed; `WARNING` means quotes disagree or a candle check failed; `UNAVAILABLE` means a required V3 source could not be read. Do not emit a directional final decision unless validation is `OK`.
 - Always state that the skill is read-only and does not place trades.
