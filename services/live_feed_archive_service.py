@@ -58,8 +58,8 @@ def _safe(value):
 def _number(value):
     try:
         result = float(value)
-        return result if result == result else None
-    except (TypeError, ValueError):
+        return result if math.isfinite(result) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -110,6 +110,18 @@ class LiveFeedArchiveService:
         self._stop.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=8)
+        # Stop the shared socket before touching working archive state so
+        # no listener callback can race the final flush/finalization.
+        if live_feed_service.is_running():
+            live_feed_service.stop()
+        now = _now()
+        if (
+            self._is_market_day(now.date())
+            and now.time() >= dt_time(
+                MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE
+            )
+        ):
+            self.finalize_session()
         self.flush(force=True)
 
     def configuration(self):
@@ -582,8 +594,9 @@ class LiveFeedArchiveService:
             self._last_flush = time.monotonic()
 
     def _restore_working_state(self):
-        # State files are intentionally restored only for the current
-        # session date; prior days remain immutable history.
+        # Restore today's working state. If the process missed its
+        # market-close callback, finalize an older session's last I1 minute
+        # idempotently before leaving that session's archive untouched.
         state_files = list(self.root.glob("option_chain/*/*/live_feed/*.state.json"))
         state_files += list(self.root.glob("index/*/*.state.json"))
         for file_path in state_files:
