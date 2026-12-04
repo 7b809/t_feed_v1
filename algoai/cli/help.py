@@ -1,6 +1,7 @@
 """Custom ALGOAI help output."""
 from algoai import __version__
 
+
 def print_help() -> int:
     print(f"""ALGOAI CLI v{__version__}
 Usage:
@@ -13,6 +14,7 @@ Usage:
   algoai skills --search <query>
   algoai skills --json
   algoai run [run-options] <skill-name> [extra context...]
+  algoai run [run-options] "<natural-language task>"
   algoai [run-options] --prompt "<prompt>"
   algoai [run-options] "<prompt>"
 
@@ -21,7 +23,7 @@ Run options:
   --skip-permissions      Bypass AGY approval prompts (not trade authorization).
   --allow-write           Explicitly permit a write-capable skill.
   --output-format FMT     AGY transport protocol: text, json, or stream-json.
-  --result-format FMT     Skill result: text or validated json (default: text).
+  --result-format FMT     Named-skill result: text or validated json (default: text).
   --script-args-json JSON JSON array of strings passed to a declared direct-Python handler.
   --env-file PATH         Environment file (default: project .env).
   -y, --elapsed-log       Show elapsed-time progress.
@@ -34,7 +36,16 @@ Examples:
   algoai run upstox-orders-fetch --result-format json --script-args-json '[ "--kind", "all" ]'
   algoai run upstox-portfolio --result-format json --script-args-json '[ "--kind", "holdings" ]'
   algoai run upstox-margin --result-format json --script-args-json '[ "--kind", "brokerage", "--instrument", "NSE_EQ|<ISIN>", "--quantity", "1", "--transaction-type", "BUY", "--product", "D", "--price", "100" ]'
+  algoai run "Analyse NIFTY option chain for current week and explain the JSON"
   algoai --skip-permissions --prompt "Existing free-form prompt"
+
+Natural-language run:
+  If the first argument after 'run' is not an installed skill name, AlgoAI treats
+  the complete text as a task and routes it through AGY with the installed skill
+  catalogue. Option-chain requests are recognized and executed by the native
+  read-only Python handler; AGY then explains the validated JSON.
+  For AI explanation plus JSON, leave --result-format at its default 'text'.
+  Use a named skill with --result-format json when you need raw validated JSON only.
 
 JSON mode:
   Available only for skills declaring execution: direct-python, script and result_schema.
