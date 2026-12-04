@@ -208,23 +208,40 @@ class DailyBackupService:
     def _upload_and_verify(
         self, mega: "Mega", archive: Path, folder_id: str, filename: str, size: int
     ) -> tuple[str | None, str]:
-        # A same-date retry replaces only the same date's archive. Other dates
-        # are never enumerated for deletion or modified.
-        old = self._find_remote_file(mega.get_files(), folder_id, filename)
-        if old:
-            self._remove_remote_file(mega, old[0])
+        # Preserve an existing same-date archive until the replacement has
+        # been uploaded and verified. MEGA permits duplicate names; identify
+        # the newly-created node by its handle, then retire old same-date nodes.
+        before = mega.get_files()
+        old_handles = {
+            handle for handle, node in before.items()
+            if node.get("p") == folder_id and node.get("t") == 0
+            and (node.get("a") or {}).get("n") == filename
+        }
 
         mega.upload(str(archive), dest=folder_id, dest_filename=filename)
         files = mega.get_files()
-        found = self._find_remote_file(files, folder_id, filename)
-        if not found:
-            raise RuntimeError(f"MEGA verification failed: {filename} not found")
-        handle, node = found
+        candidates = [
+            (handle, node) for handle, node in files.items()
+            if node.get("p") == folder_id and node.get("t") == 0
+            and (node.get("a") or {}).get("n") == filename
+            and int(node.get("s") or 0) == size
+            and (not old_handles or handle not in old_handles)
+        ]
+        if not candidates:
+            raise RuntimeError(
+                f"MEGA verification failed for {filename}: newly uploaded "
+                "node with matching filename and size was not found"
+            )
+        handle, node = candidates[-1]
         remote_size = int(node.get("s") or 0)
         if remote_size != size:
             raise RuntimeError(
                 f"MEGA size mismatch for {filename}: local={size}, remote={remote_size}"
             )
+        # Only now is it safe to remove previous versions for this date.
+        for old_handle in old_handles:
+            if old_handle != handle:
+                self._remove_remote_file(mega, old_handle)
         link = None
         try:
             link = mega.get_link((handle, node))
