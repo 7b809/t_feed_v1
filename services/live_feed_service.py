@@ -237,6 +237,9 @@ class LiveFeedService:
     # ------------------------------------------------------------------ #
     def start(self) -> bool:
         if not self._market_session_open():
+            if self.is_running():
+                logger.info("[live-feed] outside market window; stopping active feed")
+                self.stop()
             logger.info(
                 "[live-feed] idle — outside configured market window "
                 "(weekdays %02d:%02d-%02d:%02d %s)",
