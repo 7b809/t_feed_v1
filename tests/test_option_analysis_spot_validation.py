@@ -69,6 +69,13 @@ class SpotValidationTests(unittest.TestCase):
         self.assertFalse(result["validated"])
         self.assertFalse(result["checks"]["chain_ltp_matches"])
 
+
+    def test_missing_legacy_previous_close_does_not_override_v3_close(self):
+        result = self.run_validation(chain_close=None)
+        self.assertEqual(result["status"], "OK")
+        self.assertTrue(result["validated"])
+        self.assertIsNone(result["checks"]["chain_previous_close_matches"])
+
     def test_stale_one_minute_candle_blocks_validation(self):
         result = self.run_validation(age=240)
         self.assertEqual(result["status"], "WARNING")
