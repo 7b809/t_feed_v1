@@ -1,4 +1,4 @@
-"""Deterministic, auditable directional assessment from validated option-chain JSON."""
+""""Deterministic, auditable directional assessment from validated option-chain JSON."""
 from __future__ import annotations
 from typing import Any
 
@@ -14,6 +14,15 @@ def _num(value: Any) -> float | None:
         return None
     result = float(value)
     return result if result == result and abs(result) != float("inf") else None
+
+
+def _calculated_spot_change(spot: dict[str, Any]) -> float | None:
+    """Calculate session change only from valid LTP and positive previous close."""
+    ltp = _num(spot.get("ltp"))
+    previous_close = _num(spot.get("prev_close"))
+    if ltp is None or previous_close is None or previous_close <= 0:
+        return None
+    return (ltp - previous_close) / previous_close * 100.0
 
 
 def _empty(reason: str) -> dict[str, Any]:
@@ -63,24 +72,33 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
         evidence.append({"indicator": "PCR", "signal": pcr_signal, "value": pcr, "explanation": pcr_explain})
 
     spot = source.get("spot") if isinstance(source.get("spot"), dict) else {}
-    change = _num(spot.get("change_pct"))
+    provider_change = _num(spot.get("change_pct"))
+    change = _calculated_spot_change(spot)
     price_signal = "UNAVAILABLE" if change is None else "BULLISH" if change >= SPOT_CHANGE_THRESHOLD_PCT else "BEARISH" if change <= -SPOT_CHANGE_THRESHOLD_PCT else "NEUTRAL"
     if price_signal == "BULLISH": bull += 2; groups += 1
     if price_signal == "BEARISH": bear += 2; groups += 1
-    price_explain = (f"Underlying session change {change:.3f}% meets the bullish threshold."
-                     if change is not None and price_signal == "BULLISH"
-                     else f"Underlying session change {change:.3f}% meets the bearish threshold."
-                     if change is not None and price_signal == "BEARISH"
-                     else "Underlying session change is unavailable or inside the neutral band; no score added.")
+    if change is None:
+        price_explain = "Underlying session change is unavailable: valid spot LTP and positive previous close are required; no score added."
+    elif price_signal == "BULLISH":
+        price_explain = f"Calculated underlying session change {change:.3f}% meets the bullish threshold."
+    elif price_signal == "BEARISH":
+        price_explain = f"Calculated underlying session change {change:.3f}% meets the bearish threshold."
+    else:
+        price_explain = f"Calculated underlying session change {change:.3f}% is inside the neutral band; no score added."
+    discrepancy = change - provider_change if change is not None and provider_change is not None else None
     calculations.append({
         "indicator": "UNDERLYING_SESSION_CHANGE",
         "formula": "(spot_ltp - previous_close) / previous_close * 100",
-        "inputs": {"spot_ltp": spot.get("ltp"), "previous_close": spot.get("prev_close")},
+        "inputs": {"spot_ltp": spot.get("ltp"), "previous_close": spot.get("prev_close"),
+                   "provider_change_pct": provider_change},
+        "provider_comparison": {"provider_change_pct": provider_change,
+                                "calculated_minus_provider_pct_points": discrepancy},
         "thresholds": {"bullish_gte_pct": SPOT_CHANGE_THRESHOLD_PCT, "bearish_lte_pct": -SPOT_CHANGE_THRESHOLD_PCT},
         "result_pct": change, "signal": price_signal, "explanation": price_explain,
         "score_contribution": {"bullish": 2 if price_signal == "BULLISH" else 0, "bearish": 2 if price_signal == "BEARISH" else 0}})
     if price_signal in ("BULLISH", "BEARISH"):
-        evidence.append({"indicator": "UNDERLYING_SESSION_CHANGE", "signal": price_signal, "value_pct": change, "explanation": price_explain})
+        evidence.append({"indicator": "UNDERLYING_SESSION_CHANGE", "signal": price_signal, "value_pct": change,
+                         "provider_change_pct": provider_change, "explanation": price_explain})
 
     rows = source.get("buildup_summary")
     cc = {"BULLISH": 0, "BEARISH": 0, "UNAVAILABLE": 0}
@@ -128,6 +146,10 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
         "Thresholds are heuristics, not calibrated probabilities or a backtested win rate.",
         "This report is read-only analysis, not an order instruction.",
     ] + [str(w) for w in quality.get("warnings", [])]
+    if change is None:
+        risk.append("Underlying session-change scoring was skipped because spot LTP or positive previous close was unavailable/invalid.")
+    if discrepancy is not None and abs(discrepancy) >= 0.01:
+        risk.append(f"Provider change_pct differs from the LTP/previous-close calculation by {discrepancy:+.3f} percentage points; scoring uses the calculated value.")
     total_rows = _num(coverage.get("total_rows")) or 0
     if total_rows:
         risk.append(f"OI-change coverage: Call {int(_num(coverage.get('call_rows')) or 0)}/{int(total_rows)}; Put {int(_num(coverage.get('put_rows')) or 0)}/{int(total_rows)} rows.")
@@ -145,7 +167,7 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
             "score_margin": margin, "directional_evidence_groups": groups, "calculations": calculations,
             "supporting_evidence": support, "contradicting_evidence": oppose,
             "invalidation_conditions": invalidation, "risk_notes": risk,
-            "context": {"pcr": pcr, "spot_change_pct": change,
+            "context": {"pcr": pcr, "spot_change_pct": change, "provider_spot_change_pct": provider_change,
                         "call_oi_change": totals.get("call_oi_change"), "put_oi_change": totals.get("put_oi_change"),
                         "support_levels": levels.get("support_strikes", []), "resistance_levels": levels.get("resistance_strikes", []),
                         "atm_greeks": source.get("greeks"), "data_quality": quality}},
