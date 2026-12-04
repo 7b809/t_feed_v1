@@ -42,20 +42,14 @@ Contract (returned dict — always returned, never raises):
         "raw": dict,
     }
 
-Token acquisition order (first that yields a non-empty string wins):
-    1. A shared token service — probed at:
-         services.token_service.get_access_token
-         services.upstox_auth_service.get_access_token
-         core.upstox_auth.get_access_token
-         upstox_services.auth.get_access_token
-       (adjust the probe list once the exact module is confirmed; this file
-        intentionally tries several so it does not hard-couple to one layout).
-    2. Environment variables UPSTOX_ACCESS_TOKEN, then UPSTOX_TOKEN.
-    3. A token file at UPSTOX_TOKEN_FILE (default data/upstox_token.txt).
+Token acquisition:
+    The shared services.token_service.token_service provider is used
+    exclusively. It reads the configured MongoDB token document and uses
+    the same in-process cache as the live feed.
 
-If none is available the function returns api_status="no_token" with a zero
-filled_quantity. The caller (sandbox_execution_service._handle_entry) is
-expected to translate that into a pause + alert.
+If no token is available the function returns api_status="no_token" with a
+zero filled_quantity. The caller (sandbox_execution_service._handle_entry)
+is expected to translate that into a pause + alert.
 
 Note for the next session:
     _wait_for_fill() in services/sandbox_execution_service.py currently only
@@ -69,15 +63,16 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Optional
+from typing import Any
 
 import requests
+
+from services.token_service import token_service
 
 logger = logging.getLogger(__name__)
 
 UPSTOX_BASE_URL   = os.getenv("UPSTOX_BASE_URL", "https://api.upstox.com").rstrip("/")
 ORDER_DETAILS_PATH = "/v2/order/details"
-UPSTOX_TOKEN_FILE = os.getenv("UPSTOX_TOKEN_FILE", "data/upstox_token.txt")
 DEFAULT_TIMEOUT_S = 8.0
 
 
@@ -85,46 +80,10 @@ DEFAULT_TIMEOUT_S = 8.0
 # Token acquisition
 # ---------------------------------------------------------------------------
 
-# Candidate accessors, tried in order. Keep this list short — if the project
-# standardises on one module later, prune the rest.
-_TOKEN_SERVICE_CANDIDATES: tuple[tuple[str, str], ...] = (
-    ("services.token_service", "get_access_token"),
-    ("services.upstox_auth_service", "get_access_token"),
-    ("core.upstox_auth", "get_access_token"),
-    ("upstox_services.auth", "get_access_token"),
-)
-
-
-def _get_access_token() -> Optional[str]:
-    # 1. Shared token service.
-    for mod_path, attr in _TOKEN_SERVICE_CANDIDATES:
-        try:
-            mod = __import__(mod_path, fromlist=[attr])
-            fn = getattr(mod, attr, None)
-            if callable(fn):
-                tok = fn()
-                if tok and str(tok).strip():
-                    return str(tok).strip()
-        except Exception:
-            continue
-
-    # 2. Environment.
-    for name in ("UPSTOX_ACCESS_TOKEN", "UPSTOX_TOKEN"):
-        v = os.getenv(name)
-        if v and v.strip():
-            return v.strip()
-
-    # 3. Token file.
-    try:
-        if os.path.exists(UPSTOX_TOKEN_FILE):
-            with open(UPSTOX_TOKEN_FILE, "r", encoding="utf-8") as f:
-                tok = f.read().strip()
-            if tok:
-                return tok
-    except Exception as e:
-        logger.debug(f"[get_order_details] token file read failed: {e}")
-
-    return None
+def _get_access_token() -> str | None:
+    """Use the exact shared MongoDB-backed token provider as the live feed."""
+    token = token_service.get_access_token()
+    return str(token).strip() if token else None
 
 
 # ---------------------------------------------------------------------------
