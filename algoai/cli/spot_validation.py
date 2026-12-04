@@ -222,14 +222,15 @@ def validate_spot_data(
         "ltp_inside_live_ohlc_range": ltp_inside_candle,
         "candle_fresh": candle_fresh,
     }
-    # A missing legacy V2 previous-close field is a skipped comparison, not
-    # proof that the independent V3 LTP/candle data is bad. If V2 supplied it,
-    # however, a mismatch must fail validation.
+    # V3 LTP's cp is the independent previous-day-close reference used for
+    # session-change calculations. The legacy option-chain previous-close
+    # field is diagnostic only: it may be absent or incorrectly mapped (for
+    # example, equal to the current LTP). Preserve that discrepancy as a
+    # warning, but do not discard otherwise-consistent V3 LTP + I1 OHLC data.
     validated = (
         ltp_available
         and previous_close_available
         and chain_ltp_match is True
-        and chain_close_match is not False
         and ltp_ohlc_match is True
         and ohlc_valid is True
         and ltp_inside_candle is True
