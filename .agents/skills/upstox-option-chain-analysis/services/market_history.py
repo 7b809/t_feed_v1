@@ -50,10 +50,11 @@ def event_radar(collection: Any, *, index: str | None = None, window_hours: int 
             continue
         if event.get("status") in {"cancelled", "postponed"}:
             continue
-        if scheduled < current:
-            past.append(event)
-        elif (scheduled - current).total_seconds() <= 15 * 60 and event.get("status") == "occurred":
+        distance_seconds = (scheduled - current).total_seconds()
+        if abs(distance_seconds) <= 15 * 60 and event.get("status") in {"scheduled", "occurred"}:
             live.append(event)
+        elif distance_seconds < 0:
+            past.append(event)
         else:
             future.append(event)
     past.sort(key=lambda item: item.get("scheduled_at", ""), reverse=True)
@@ -63,3 +64,20 @@ def event_radar(collection: Any, *, index: str | None = None, window_hours: int 
 
 def event_by_id(collection: Any, event_id: str) -> dict[str, Any] | None:
     return collection.find_one({"event_id": event_id})
+
+
+def snapshots_near_event(collection: Any, index: str, scheduled_at: Any,
+                         *, hours: int = 72, limit: int = 120) -> list[dict[str, Any]]:
+    """Return snapshots within a bounded window around an event's scheduled time."""
+    event_time = _parse_time(scheduled_at)
+    if event_time is None:
+        return []
+    radius = timedelta(hours=max(1, min(int(hours), 24 * 14)))
+    candidates = snapshot_history(collection, index, None, max(1, min(int(limit), 500)))
+    selected = []
+    for snapshot in candidates:
+        captured = _parse_time(snapshot.get("captured_at"))
+        if captured is not None and event_time - radius <= captured <= event_time + radius:
+            selected.append(snapshot)
+    selected.sort(key=lambda item: item.get("captured_at", ""))
+    return selected
