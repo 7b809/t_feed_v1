@@ -14,6 +14,8 @@ from typing import Any
 
 import requests
 
+from algoai.cli.spot_validation import validate_spot_data
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -499,6 +501,13 @@ def fetch_live_upstox_chain(
     except ValueError:
         pass
 
+    # Independent V3 quote validation is best-effort: preserve the option-chain
+    # result, but expose any missing or inconsistent reference data explicitly.
+    session["spot_validation"] = validate_spot_data(
+        cfg["instrument_key"], spot, session, token
+    )
+    session["warnings"].extend(session["spot_validation"].get("warnings", []))
+
     return spot, resolved_expiry, rows, session
 
 
@@ -666,6 +675,14 @@ def analyze_rows(
         bias = f"Aggregate PCR {overall_pcr:.2f} is in the configured balanced zone; range-bound interpretation needs price confirmation."
 
     warnings = list(meta.get("warnings") or [])
+    spot_validation = meta.get("spot_validation")
+    if not isinstance(spot_validation, dict):
+        spot_validation = {
+            "status": "UNAVAILABLE", "validated": False,
+            "instrument_key": cfg["instrument_key"],
+            "sources": {}, "calculated": {}, "checks": {},
+            "warnings": ["Independent Upstox V3 spot validation was not supplied."],
+        }
     if any(row.get("ce_oi_chg") is None or row.get("pe_oi_chg") is None for row in valid_rows):
         warnings.append("Some prev_oi values are missing; OI-change totals and buildup labels may be incomplete.")
     if any(row.get("ce_ltp_chg") is None or row.get("pe_ltp_chg") is None for row in valid_rows):
@@ -729,6 +746,7 @@ def analyze_rows(
             "squeeze_notes": squeeze_notes,
             "bias_summary": bias,
         },
+        "spot_validation": spot_validation,
         "data_quality": {
             "valid_strike_count": len(valid_rows),
             "analyzed_strike_count": len(filtered),
@@ -751,6 +769,12 @@ def _error_payload(index_name: str, expiry: str, message: str) -> dict[str, Any]
         "greeks": {"atm_call": {}, "atm_put": {}, "near_atm_call_oi_weighted_iv": None, "near_atm_put_oi_weighted_iv": None},
         "market_bias": {"direction": "unavailable", "summary": "Analysis failed; inspect error field."},
         "triggers": {"upside_breakout": "Unavailable.", "downside_breakdown": "Unavailable.", "squeeze_notes": [], "bias_summary": "Analysis failed; inspect error field."},
+        "spot_validation": {
+            "status": "UNAVAILABLE", "validated": False,
+            "instrument_key": INDEX_CONFIG.get(index_name.upper(), INDEX_CONFIG["NIFTY"])["instrument_key"],
+            "sources": {}, "calculated": {}, "checks": {},
+            "warnings": ["Spot validation was skipped because option-chain fetching failed."],
+        },
         "data_quality": {"valid_strike_count": 0, "analyzed_strike_count": 0, "warnings": []},
         "error": message,
     }
