@@ -31,11 +31,17 @@ def api_state():
 
 @app.route("/api/refresh", methods=["POST"])
 def api_refresh():
-    force = bool(request.args.get("force", "false").lower() in ("1", "true", "yes"))
+    force = request.args.get("force", "false").lower() in ("1", "true", "yes")
     state = trading_core.run_once_for_today(force=force)
     return jsonify(_state_payload(state))
 
 
+# Gunicorn imports this module and does not execute the __main__ block.
+# Start the daily snapshot preload/fetch during application import so the
+# deployed dashboard does not remain in its initial empty state.
+# Procfile intentionally configures one worker to avoid duplicate startup jobs.
+_initial_load_thread = trading_core.start_initial_load()
+
+
 if __name__ == "__main__":
-    trading_core.start_initial_load()
     app.run(host="0.0.0.0", port=5000, debug=False, use_reloader=False)
