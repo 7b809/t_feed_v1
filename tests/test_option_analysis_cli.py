@@ -17,8 +17,8 @@ class OptionAnalysisAliasTests(unittest.TestCase):
             skill_dir.mkdir(parents=True)
             (skill_dir / "SKILL.md").write_text(
                 "---\n"
-                "name: upstox-option-chain-analysis\n"
-                "aliases: option-analysis\n"
+                "name: option-analysis\n"
+                "aliases: upstox-option-chain-analysis\n"
                 "description: Read-only option chain\n"
                 "category: Market Analysis\n"
                 "access: read-only\n"
@@ -27,8 +27,10 @@ class OptionAnalysisAliasTests(unittest.TestCase):
             )
             skills = discover_skills([root])
             self.assertEqual(len(skills), 1)
-            self.assertEqual(skills[0].aliases, ("option-analysis",))
+            self.assertEqual(skills[0].name, "option-analysis")
+            self.assertEqual(skills[0].aliases, ("upstox-option-chain-analysis",))
             self.assertIs(find_skill(skills, "option-analysis"), skills[0])
+            self.assertIs(find_skill(skills, "upstox-option-chain-analysis"), skills[0])
 
     def test_named_command_parses_option_analysis_defaults_and_overrides(self):
         defaults = parse_args(["run", "option-analysis"])
@@ -53,8 +55,8 @@ class OptionAnalysisAliasTests(unittest.TestCase):
             (skill_dir / "scripts" / "handler.py").write_text("# handler", encoding="utf-8")
             (skill_dir / "schemas" / "result.json").write_text("{}", encoding="utf-8")
             skill = SkillMeta(
-                name="upstox-option-chain-analysis",
-                aliases=("option-analysis",),
+                name="option-analysis",
+                aliases=("upstox-option-chain-analysis",),
                 description="Read-only option chain",
                 category="Market Analysis",
                 access="read-only",
@@ -95,8 +97,8 @@ class OptionAnalysisAliasTests(unittest.TestCase):
 
     def test_option_analysis_is_always_read_only(self):
         skill = SkillMeta(
-            name="upstox-option-chain-analysis",
-            aliases=("option-analysis",),
+            name="option-analysis",
+            aliases=("upstox-option-chain-analysis",),
             description="Read-only option chain",
             category="Market Analysis",
             access="write-capable",

@@ -87,9 +87,10 @@ order placement, modification, cancellation, or other trading actions.
 
 ## Predefined option-analysis skill
 
-The existing `upstox-option-chain-analysis` skill is registered with the CLI alias
-`option-analysis`. The alias appears in `algoai skills`, can be searched with
-`algoai skills --search option-analysis`, and resolves to the same SKILL.md,
+The option-chain skill is registered under the primary name `option-analysis`.
+The legacy name `upstox-option-chain-analysis` remains a supported alias. The
+primary name appears in `algoai skills`, can be searched with
+`algoai skills --search option-analysis`, and resolves to the existing SKILL.md,
 Python handler and JSON schema. No duplicate handler or token manager is created.
 
 Examples:

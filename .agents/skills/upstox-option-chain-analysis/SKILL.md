@@ -1,6 +1,6 @@
 ---
-name: upstox-option-chain-analysis
-aliases: option-analysis
+name: option-analysis
+aliases: upstox-option-chain-analysis
 description: Read-only live Upstox index option-chain analysis for NIFTY, BANKNIFTY, MIDCPNIFTY and SENSEX, including PCR, OI buildup, support/resistance observations, ATM premiums, IV, Greeks and trigger levels.
 category: Market Analysis
 access: read-only
@@ -11,7 +11,7 @@ result_schema: schemas/result.schema.json
 
 # Upstox Option Chain Analysis
 
-CLI alias: `option-analysis`.
+Primary CLI skill name: `option-analysis`. The legacy name `upstox-option-chain-analysis` remains a supported alias.
 
 Use the short predefined command for routine analysis:
 
