@@ -43,6 +43,7 @@ Optional:
 - `LIVE_INDEX` (default `NIFTY`)
 - `LIVE_EXPIRY` (default `nearest`)
 - `LIVE_SNAPSHOT_DIR` (default `data/option_chain_live` under repository root)
+- `MARKET_EVENT_REFRESH_EVERY_MINUTES` (default `5`; configured event feeds are refreshed on this minute cadence, while market snapshots continue every collector run)
 - `MARKET_EVENT_FEEDS_JSON` (optional JSON array of explicitly approved HTTPS JSON feed URLs)
 
 Feed configuration shape (replace with an actual approved provider URL and its documented contract; this example is a placeholder, not a live source):
