@@ -57,9 +57,9 @@ def event_radar(collection: Any, *, index: str | None = None, window_hours: int 
             past.append(event)
         else:
             future.append(event)
-    past.sort(key=lambda item: item.get("scheduled_at", ""), reverse=True)
-    live.sort(key=lambda item: item.get("scheduled_at", ""))
-    future.sort(key=lambda item: item.get("scheduled_at", ""))
+    past.sort(key=lambda item: _parse_time(item.get("scheduled_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    live.sort(key=lambda item: _parse_time(item.get("scheduled_at")) or datetime.min.replace(tzinfo=timezone.utc))
+    future.sort(key=lambda item: _parse_time(item.get("scheduled_at")) or datetime.min.replace(tzinfo=timezone.utc))
     return {"past": past, "live": live, "future": future}
 
 def event_by_id(collection: Any, event_id: str) -> dict[str, Any] | None:
