@@ -396,6 +396,10 @@ class LiveFeedService:
                 logger.info("Subscribed on demand: %s", key)
                 return True
             except Exception:
+                # Do not leave a failed key marked as subscribed: archive
+                # selection retries must be able to attempt it again.
+                if key in self._subscribed:
+                    self._subscribed.remove(key)
                 logger.exception("Streamer.subscribe failed for %s", key)
                 return False
 
