@@ -57,3 +57,15 @@ Only compare snapshots when index, instrument key, expiry and exact strike-range
 - The event feed contract requires source-provided event and publication timestamps. Unsupported feed formats must be adapted explicitly rather than silently guessed.
 - The first archiver stores one snapshot per invocation. Scheduling/recurring collection is a separate deployment step.
 - This phase archives option-chain and spot snapshots; it does not yet produce event/chain causality claims or alter `CALL_BIAS`/`PUT_BIAS` scoring.
+
+## 5. Unit tests
+
+Run the new isolated tests from the repository root:
+
+```bash
+python -m unittest discover \
+  -s .agents/skills/upstox-option-chain-analysis/tests \
+  -p 'test_*.py' -v
+```
+
+The tests use in-memory collection doubles; they do not call Upstox or MongoDB.
