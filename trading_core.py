@@ -5,11 +5,13 @@ import re
 import shutil
 import threading
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import upstox_client
 
 # ================= Configuration =================
+IST = ZoneInfo("Asia/Kolkata")
 INSTRUMENTS = {
     "NSE_FO|42743": "NIFTY 25550  CE 08 DEC 26",
     "NSE_FO|42744": "NIFTY 25550  PE 08 DEC 26",
@@ -474,7 +476,7 @@ def _publish_bundle(bundle, display_path, from_cache, status_message, is_fetchin
 
 def preload_today_snapshot():
     """Load today's saved per-instrument snapshots from data/<folder>/ before serving requests."""
-    now = datetime.now()
+    now = datetime.now(IST)
     cycle_date = now.date()
     today_str = cycle_date.strftime("%Y-%m-%d")
     display_path = os.path.join(DATA_ROOT_DIR, "<instrument_folder>", f"signals_{today_str}.json")
