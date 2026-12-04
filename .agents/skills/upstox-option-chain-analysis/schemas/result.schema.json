@@ -10,6 +10,7 @@
     "days_to_expiry",
     "market_lot",
     "spot",
+    "spot_validation",
     "metrics",
     "option_totals",
     "levels",
@@ -97,6 +98,19 @@
             "null"
           ]
         }
+      }
+    },
+    "spot_validation": {
+      "type": "object",
+      "required": ["status", "validated", "instrument_key", "sources", "calculated", "checks", "warnings"],
+      "properties": {
+        "status": {"enum": ["OK", "WARNING", "UNAVAILABLE"]},
+        "validated": {"type": "boolean"},
+        "instrument_key": {"type": "string"},
+        "sources": {"type": "object"},
+        "calculated": {"type": "object"},
+        "checks": {"type": "object"},
+        "warnings": {"type": "array", "items": {"type": "string"}}
       }
     },
     "metrics": {
