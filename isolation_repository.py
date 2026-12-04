@@ -65,11 +65,20 @@ def _index_display_name(key: str) -> str:
     return name.upper()
 
 
-def load_isolation_instruments(trade_date_ist: str) -> dict[str, str]:
-    """Resolve NIFTY spot, CE/PE legs, trigger index and trigger option keys."""
+def load_isolation_snapshot(trade_date_ist: str) -> dict[str, Any]:
+    """Read today's isolation events once and return a deterministic event signature.
+
+    This function is read-only: it performs a MongoDB find and never mutates the
+    collection. The caller decides whether the returned snapshot differs from
+    its locally persisted copy.
+    """
+    import hashlib
+    import json
+
     instruments: dict[str, str] = {NIFTY_INDEX_KEY: "NIFTY 50"}
     collection = _get_collection()
     projection = {
+        "_id": 1,
         "instrument_key": 1,
         "trading_symbol": 1,
         "opposite_leg.instrument_key": 1,
@@ -78,27 +87,45 @@ def load_isolation_instruments(trade_date_ist: str) -> dict[str, str]:
         "trigger_instrument_key": 1,
         "trigger_trading_symbol": 1,
     }
-    cursor = collection.find({"trade_date_ist": trade_date_ist}, projection=projection)
-
+    events_for_signature = []
     event_count = 0
+
+    cursor = collection.find({"trade_date_ist": trade_date_ist}, projection=projection)
     for event in cursor:
         event_count += 1
-        _add_instrument(instruments, event.get("instrument_key"), event.get("trading_symbol"))
         opposite = event.get("opposite_leg") or {}
-        _add_instrument(instruments, opposite.get("instrument_key"), opposite.get("trading_symbol"))
-
         trigger_index = event.get("trigger_index")
+
+        _add_instrument(instruments, event.get("instrument_key"), event.get("trading_symbol"))
+        _add_instrument(instruments, opposite.get("instrument_key"), opposite.get("trading_symbol"))
         if isinstance(trigger_index, str):
             _add_instrument(instruments, trigger_index, _index_display_name(trigger_index))
-
         _add_instrument(
             instruments,
             event.get("trigger_instrument_key"),
             event.get("trigger_trading_symbol"),
         )
 
-    print(
-        f"  [MONGO] Read {event_count} isolation event(s) for {trade_date_ist}; "
-        f"resolved {len(instruments)} unique instrument(s)"
-    )
-    return instruments
+        events_for_signature.append({
+            "_id": str(event.get("_id", "")),
+            "instrument_key": event.get("instrument_key"),
+            "trading_symbol": event.get("trading_symbol"),
+            "opposite_leg": {
+                "instrument_key": opposite.get("instrument_key"),
+                "trading_symbol": opposite.get("trading_symbol"),
+            },
+            "trigger_index": trigger_index,
+            "trigger_instrument_key": event.get("trigger_instrument_key"),
+            "trigger_trading_symbol": event.get("trigger_trading_symbol"),
+        })
+
+    events_for_signature.sort(key=lambda item: item["_id"])
+    canonical = json.dumps(events_for_signature, sort_keys=True, separators=(",", ":"), default=str)
+    signature = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    return {
+        "trade_date_ist": trade_date_ist,
+        "signature": signature,
+        "event_count": event_count,
+        "instruments": instruments,
+    }
