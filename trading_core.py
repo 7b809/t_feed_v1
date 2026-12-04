@@ -441,7 +441,7 @@ def load_instrument_store(inst_key: str, d, inst_name: str = ""):
 
 
 def save_instrument_store(inst_key: str, d, payload: dict, inst_name: str = ""):
-    folder = get_instrument_folder(inst_key, inst_name)
+    folder = get_instrument_folder(inst_key, d, inst_name)
     os.makedirs(folder, exist_ok=True)
     p = get_instrument_signal_file(inst_key, d, inst_name)
     with open(p, "w", encoding="utf-8") as f:
