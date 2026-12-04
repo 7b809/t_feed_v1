@@ -118,7 +118,7 @@ def get_event_market_context(event_id: str, index: str = "NIFTY", snapshot_limit
         return _serialize({
             "event": event,
             "recent_market_snapshots": history,
-            "interpretation_guardrail": "Temporal association does not establish that the event caused the market move.",
+            "interpretation_guardrail": "Snapshots are aligned to scheduled time, publication time, or provider source timestamp as labelled. A provider source timestamp is not necessarily occurrence time; temporal association does not establish causation.",
         })
     finally:
         client.close()
