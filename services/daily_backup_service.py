@@ -1,97 +1,16 @@
-"""Daily zip-and-upload-to-MEGA backup with MongoDB progress tracking.
+"""Non-destructive daily MEGA snapshot with verified upload and session cleanup.
 
-Schedule
---------
-Runs at ``DAILY_BACKUP_HOUR:DAILY_BACKUP_MINUTE`` on ``DAILY_BACKUP_DAYS``
-(default **16:00 IST** every day) via the shared APScheduler.
-
-What it does
-------------
-1. For each folder in ``DAILY_BACKUP_FOLDERS`` (default ``["data"]``):
-     * Zip its contents into a temp ``<folder>_<YYYY-MM-DD>.zip``.
-2. Log in to MEGA using ``MEGA_EMAIL`` / ``MEGA_PASSWORD`` from ``.env``.
-3. Ensure the remote folder layout exists:
-
-       <MEGA_BACKUP_ROOT>/<folder>/
-           <folder>_<YYYY-MM-DD>.zip
-
-   Default root: ``market_engine_backup``.
-4. If a remote archive with the same name already exists, it is
-   deleted before re-uploading, so a repeated manual run on the same
-   day overwrites cleanly.
-5. Capture each upload's public MEGA link.
-6. Write a **progress-state document** to MongoDB under
-   ``DAILY_BACKUP_STATE_COLLECTION`` (default ``daily_backup_state``)
-   keyed by the date. One document per date, upserted on every run:
-
-       {
-         _id:              "2026-10-20",
-         date:             "2026-10-20",
-         status:           "uploaded" | "partial" | "failed" | "no_data",
-         run_reason:       "scheduled" | "manual",
-         root_folder:      "market_engine_backup",
-         folders:          ["data"],
-         files: [
-           {
-             folder:       "data",
-             filename:     "data_2026-10-20.zip",
-             size_bytes:   8806042,
-             size_human:   "8.4 MB",
-             mega_link:    "https://mega.nz/file/...",
-             uploaded:     true,
-             error:        null,
-             remote_path:  "market_engine_backup/data/data_2026-10-20.zip",
-             file_count:   3412,
-           }
-         ],
-         total_size_bytes: ...,
-         total_size_human: "...",
-         updated_at:       ISODate(...),
-         updated_at_ist:   "2026-10-20 16:00:22 IST",
-         error:            null,
-       }
-
-7. Return a summary dict; the caller (task wrapper) sends Telegram.
-
-Last-7-days history
--------------------
-``daily_backup_service.get_recent_history(days=7)`` returns the last
-``N`` date documents from MongoDB, newest first. This is what
-``/admin/daily-backup-status`` renders.
-
-Design notes
-------------
-* The zip is built **in a temp file on disk**, never fully in memory.
-* Temp files are always deleted, even on failure.
-* A non-blocking lock prevents scheduled and manual runs from
-  overlapping.
-* The service **never raises**; every failure mode is reflected in the
-  returned summary and in the MongoDB state document.
-* MEGA upload failures are recorded per-folder, so a partial run
-  (data uploaded, logs failed) is still auditable from the state doc.
-* The daily zip is **not** stored in ``backup_collection`` — that
-  collection remains reserved for the candle-backup extract that is
-  re-consumed on every refresh.
-
-Typing note
------------
-``mega-sdk`` is an optional dependency at import time. To keep the
-type annotations accurate without forcing an import failure on a
-fresh checkout, ``Mega`` is imported **only for type checkers** (via
-``TYPE_CHECKING``) at module scope, and imported **for real** inside
-``_login()`` the moment the feature actually runs. That way:
-
-* Pylance sees ``Mega`` as a real class → all ``"Mega"`` annotations
-  resolve correctly → no "Variable not allowed in type expression".
-* The runtime never touches ``mega-sdk`` until the daily backup runs,
-  so a machine without it installed can still import the rest of the
-  app.
+The complete data/ tree is archived to backups/YYYYMMDD_data.zip. Only after
+MEGA confirms the exact remote filename and byte size do we remove records
+belonging to that market date from data/live_feed. Historical candles,
+instrument manifests, other dates, and unrelated application state survive.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
-import tempfile
 import threading
 import zipfile
 from datetime import datetime, timezone
@@ -104,62 +23,74 @@ from pymongo import MongoClient
 from core import config
 from core.logger import get_logger
 
-# --------------------------------------------------------------------------- #
-# Optional runtime dependency — declared for the type checker only.           #
-# The real import happens inside ``_login()`` (see its docstring).            #
-# --------------------------------------------------------------------------- #
-if TYPE_CHECKING:  # pragma: no cover - type-checker only
+if TYPE_CHECKING:  # pragma: no cover
     from mega_sdk import Mega
 
 logger = get_logger(__file__)
 
-# --------------------------------------------------------------------------- #
-# Small helpers                                                                #
-# --------------------------------------------------------------------------- #
-def _human_size(size_bytes: int) -> str:
-    n = float(size_bytes)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
-            return f"{n:.1f} {unit}"
-        n /= 1024.0
-    return f"{size_bytes} B"
 
-def _market_tz() -> ZoneInfo:
+def _tz() -> ZoneInfo:
     try:
         return ZoneInfo(config.MARKET_TIMEZONE)
     except Exception:
         return ZoneInfo("Asia/Kolkata")
 
-def _now_utc() -> datetime:
-    return datetime.now(timezone.utc)
 
-def _now_ist_str() -> str:
-    return datetime.now(_market_tz()).strftime("%Y-%m-%d %H:%M:%S IST")
+def _now() -> datetime:
+    return datetime.now(_tz())
 
-def _today_iso() -> str:
-    return datetime.now(_market_tz()).date().isoformat()
 
-# --------------------------------------------------------------------------- #
-# Service                                                                      #
-# --------------------------------------------------------------------------- #
+def _date_iso() -> str:
+    return _now().date().isoformat()
+
+
+def _date_compact() -> str:
+    return _now().strftime("%Y%m%d")
+
+
+def _human_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{size} B"
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _record_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        # ISO timestamp, with or without timezone.
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date().isoformat()
+    except (TypeError, ValueError):
+        return text[:10] if len(text) >= 10 else None
+
+
 class DailyBackupService:
-    """Zips configured folders, uploads them to MEGA, tracks state in Mongo."""
+    """Create, verify, record, then clean only the backed-up market session."""
 
     def __init__(self) -> None:
         self._client: MongoClient | None = None
         self._lock = threading.Lock()
         self._last_status: dict[str, Any] = {"status": "never"}
 
-    # ------------------------------------------------------------------ #
-    # Mongo helpers                                                      #
-    # ------------------------------------------------------------------ #
     def _mongo(self) -> MongoClient:
         if self._client is None:
             if not config.MONGO_URI:
-                raise RuntimeError(
-                    "MONGO_URL must be set to track daily backup progress"
-                )
-            self._client = MongoClient(config.MONGO_URI)
+                raise RuntimeError("MONGO_URL is required for backup status tracking")
+            self._client = MongoClient(config.MONGO_URI, serverSelectionTimeoutMS=5000)
         return self._client
 
     def _state_collection(self):
@@ -167,532 +98,382 @@ class DailyBackupService:
             config.DAILY_BACKUP_STATE_COLLECTION
         ]
 
-    def _write_state(self, state: dict[str, Any]) -> None:
+    def _write_state(self, state: dict[str, Any]) -> bool:
         try:
             self._state_collection().replace_one(
-                {"_id": state["_id"]},
-                state,
-                upsert=True,
+                {"_id": state["_id"]}, state, upsert=True
             )
+            return True
         except Exception:
-            logger.exception(
-                "[daily-backup] failed writing state doc _id=%s",
-                state.get("_id"),
-            )
+            logger.exception("[daily-backup] Mongo state write failed")
+            return False
 
-    # ------------------------------------------------------------------ #
-    # Zip builder (per folder)                                           #
-    # ------------------------------------------------------------------ #
-    def _build_folder_zip(
-        self,
-        folder_name: str,
-        date_str: str,
-    ) -> dict[str, Any]:
-        """Zip ``project/<folder_name>`` into a temp file.
-
-        Returns a dict with:
-            folder, filename, tmp_path, size_bytes, file_count,
-            skipped (bool), reason (str, only when skipped).
-        The caller is responsible for deleting ``tmp_path``.
-        """
-        root = Path(config.PROJECT_ROOT).resolve()
-        folder_path = (root / folder_name).resolve()
-
-        try:
-            folder_path.relative_to(root)
-        except ValueError:
-            logger.warning(
-                "[daily-backup] refusing %r (escapes project root)",
-                folder_name,
-            )
-            return {
-                "folder": folder_name,
-                "filename": None,
-                "tmp_path": None,
-                "size_bytes": 0,
-                "file_count": 0,
-                "skipped": True,
-                "reason": "escapes_project_root",
-            }
-
-        if not folder_path.exists() or not folder_path.is_dir():
-            logger.warning("[daily-backup] folder missing: %s", folder_name)
-            return {
-                "folder": folder_name,
-                "filename": None,
-                "tmp_path": None,
-                "size_bytes": 0,
-                "file_count": 0,
-                "skipped": True,
-                "reason": "folder_missing",
-            }
-
-        tmp_fd, tmp_name = tempfile.mkstemp(
-            prefix=f"daily_backup_{folder_name}_", suffix=".zip"
+    def _write_receipt(self, staging: Path, state: dict[str, Any]) -> Path:
+        receipt = staging / f"{state['date_compact']}_backup_receipt.json"
+        temp = receipt.with_suffix(".json.tmp")
+        temp.write_text(
+            json.dumps(state, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
         )
-        os.close(tmp_fd)
-        tmp_path = Path(tmp_name)
-        file_count = 0
+        os.replace(temp, receipt)
+        return receipt
 
+    def _build_archive(self, source: Path, archive: Path) -> tuple[int, int, str]:
+        if not source.is_dir():
+            raise RuntimeError(f"Backup source directory does not exist: {source}")
+        source_resolved = source.resolve()
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        temp_archive = archive.with_suffix(archive.suffix + ".tmp")
+        file_count = 0
         try:
             with zipfile.ZipFile(
-                tmp_path,
-                mode="w",
-                compression=zipfile.ZIP_DEFLATED,
-                allowZip64=True,
+                temp_archive, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True
             ) as zf:
-                for current_root, dirs, files in os.walk(
-                    folder_path, followlinks=False
-                ):
-                    cur = Path(current_root)
+                for current_root, dirs, files in os.walk(source_resolved, followlinks=False):
+                    current = Path(current_root)
                     dirs[:] = [
-                        d for d in dirs if not (cur / d).is_symlink()
+                        name for name in dirs
+                        if not (current / name).is_symlink()
                     ]
-                    for f in files:
-                        fp = cur / f
-                        if f.endswith(".tmp"):
+                    for name in files:
+                        path = current / name
+                        if path.is_symlink() or path == archive or path == temp_archive:
                             continue
                         try:
-                            if fp.is_symlink():
-                                continue
-                            rel = fp.relative_to(folder_path)
-                        except (OSError, ValueError):
-                            continue
-                        try:
-                            zf.write(fp, arcname=str(rel))
+                            relative = path.relative_to(source_resolved)
+                            zf.write(path, arcname=str(relative))
                             file_count += 1
-                        except OSError:
-                            logger.warning(
-                                "[daily-backup] skipping unreadable %s", fp
-                            )
+                        except (OSError, ValueError):
+                            logger.exception("[daily-backup] could not archive %s", path)
+                            raise
+            with zipfile.ZipFile(temp_archive, "r") as check:
+                corrupt = check.testzip()
+                if corrupt:
+                    raise RuntimeError(f"ZIP integrity check failed at {corrupt}")
+            os.replace(temp_archive, archive)
+        finally:
+            temp_archive.unlink(missing_ok=True)
+        size = archive.stat().st_size
+        return file_count, size, _sha256(archive)
 
-            size_bytes = tmp_path.stat().st_size
-            return {
-                "folder": folder_name,
-                "filename": f"{folder_name}_{date_str}.zip",
-                "tmp_path": tmp_path,
-                "size_bytes": size_bytes,
-                "file_count": file_count,
-                "skipped": False,
-            }
-        except Exception:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
-
-    # ------------------------------------------------------------------ #
-    # MEGA helpers                                                       #
-    # ------------------------------------------------------------------ #
     def _login(self) -> "Mega":
-        """Log in to MEGA and return a primed ``Mega`` client.
-
-        The ``mega-sdk`` import is done **here**, not at module scope,
-        so a checkout without ``mega-sdk`` installed can still import
-        the rest of the application — only the daily backup run fails,
-        with a clear error message.
-        """
         try:
-            from mega_sdk import Mega  # runtime import
+            from mega_sdk import Mega
         except ImportError as exc:
-            raise RuntimeError(
-                "mega-sdk is not installed; add `mega-sdk>=0.1.1` to "
-                "requirements.txt"
-            ) from exc
-
+            raise RuntimeError("Install mega-sdk>=0.1.1 to enable MEGA backups") from exc
         email = (config.MEGA_EMAIL or "").strip()
         password = (config.MEGA_PASSWORD or "").strip()
         if not email or not password:
-            raise RuntimeError(
-                "MEGA_EMAIL / MEGA_PASSWORD are not configured in .env"
-            )
-
-        mega = Mega()
-        mega.login(email, password)
-        mega.get_files()  # primes mega.root_id
-        return mega
+            raise RuntimeError("MEGA_EMAIL and MEGA_PASSWORD must be configured")
+        client = Mega()
+        client.login(email, password)
+        client.get_files()
+        return client
 
     @staticmethod
-    def _find_child_folder(
-        files: dict[str, Any], parent_id: str, name: str
-    ) -> str | None:
+    def _find_folder(files: dict[str, Any], parent: str, name: str) -> str | None:
         for handle, node in files.items():
-            if node.get("p") != parent_id:
-                continue
-            if node.get("t") != 1:  # folder
-                continue
-            attribs = node.get("a") or {}
-            if attribs.get("n") == name:
-                return handle
+            if node.get("p") == parent and node.get("t") == 1:
+                if (node.get("a") or {}).get("n") == name:
+                    return handle
         return None
 
-    @staticmethod
-    def _find_child_file(
-        files: dict[str, Any], parent_id: str, name: str
-    ) -> str | None:
-        for handle, node in files.items():
-            if node.get("p") != parent_id:
-                continue
-            if node.get("t") != 0:  # file
-                continue
-            attribs = node.get("a") or {}
-            if attribs.get("n") == name:
-                return handle
-        return None
-
-    def _ensure_folder_path(
-        self,
-        mega: "Mega",
-        parts: list[str],
-    ) -> str:
-        """Walk/create nested folders under the MEGA root; return leaf id."""
-        parent_id = mega.root_id
-        for name in parts:
-            files = mega.get_files()
-            existing = self._find_child_folder(files, parent_id, name)
-            if existing:
-                parent_id = existing
-                continue
-            parent_id = mega.create_folder_at(name, parent_id)
-            logger.info(
-                "[daily-backup] created MEGA folder %r under %s",
-                name, parent_id,
-            )
-        return parent_id
-
-    def _delete_existing_file(
-        self,
-        mega: "Mega",
-        folder_id: str,
-        filename: str,
-    ) -> None:
+    def _ensure_remote_folder(self, mega: "Mega", name: str) -> str:
         files = mega.get_files()
-        handle = self._find_child_file(files, folder_id, filename)
-        if not handle:
-            return
+        folder_id = self._find_folder(files, mega.root_id, name)
+        if folder_id:
+            return folder_id
+        created = mega.create_folder_at(name, mega.root_id)
+        logger.info("[daily-backup] created MEGA folder %s", name)
+        return created
+
+    @staticmethod
+    def _find_remote_file(
+        files: dict[str, Any], folder_id: str, filename: str
+    ) -> tuple[str, dict[str, Any]] | None:
+        for handle, node in files.items():
+            if node.get("p") == folder_id and node.get("t") == 0:
+                if (node.get("a") or {}).get("n") == filename:
+                    return handle, node
+        return None
+
+    def _remove_remote_file(self, mega: "Mega", handle: str) -> None:
         try:
             mega.destroy(handle)
-            logger.info(
-                "[daily-backup] deleted stale remote file %s", filename
-            )
         except Exception:
-            logger.exception(
-                "[daily-backup] destroy failed for %s; falling back", filename
-            )
-            try:
-                mega.delete(handle)
-                mega.empty_trash()
-            except Exception:
-                logger.exception(
-                    "[daily-backup] delete+empty_trash failed for %s", filename
-                )
+            logger.exception("[daily-backup] MEGA destroy failed for old same-date archive")
+            mega.delete(handle)
+            mega.empty_trash()
 
-    def _upload_to_mega(
-        self,
-        mega: "Mega",
-        local_path: Path,
-        root_folder: str,
-        sub_folder: str,
-        filename: str,
+    def _upload_and_verify(
+        self, mega: "Mega", archive: Path, folder_id: str, filename: str, size: int
     ) -> tuple[str | None, str]:
-        """Upload one file, replacing any same-named file.
+        # A same-date retry replaces only the same date's archive. Other dates
+        # are never enumerated for deletion or modified.
+        old = self._find_remote_file(mega.get_files(), folder_id, filename)
+        if old:
+            self._remove_remote_file(mega, old[0])
 
-        Returns ``(public_link | None, remote_path)``.
-        """
-        leaf_id = self._ensure_folder_path(
-            mega, [root_folder, sub_folder]
-        )
-        self._delete_existing_file(mega, leaf_id, filename)
-        mega.upload(str(local_path), dest=leaf_id, dest_filename=filename)
-
+        mega.upload(str(archive), dest=folder_id, dest_filename=filename)
         files = mega.get_files()
-        link: str | None = None
-        for handle, node in files.items():
-            if node.get("p") != leaf_id:
-                continue
-            if (node.get("a") or {}).get("n") != filename:
+        found = self._find_remote_file(files, folder_id, filename)
+        if not found:
+            raise RuntimeError(f"MEGA verification failed: {filename} not found")
+        handle, node = found
+        remote_size = int(node.get("s") or 0)
+        if remote_size != size:
+            raise RuntimeError(
+                f"MEGA size mismatch for {filename}: local={size}, remote={remote_size}"
+            )
+        link = None
+        try:
+            link = mega.get_link((handle, node))
+        except Exception:
+            logger.warning("[daily-backup] public link generation failed", exc_info=True)
+        return link, f"{config.MEGA_BACKUP_ROOT}/{filename}"
+
+    def _cleanup_session_data(self, data_root: Path, session_date: str) -> dict[str, Any]:
+        """Remove only target-date feed rows and target-date recovery sidecars."""
+        feed_root = data_root / "live_feed"
+        result = {"enabled": True, "removed_records": 0, "updated_files": 0,
+                  "removed_sidecars": 0, "errors": []}
+        if not feed_root.exists():
+            result["message"] = "data/live_feed does not exist"
+            return result
+
+        # Working-minute sidecars are disposable only when their explicit
+        # session_date matches the date whose complete snapshot was verified.
+        for sidecar in feed_root.rglob("*.state.json"):
+            try:
+                payload = json.loads(sidecar.read_text(encoding="utf-8"))
+                working = payload.get("working_minute") or {}
+                if str(working.get("session_date") or "") == session_date:
+                    sidecar.unlink()
+                    result["removed_sidecars"] += 1
+            except Exception as exc:
+                result["errors"].append(f"{sidecar}: {type(exc).__name__}: {exc}")
+                logger.exception("[daily-backup] sidecar cleanup failed: %s", sidecar)
+
+        list_keys = {"candles", "ticks", "records", "snapshots", "market_data"}
+        date_keys = ("minute_ts", "timestamp", "ts", "datetime", "created_at", "date")
+
+        def strip_session_rows(value: Any) -> tuple[Any, int]:
+            removed = 0
+            if isinstance(value, dict):
+                updated = {}
+                for key, child in value.items():
+                    if key in list_keys and isinstance(child, list):
+                        kept = []
+                        for item in child:
+                            item_date = None
+                            if isinstance(item, dict):
+                                for date_key in date_keys:
+                                    if date_key in item:
+                                        item_date = _record_date(item.get(date_key))
+                                        if item_date:
+                                            break
+                            if item_date == session_date:
+                                removed += 1
+                                continue
+                            cleaned, count = strip_session_rows(item)
+                            removed += count
+                            kept.append(cleaned)
+                        updated[key] = kept
+                    else:
+                        cleaned, count = strip_session_rows(child)
+                        removed += count
+                        updated[key] = cleaned
+                return updated, removed
+            if isinstance(value, list):
+                cleaned = []
+                for item in value:
+                    child, count = strip_session_rows(item)
+                    removed += count
+                    cleaned.append(child)
+                return cleaned, removed
+            return value, 0
+
+        for json_file in feed_root.rglob("*.json"):
+            if json_file.name.endswith(".state.json") or json_file.name == "instruments.json":
                 continue
             try:
-                link = mega.get_link((handle, node))
-            except Exception:
-                logger.exception(
-                    "[daily-backup] get_link failed for %s", filename
-                )
-            break
-        return link, f"{root_folder}/{sub_folder}/{filename}"
+                original = json.loads(json_file.read_text(encoding="utf-8"))
+                cleaned, removed = strip_session_rows(original)
+                if removed:
+                    temp = json_file.with_suffix(json_file.suffix + ".cleanup.tmp")
+                    temp.write_text(
+                        json.dumps(cleaned, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    os.replace(temp, json_file)
+                    result["removed_records"] += removed
+                    result["updated_files"] += 1
+            except Exception as exc:
+                result["errors"].append(f"{json_file}: {type(exc).__name__}: {exc}")
+                logger.exception("[daily-backup] feed data cleanup failed: %s", json_file)
 
-    # ------------------------------------------------------------------ #
-    # Public entry point                                                 #
-    # ------------------------------------------------------------------ #
+        result["status"] = "completed" if not result["errors"] else "partial"
+        logger.info(
+            "[daily-backup] session cleanup date=%s records=%d files=%d sidecars=%d errors=%d",
+            session_date, result["removed_records"], result["updated_files"],
+            result["removed_sidecars"], len(result["errors"]),
+        )
+        return result
+
     def run(self, reason: str = "scheduled") -> dict[str, Any]:
-        if not config.DAILY_BACKUP_ENABLED:
+        if not config.DAILY_BACKUP_ENABLED or not config.MEGA_ENABLED:
             return self._record({
-                "status": "disabled",
-                "reason": reason,
-                "message": "DAILY_BACKUP_ENABLED is False",
+                "status": "disabled", "reason": reason,
+                "message": "Enable DAILY_BACKUP_ENABLED and MEGA_ENABLED in .env",
             })
-
         if not self._lock.acquire(blocking=False):
-            logger.info(
-                "[daily-backup] skipped — another run is in progress "
-                "(reason=%s)",
-                reason,
-            )
-            return self._record({
-                "status": "already_running",
-                "reason": reason,
-            })
+            return self._record({"status": "already_running", "reason": reason})
 
         try:
-            folders = list(config.DAILY_BACKUP_FOLDERS)
-            if not folders:
-                return self._record({
-                    "status": "no_folders",
-                    "reason": "DAILY_BACKUP_FOLDERS is empty",
-                })
-
-            if not config.MEGA_ENABLED:
-                return self._record({
-                    "status": "disabled",
-                    "reason": "MEGA_ENABLED is False",
-                })
-
-            date_str = _today_iso()
-            root_folder = config.MEGA_BACKUP_ROOT or "market_engine_backup"
+            now = _now()
+            date_iso = now.date().isoformat()
+            date_compact = now.strftime("%Y%m%d")
+            filename = f"{date_compact}_data.zip"
+            source = Path(config.LIVE_DATA_DIR).resolve()
+            staging = Path(config.DAILY_BACKUP_STAGING_DIR)
+            if not staging.is_absolute():
+                staging = Path(config.PROJECT_ROOT) / staging
+            staging = staging.resolve()
+            try:
+                staging.relative_to(source)
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("DAILY_BACKUP_STAGING_DIR must be outside data/")
+            archive = staging / filename
+            root_folder = config.MEGA_BACKUP_ROOT or "engine_v5"
 
             logger.info(
-                "[daily-backup] START — reason=%s folders=%s date=%s root=%s",
-                reason, folders, date_str, root_folder,
+                "[daily-backup] START date=%s source=%s archive=%s remote=%s/%s",
+                date_iso, source, archive, root_folder, filename,
+            )
+            staging.mkdir(parents=True, exist_ok=True)
+            file_count, size, digest = self._build_archive(source, archive)
+            if file_count <= 0:
+                raise RuntimeError("data/ contains no files; refusing empty backup")
+
+            mega = self._login()
+            folder_id = self._ensure_remote_folder(mega, root_folder)
+            link, remote_path = self._upload_and_verify(
+                mega, archive, folder_id, filename, size
             )
 
-            built: list[dict[str, Any]] = []
-            tmp_paths: list[Path] = []
-            files_result: list[dict[str, Any]] = []
-            total_size = 0
-            any_uploaded = False
-            any_failed = False
-
-            try:
-                # ---- 1. Build zips ---------------------------------- #
-                for folder_name in folders:
-                    folder_name = str(folder_name).strip()
-                    if not folder_name:
-                        continue
-                    info = self._build_folder_zip(folder_name, date_str)
-                    if info.get("tmp_path"):
-                        tmp_paths.append(info["tmp_path"])
-                    built.append(info)
-
-                # ---- 2. MEGA login ---------------------------------- #
-                mega = self._login()
-                logger.info(
-                    "[daily-backup] MEGA login OK (root=%s)", root_folder
-                )
-
-                # ---- 3. Upload each zip ----------------------------- #
-                for info in built:
-                    folder_name = info["folder"]
-                    if info.get("skipped"):
-                        files_result.append({
-                            "folder": folder_name,
-                            "filename": None,
-                            "size_bytes": 0,
-                            "size_human": "0 B",
-                            "mega_link": None,
-                            "uploaded": False,
-                            "error": info.get("reason") or "skipped",
-                            "remote_path": None,
-                            "file_count": 0,
-                        })
-                        continue
-
-                    filename = info["filename"]
-                    try:
-                        link, remote_path = self._upload_to_mega(
-                            mega,
-                            info["tmp_path"],
-                            root_folder,
-                            folder_name,
-                            filename,
-                        )
-                        files_result.append({
-                            "folder": folder_name,
-                            "filename": filename,
-                            "size_bytes": info["size_bytes"],
-                            "size_human": _human_size(info["size_bytes"]),
-                            "mega_link": link,
-                            "uploaded": True,
-                            "error": None,
-                            "remote_path": remote_path,
-                            "file_count": info["file_count"],
-                        })
-                        total_size += info["size_bytes"]
-                        any_uploaded = True
-                        logger.info(
-                            "[daily-backup] uploaded %s (%s) -> %s",
-                            filename,
-                            _human_size(info["size_bytes"]),
-                            link,
-                        )
-                    except Exception as exc:
-                        any_failed = True
-                        files_result.append({
-                            "folder": folder_name,
-                            "filename": filename,
-                            "size_bytes": info["size_bytes"],
-                            "size_human": _human_size(info["size_bytes"]),
-                            "mega_link": None,
-                            "uploaded": False,
-                            "error": f"{type(exc).__name__}: {exc}",
-                            "remote_path": (
-                                f"{root_folder}/{folder_name}/{filename}"
-                            ),
-                            "file_count": info["file_count"],
-                        })
-                        logger.exception(
-                            "[daily-backup] upload failed for %s", filename
-                        )
-
-            finally:
-                # Always delete temp zips.
-                for p in tmp_paths:
-                    try:
-                        p.unlink(missing_ok=True)
-                    except OSError:
-                        logger.warning(
-                            "[daily-backup] cleanup failed: %s", p
-                        )
-
-            # ---- 4. Overall status -------------------------------- #
-            if any_failed and not any_uploaded:
-                status = "failed"
-            elif any_failed and any_uploaded:
-                status = "partial"
-            elif any_uploaded:
-                status = "uploaded"
-            else:
-                status = "no_data"
-
-            # ---- 5. Persist progress state ------------------------ #
-            state = {
-                "_id": date_str,
-                "date": date_str,
-                "status": status,
+            state: dict[str, Any] = {
+                "_id": date_iso,
+                "date": date_iso,
+                "date_compact": date_compact,
+                "status": "uploaded_verified",
                 "run_reason": reason,
+                "source": "data/",
+                "staging_archive": str(archive),
                 "root_folder": root_folder,
-                "folders": folders,
-                "files": files_result,
-                "total_size_bytes": total_size,
-                "total_size_human": _human_size(total_size),
-                "updated_at": _now_utc(),
-                "updated_at_ist": _now_ist_str(),
-                "error": (
-                    None
-                    if status in {"uploaded", "partial"}
-                    else (
-                        "all folders failed to upload"
-                        if status == "failed"
-                        else None
-                    )
-                ),
+                "filename": filename,
+                "remote_path": remote_path,
+                "mega_link": link,
+                "file_count": file_count,
+                "size_bytes": size,
+                "size_human": _human_size(size),
+                "sha256": digest,
+                "upload_verified": True,
+                "verification": {"filename": filename, "size_bytes": size,
+                                 "local_sha256": digest},
+                "updated_at": datetime.now(timezone.utc),
+                "updated_at_ist": now.isoformat(),
+                "cleanup": {"status": "pending"},
+                "error": None,
             }
+            # Persist the verified receipt before any destructive local action.
+            receipt = self._write_receipt(staging, state)
+            state["local_receipt"] = str(receipt)
+            mongo_saved = self._write_state(state)
+
+            if getattr(config, "DAILY_BACKUP_CLEANUP_SESSION_DATA", True):
+                cleanup = self._cleanup_session_data(source, date_iso)
+            else:
+                cleanup = {"enabled": False, "status": "disabled"}
+            state["cleanup"] = cleanup
+            state["status"] = (
+                "uploaded" if cleanup.get("status") in {"completed", "disabled"}
+                else "uploaded_cleanup_partial"
+            )
+            state["updated_at"] = datetime.now(timezone.utc)
+            state["updated_at_ist"] = _now().isoformat()
+            state["mongo_state_saved"] = mongo_saved
+            self._write_receipt(staging, state)
             self._write_state(state)
 
             summary = {
-                "status": status,
-                "reason": reason,
-                "date": date_str,
-                "root_folder": root_folder,
-                "folders": folders,
-                "files": files_result,
-                "total_size_bytes": total_size,
-                "total_size_human": _human_size(total_size),
-                "uploaded_count": sum(
-                    1 for f in files_result if f.get("uploaded")
-                ),
-                "failed_count": sum(
-                    1 for f in files_result
-                    if f.get("error") and not f.get("uploaded")
-                ),
-                "state_doc_id": date_str,
+                "status": state["status"], "date": date_iso,
+                "root_folder": root_folder, "filename": filename,
+                "remote_path": remote_path, "mega_link": link,
+                "file_count": file_count, "size_bytes": size,
+                "total_size_human": _human_size(size), "sha256": digest,
+                "upload_verified": True, "cleanup": cleanup,
+                "local_archive": str(archive), "local_receipt": str(receipt),
             }
             logger.info(
-                "[daily-backup] COMPLETE — status=%s uploaded=%d failed=%d "
-                "size=%s",
-                status,
-                summary["uploaded_count"],
-                summary["failed_count"],
-                summary["total_size_human"],
+                "[daily-backup] COMPLETE status=%s file=%s size=%s sha256=%s cleanup=%s",
+                summary["status"], filename, _human_size(size), digest,
+                cleanup.get("status"),
             )
             return self._record(summary)
 
         except Exception as exc:
-            logger.exception("[daily-backup] run failed")
-            date_str = _today_iso()
+            logger.exception("[daily-backup] run failed; source data retained")
+            date_iso = _date_iso()
+            state = {
+                "_id": date_iso, "date": date_iso, "status": "failed",
+                "run_reason": reason, "root_folder": config.MEGA_BACKUP_ROOT,
+                "upload_verified": False, "error": f"{type(exc).__name__}: {exc}",
+                "updated_at": datetime.now(timezone.utc),
+                "updated_at_ist": _now().isoformat(),
+            }
             try:
-                self._write_state({
-                    "_id": date_str,
-                    "date": date_str,
-                    "status": "failed",
-                    "run_reason": reason,
-                    "root_folder": config.MEGA_BACKUP_ROOT,
-                    "folders": list(config.DAILY_BACKUP_FOLDERS),
-                    "files": [],
-                    "total_size_bytes": 0,
-                    "total_size_human": "0 B",
-                    "updated_at": _now_utc(),
-                    "updated_at_ist": _now_ist_str(),
-                    "error": f"{type(exc).__name__}: {exc}",
+                staging = Path(config.DAILY_BACKUP_STAGING_DIR)
+                if not staging.is_absolute():
+                    staging = Path(config.PROJECT_ROOT) / staging
+                staging.mkdir(parents=True, exist_ok=True)
+                self._write_receipt(staging, {
+                    **state, "date_compact": _now().strftime("%Y%m%d")
                 })
             except Exception:
-                pass
+                logger.exception("[daily-backup] failed writing local failure receipt")
+            self._write_state(state)
             return self._record({
-                "status": "failed",
-                "reason": reason,
-                "error": f"{type(exc).__name__}: {exc}",
+                "status": "failed", "date": date_iso,
+                "error": state["error"], "source_retained": True,
             })
         finally:
             self._lock.release()
 
-    # ------------------------------------------------------------------ #
-    # History / status accessors                                         #
-    # ------------------------------------------------------------------ #
-    def get_recent_history(
-        self,
-        days: int | None = None,
-    ) -> list[dict[str, Any]]:
-        """Return the last ``days`` date-state docs from MongoDB.
-
-        Newest first. Each item is a dict with ``date``, ``status``,
-        ``files``, ``total_size_bytes``, ``updated_at``, ``error`` —
-        exactly as stored in ``daily_backup_state``.
-        """
-        n = days or config.DAILY_BACKUP_STATE_DAYS
+    def get_recent_history(self, days: int | None = None) -> list[dict[str, Any]]:
         try:
-            cursor = (
-                self._state_collection()
-                .find()
-                .sort("_id", -1)
-                .limit(n)
+            cursor = self._state_collection().find().sort("_id", -1).limit(
+                days or config.DAILY_BACKUP_STATE_DAYS
             )
-            out: list[dict[str, Any]] = []
+            output = []
             for doc in cursor:
                 doc["_id"] = str(doc["_id"])
                 if isinstance(doc.get("updated_at"), datetime):
                     doc["updated_at"] = doc["updated_at"].isoformat()
-                out.append(doc)
-            return out
+                output.append(doc)
+            return output
         except Exception:
-            logger.exception("[daily-backup] failed reading history")
+            logger.exception("[daily-backup] failed reading backup history")
             return []
 
     def last_status(self) -> dict[str, Any]:
         return dict(self._last_status)
 
     def _record(self, status: dict[str, Any]) -> dict[str, Any]:
-        status.setdefault("ran_at", _now_utc().isoformat())
+        status.setdefault("ran_at", datetime.now(timezone.utc).isoformat())
         self._last_status = status
         return status
+
 
 daily_backup_service = DailyBackupService()
