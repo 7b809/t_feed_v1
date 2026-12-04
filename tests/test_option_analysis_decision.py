@@ -50,6 +50,55 @@ class FinalDecisionTests(unittest.TestCase):
         self.assertTrue(rendered.lstrip().startswith("{"))
         self.assertTrue(rendered.rstrip().endswith("}"))
 
+
+    def test_spot_change_uses_ltp_and_previous_close_not_provider_percentage(self):
+        src = sample(change=0.4)
+        out = build_final_decision(src)["final_decision"]
+        calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
+        expected = (25000 - 24900) / 24900 * 100
+        self.assertAlmostEqual(calc["result_pct"], expected)
+        self.assertEqual(calc["inputs"]["provider_change_pct"], 0.4)
+        self.assertAlmostEqual(calc["provider_comparison"]["calculated_minus_provider_pct_points"], expected - 0.4)
+        self.assertAlmostEqual(out["context"]["spot_change_pct"], expected)
+        self.assertEqual(out["context"]["provider_spot_change_pct"], 0.4)
+
+    def test_spot_change_missing_ltp_is_unavailable_and_not_scored(self):
+        src = sample(); src["spot"]["ltp"] = None
+        out = build_final_decision(src)["final_decision"]
+        calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
+        self.assertIsNone(calc["result_pct"])
+        self.assertEqual(calc["signal"], "UNAVAILABLE")
+        self.assertEqual(calc["score_contribution"], {"bullish": 0, "bearish": 0})
+        self.assertIsNone(out["context"]["spot_change_pct"])
+
+    def test_spot_change_missing_previous_close_is_unavailable_and_not_scored(self):
+        src = sample(); src["spot"].pop("prev_close")
+        out = build_final_decision(src)["final_decision"]
+        calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
+        self.assertIsNone(calc["result_pct"])
+        self.assertEqual(calc["signal"], "UNAVAILABLE")
+        self.assertEqual(calc["score_contribution"], {"bullish": 0, "bearish": 0})
+
+    def test_spot_change_rejects_zero_or_negative_previous_close(self):
+        for previous_close in (0, -1):
+            with self.subTest(previous_close=previous_close):
+                src = sample(); src["spot"]["prev_close"] = previous_close
+                out = build_final_decision(src)["final_decision"]
+                calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
+                self.assertIsNone(calc["result_pct"])
+                self.assertEqual(calc["signal"], "UNAVAILABLE")
+                self.assertEqual(calc["score_contribution"], {"bullish": 0, "bearish": 0})
+
+    def test_spot_change_neutral_calculation_does_not_use_provider_direction(self):
+        src = sample(change=-0.8)
+        src["spot"]["ltp"] = 24900.0
+        src["spot"]["prev_close"] = 24900.0
+        out = build_final_decision(src)["final_decision"]
+        calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
+        self.assertEqual(calc["result_pct"], 0.0)
+        self.assertEqual(calc["signal"], "NEUTRAL")
+        self.assertEqual(calc["score_contribution"], {"bullish": 0, "bearish": 0})
+
     def test_bullish(self):
         src = sample(); out = build_final_decision(src)
         self.assertEqual(out["final_decision"]["decision"], "CALL_BIAS")
