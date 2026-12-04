@@ -11,10 +11,12 @@ from mcp.server.fastmcp import FastMCP
 from pymongo import MongoClient
 
 ROOT = Path(__file__).resolve().parents[4]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+SERVICE_DIR = Path(__file__).resolve().parent
+for entry in (ROOT, SERVICE_DIR):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 load_dotenv(ROOT / ".env", override=False)
-from market_history import event_by_id, event_radar, latest_snapshot, previous_snapshot, snapshot_history
+from market_history import event_by_id, event_radar, latest_snapshot, previous_snapshot, snapshot_history, snapshots_near_event
 
 mcp = FastMCP("algoapp-v2-market-readonly")
 
@@ -103,7 +105,7 @@ def get_event_market_context(event_id: str, index: str = "NIFTY", snapshot_limit
         event = event_by_id(events, event_id)
         if not event:
             return _serialize({"status": "not_found", "event_id": event_id})
-        history = snapshot_history(snapshots, index, None, max(1, min(snapshot_limit, 500)))
+        history = snapshots_near_event(snapshots, index, event.get("scheduled_at"), limit=max(1, min(snapshot_limit, 500)))
         return _serialize({
             "event": event,
             "recent_market_snapshots": history,
