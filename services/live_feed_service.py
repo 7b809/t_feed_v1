@@ -32,6 +32,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core.live_feed_archive_config import (
+    INDEX_ARCHIVE_CONFIG,
     MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE,
     MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE,
 )
@@ -117,6 +118,13 @@ class LiveFeedService:
     # ------------------------------------------------------------------ #
     def _ensure_core_subscriptions(self) -> None:
         targets = [k for k, _ in DEFAULT_CORE_INSTRUMENTS]
+        # Preserve every statically enabled archive index when start()
+        # rebuilds the subscription list from the instrument registry.
+        targets.extend(
+            item["instrument_key"]
+            for item in INDEX_ARCHIVE_CONFIG.values()
+            if item.get("enabled") or item.get("mandatory")
+        )
         if config.HEALTH_FEED_INSTRUMENT:
             targets.append(config.HEALTH_FEED_INSTRUMENT.strip())
         for target in targets:
