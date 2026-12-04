@@ -8,8 +8,9 @@ echo ================================================
 echo.
 
 set "VENV_PATH="
-set DIRS_TO_CLEAR=data logs logs_text
-set DIRS_DISPLAY=data, logs, logs_text
+rem Preserve data: live-feed archives and recovery state must survive restarts.
+set DIRS_TO_CLEAR=logs logs_text
+set DIRS_DISPLAY=logs, logs_text (data preserved)
 
 if exist "myenv\Scripts\python.exe" (
     set "VENV_PATH=%CD%\myenv"
