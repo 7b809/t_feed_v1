@@ -62,17 +62,14 @@ be added unless you want to change the defaults):
 
 Token resolution
 ----------------
-``_resolve_access_token()`` tries, in order:
+The service obtains its access token exclusively through the shared
+``services.token_service.token_service.get_access_token()`` provider.
+That provider reads the configured MongoDB token document and maintains the
+same in-process cache used by the live feed. No token is read from config
+values, environment variables, or local token files.
 
-    1. ``services.upstox_auth_service.get_access_token()``   (if present)
-    2. ``services.token_manager.get_access_token()``         (if present)
-    3. ``token_tasks.token_monitor.get_access_token()``      (if present)
-    4. ``config.UPSTOX_ACCESS_TOKEN`` / ``config.UPSTOX_TOKEN`` /
-       ``config.ACCESS_TOKEN``
-
-and raises ``OptionContractsServiceError`` when none resolve. This is
-deliberate — a silent un-authenticated request would return 401 from
-Upstox and look like a data bug.
+If the shared provider has no token, this service raises
+``OptionContractsServiceError``.
 
 See also:
     * ``routes/option_contracts_routes.py``      — HTTP surface
@@ -81,7 +78,6 @@ See also:
 
 from __future__ import annotations
 
-import importlib
 import threading
 import time
 from datetime import date, datetime
@@ -92,6 +88,7 @@ import requests
 
 from core import config
 from core.logger import get_logger
+from services.token_service import token_service
 
 logger = get_logger(__file__)
 
@@ -123,55 +120,13 @@ class OptionContractsServiceError(RuntimeError):
 # Token resolution                                                            #
 # --------------------------------------------------------------------------- #
 def _resolve_access_token() -> str:
-    """Best-effort resolution of the Upstox access token.
-
-    Tries several providers (SDK-agnostic) then falls back to config.
-    Raises ``OptionContractsServiceError`` when nothing is found.
-    """
-    candidates = [
-        ("services.upstox_auth_service", ("get_access_token", "access_token")),
-        ("services.token_manager",       ("get_access_token", "access_token")),
-        ("token_tasks.token_monitor",    ("get_access_token", "access_token")),
-        ("upstox_auth",                  ("get_access_token", "access_token")),
-    ]
-
-    for mod_path, attrs in candidates:
-        try:
-            mod = importlib.import_module(mod_path)
-        except Exception:
-            continue
-        for attr in attrs:
-            try:
-                obj = getattr(mod, attr, None)
-                if obj is None:
-                    continue
-                if callable(obj):
-                    try:
-                        val = obj()
-                    except Exception:
-                        continue
-                    if val:
-                        return str(val)
-                else:
-                    return str(obj)
-            except Exception:
-                continue
-
-    for attr in ("UPSTOX_ACCESS_TOKEN", "UPSTOX_TOKEN", "ACCESS_TOKEN"):
-        try:
-            v = getattr(config, attr, None)
-            if v:
-                return str(v)
-        except Exception:
-            continue
-
-    raise OptionContractsServiceError(
-        "No Upstox access token available — expected one of "
-        "services.upstox_auth_service.get_access_token(), "
-        "services.token_manager.get_access_token(), "
-        "token_tasks.token_monitor.get_access_token(), or "
-        "config.UPSTOX_ACCESS_TOKEN."
-    )
+    """Return the shared MongoDB-backed token used by the live feed."""
+    token = token_service.get_access_token()
+    if not token:
+        raise OptionContractsServiceError(
+            "Upstox access token unavailable from the shared MongoDB token service."
+        )
+    return str(token).strip()
 
 
 # --------------------------------------------------------------------------- #
