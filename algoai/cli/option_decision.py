@@ -142,10 +142,11 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
     elif bull - bear >= 2 and groups >= 2: decision, direction, side = "CALL_BIAS", "BULLISH", "CALL"
     elif bear - bull >= 2 and groups >= 2: decision, direction, side = "PUT_BIAS", "BEARISH", "PUT"
     else: decision, direction, side = "NO_CLEAR_EDGE", "NEUTRAL", "NONE"
-    if decision == "NO_CLEAR_EDGE" and spot_reliable: confidence, summary = "LOW", "No directional edge met both the score-margin and independent-evidence requirements."
-    elif margin >= 5 and groups >= 3: confidence, summary = "HIGH", f"{decision} has score margin {margin} across {groups} evidence groups."
-    elif margin >= 3: confidence, summary = "MODERATE", f"{decision} has score margin {margin} across {groups} evidence groups."
-    else: confidence, summary = "LOW", f"{decision} meets the minimum rule but has limited score separation; confirmation is important."
+    if spot_reliable:
+        if decision == "NO_CLEAR_EDGE": confidence, summary = "LOW", "No directional edge met both the score-margin and independent-evidence requirements."
+        elif margin >= 5 and groups >= 3: confidence, summary = "HIGH", f"{decision} has score margin {margin} across {groups} evidence groups."
+        elif margin >= 3: confidence, summary = "MODERATE", f"{decision} has score margin {margin} across {groups} evidence groups."
+        else: confidence, summary = "LOW", f"{decision} meets the minimum rule but has limited score separation; confirmation is important."
 
     totals = source.get("option_totals") if isinstance(source.get("option_totals"), dict) else {}
     coverage = totals.get("oi_change_coverage") if isinstance(totals.get("oi_change_coverage"), dict) else {}
