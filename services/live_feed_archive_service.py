@@ -1,0 +1,413 @@
+"""Persist full-mode index and option-chain feeds as recoverable minute JSON.
+
+The service consumes the existing MarketDataStreamerV3 connection. It never
+creates a second Upstox WebSocket. Upstox I1 OHLC is stored verbatim; option
+Greeks are independently aggregated as minute OHLC.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import time
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from core import config
+from core.live_feed_archive_config import (
+    INDEX_ARCHIVE_CONFIG, OPTION_CHAIN_SELECTION_HOUR,
+    OPTION_CHAIN_SELECTION_MINUTE, OPTION_CHAIN_RETRY_SECONDS,
+    ARCHIVE_FLUSH_SECONDS, ARCHIVE_DATA_ROOT,
+)
+from services.live_feed_service import live_feed_service
+from services.option_contracts_service import option_contracts_service
+
+logger = logging.getLogger(__name__)
+_GREEKS = ("delta", "theta", "gamma", "vega", "rho")
+
+
+def _tz():
+    try:
+        return ZoneInfo(config.MARKET_TIMEZONE)
+    except Exception:
+        return ZoneInfo("Asia/Kolkata")
+
+
+def _now():
+    return datetime.now(_tz())
+
+
+def _safe(value):
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, dict):
+        return {str(k): _safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_safe(v) for v in value]
+    return str(value)
+
+
+def _number(value):
+    try:
+        result = float(value)
+        return result if result == result else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_name(value):
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(value)).strip("_")
+
+
+class LiveFeedArchiveService:
+    def __init__(self):
+        self.root = config.PROJECT_ROOT / ARCHIVE_DATA_ROOT
+        self._lock = threading.RLock()
+        self._working = {}
+        self._dirty = set()
+        self._metadata = {}
+        self._option_keys = set()
+        self._selected_day = None
+        self._last_selection_attempt = 0.0
+        self._last_flush = 0.0
+        self._stop = threading.Event()
+        self._thread = None
+        self._listeners_registered = False
+        self._last_status = {"status": "starting"}
+
+    def start(self):
+        if not self._listeners_registered:
+            live_feed_service.add_feed_listener(self.on_feed)
+            self._listeners_registered = True
+        self._restore_working_state()
+        if not self._thread or not self._thread.is_alive():
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._run, name="live-feed-archive", daemon=True
+            )
+            self._thread.start()
+        # NIFTY index feed is mandatory and is already part of the core
+        # subscription set. Other indices are static-config opt-ins.
+        for slug, item in INDEX_ARCHIVE_CONFIG.items():
+            if item.get("enabled") or item.get("mandatory"):
+                live_feed_service.subscribe_instrument(item["instrument_key"])
+        logger.info("[feed-archive] started; config=%s", self.configuration())
+        return True
+
+    def stop(self):
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=8)
+        self.flush(force=True)
+
+    def configuration(self):
+        return {
+            slug: {**item, "enabled": bool(item.get("enabled") or item.get("mandatory"))}
+            for slug, item in INDEX_ARCHIVE_CONFIG.items()
+        }
+
+    def _run(self):
+        while not self._stop.wait(1):
+            now = _now()
+            if now.weekday() < 5 and (
+                now.hour > OPTION_CHAIN_SELECTION_HOUR
+                or (now.hour == OPTION_CHAIN_SELECTION_HOUR
+                    and now.minute >= OPTION_CHAIN_SELECTION_MINUTE)
+            ):
+                self.select_due_option_chains()
+            if time.monotonic() - self._last_flush >= ARCHIVE_FLUSH_SECONDS:
+                self.flush()
+
+    def select_due_option_chains(self, force=False):
+        today = _now().date().isoformat()
+        with self._lock:
+            if self._selected_day == today and not force:
+                return self._last_status
+            if (not force and time.monotonic() - self._last_selection_attempt
+                    < OPTION_CHAIN_RETRY_SECONDS):
+                return self._last_status
+            self._last_selection_attempt = time.monotonic()
+
+        # Only NIFTY is mandatory today. Other index maps are prepared for
+        # future enablement without adding env-driven configuration.
+        targets = [
+            (slug, item) for slug, item in INDEX_ARCHIVE_CONFIG.items()
+            if item.get("mandatory") or (
+                item.get("enabled") and item.get("option_chain_enabled", True)
+            )
+        ]
+        results = []
+        for slug, item in targets:
+            try:
+                result = self._select_one(slug, item, today)
+                results.append(result)
+            except Exception as exc:
+                logger.exception("[feed-archive] option selection failed: %s", slug)
+                results.append({"underlying": slug, "status": "error",
+                                "error": f"{type(exc).__name__}: {exc}"})
+        status = "ok" if results and all(x["status"] == "ok" for x in results) else "partial"
+        with self._lock:
+            self._selected_day = today if status == "ok" else None
+            self._last_status = {"status": status, "date": today, "results": results}
+        return self._last_status
+
+    def _select_one(self, slug, item, day):
+        key = item["instrument_key"]
+        ltp = live_feed_service.get_latest_ltp(key)
+        if ltp is None:
+            raise RuntimeError(f"No live LTP available for {key}; retry scheduled")
+        radius = float(item["strike_range_points"])
+        expiries = option_contracts_service.list_expiries(
+            underlying_key=key, force_refresh=True
+        ).get("expiries") or []
+        today = date.fromisoformat(day)
+        valid = []
+        for value in expiries:
+            try:
+                expiry = date.fromisoformat(str(value)[:10])
+                if expiry >= today:
+                    valid.append(expiry)
+            except ValueError:
+                continue
+        if not valid:
+            raise RuntimeError(f"No valid expiry returned for {key}")
+        # Expiry today remains valid for today's session; only dates before
+        # today are discarded.
+        expiry = min(valid).isoformat()
+        lower, upper = ltp - radius, ltp + radius
+        fetched = option_contracts_service.fetch(
+            underlying_key=key, strike_min=lower, strike_max=upper,
+            expiry_date=expiry, instrument_type=None, force_refresh=True,
+        )
+        contracts = fetched.get("contracts") or []
+        if not contracts:
+            raise RuntimeError(f"No contracts returned for {key}, expiry={expiry}")
+        folder = self.root / "option_chain" / slug / day
+        folder.mkdir(parents=True, exist_ok=True)
+        manifest = {
+            "date": day, "underlying": slug, "underlying_key": key,
+            "underlying_ltp_at_selection": ltp,
+            "strike_min": lower, "strike_max": upper, "expiry_date": expiry,
+            "selected_at": _now().isoformat(), "count": len(contracts),
+            "contracts": [_safe(c) for c in contracts],
+        }
+        self._atomic_json(folder / "instruments.json", manifest)
+        subscribed, failed = [], []
+        for contract in contracts:
+            instrument_key = str(contract.get("instrument_key") or "").strip()
+            if not instrument_key:
+                failed.append({"contract": _safe(contract), "reason": "missing instrument_key"})
+                continue
+            try:
+                from services.instrument_registry import instrument_registry
+                if not instrument_registry.get(instrument_key):
+                    instrument_registry.register_adhoc(
+                        instrument_key,
+                        trading_symbol=contract.get("trading_symbol") or instrument_key,
+                        underlying=slug,
+                    )
+                if live_feed_service.subscribe_instrument(instrument_key):
+                    subscribed.append(instrument_key)
+                    self._option_keys.add(instrument_key)
+                    self._metadata[instrument_key] = {
+                        "kind": "option", "slug": slug, "date": day,
+                        "contract": _safe(contract),
+                    }
+                else:
+                    failed.append({"instrument_key": instrument_key, "reason": "subscribe_failed"})
+            except Exception as exc:
+                failed.append({"instrument_key": instrument_key, "reason": str(exc)})
+        self._last_status = {
+            "status": "ok" if not failed else "partial",
+            "underlying": slug, "expiry_date": expiry,
+            "selected": len(contracts), "subscribed": len(subscribed),
+            "failed": failed,
+        }
+        logger.info("[feed-archive] selected %s contracts=%d subscribed=%d failed=%d expiry=%s",
+                    slug, len(contracts), len(subscribed), len(failed), expiry)
+        return self._last_status
+
+    def on_feed(self, instrument_key: str, feed: dict, current_ts=None):
+        if not isinstance(feed, dict):
+            return
+        index_cfg = next((
+            (slug, item) for slug, item in INDEX_ARCHIVE_CONFIG.items()
+            if (item.get("enabled") or item.get("mandatory"))
+            and item["instrument_key"] == instrument_key
+        ), None)
+        option_meta = self._metadata.get(instrument_key)
+        if not index_cfg and not option_meta:
+            return
+        body = self._feed_body(feed, "index" if index_cfg else "option")
+        if not body:
+            return
+        if index_cfg:
+            slug, item = index_cfg
+            path = self.root / "index" / slug
+            meta = {"kind": "index", "slug": slug, "instrument_key": instrument_key,
+                    "trading_symbol": item["label"]}
+        else:
+            slug = option_meta["slug"]
+            path = self.root / "option_chain" / slug / option_meta["date"] / "live_feed"
+            meta = option_meta
+        path.mkdir(parents=True, exist_ok=True)
+        file_path = path / f"{_safe_name(instrument_key)}.json"
+        with self._lock:
+            state = self._working.get(instrument_key)
+            minute = body.get("i1")
+            minute_ts = str(minute.get("ts")) if isinstance(minute, dict) else None
+            if minute_ts:
+                if state and state.get("minute_ts") != minute_ts:
+                    self._finalize(instrument_key, state)
+                    state = None
+                if state is None:
+                    state = self._new_minute(minute_ts, minute, body)
+                else:
+                    state["snapshot"] = body
+                    self._update_greeks(state, body.get("greeks") or {})
+                    state["updated_at"] = _now().isoformat()
+                self._working[instrument_key] = state
+            record = self._metadata.setdefault(instrument_key, {})
+            record.update(meta)
+            record["file_path"] = str(file_path.relative_to(config.PROJECT_ROOT))
+            self._dirty.add(instrument_key)
+            self._write_instrument_manifest(path.parent, record)
+
+    def _feed_body(self, feed, kind):
+        ff = feed.get("fullFeed") or feed.get("ff") or {}
+        market = feed.get("marketFF") or ff.get("marketFF") or {}
+        index = feed.get("indexFF") or ff.get("indexFF") or {}
+        # V3 index payloads can place indexFF beneath fullFeed; legacy
+        # ff.indexFF is tolerated as a payload shape, not as an endpoint.
+        source = index if index else market
+        if not source:
+            source = ff if isinstance(ff, dict) else {}
+        ohlc = (source.get("marketOHLC") or ff.get("marketOHLC")
+                or feed.get("marketOHLC") or {})
+        rows = ohlc.get("ohlc") if isinstance(ohlc, dict) else []
+        i1 = next((x for x in reversed(rows or [])
+                   if isinstance(x, dict) and str(x.get("interval")).upper() == "I1"), None)
+        ltpc = source.get("ltpc") or market.get("ltpc") or index.get("ltpc") or feed.get("ltpc") or {}
+        if not i1:
+            return None
+        return {
+            "i1": _safe(i1), "ltpc": _safe(ltpc),
+            "greeks": _safe(market.get("optionGreeks") or feed.get("optionGreeks") or {}),
+            "market_depth": _safe(market.get("marketLevel") or feed.get("marketLevel") or {}),
+            "market_snapshot": _safe(market),
+            "index_snapshot": _safe(index),
+            "one_day_ohlc": _safe(next((x for x in rows or []
+                if isinstance(x, dict) and str(x.get("interval")).lower() in ("1d", "d")), None)),
+            "i30_ohlc": _safe([x for x in rows or [] if isinstance(x, dict)
+                and str(x.get("interval")).upper() == "I30"]),
+            "current_ts": current_ts,
+            "received_at": _now().isoformat(),
+        }
+
+    def _new_minute(self, ts, candle, body):
+        state = {
+            "minute_ts": ts, "upstox_ohlc": _safe(candle),
+            "snapshot": body, "greeks_ohlc": {},
+            "started_at": _now().isoformat(), "updated_at": _now().isoformat(),
+        }
+        self._update_greeks(state, body.get("greeks") or {})
+        return state
+
+    def _update_greeks(self, state, greeks):
+        for name in _GREEKS:
+            value = _number(greeks.get(name))
+            if value is None:
+                continue
+            bar = state["greeks_ohlc"].get(name)
+            if bar is None:
+                state["greeks_ohlc"][name] = {
+                    "open": value, "high": value, "low": value, "close": value
+                }
+            else:
+                bar["high"] = max(bar["high"], value)
+                bar["low"] = min(bar["low"], value)
+                bar["close"] = value
+
+    def _finalize(self, key, state):
+        meta = self._metadata.get(key) or {}
+        file_path = self.root / meta.get("file_path", "")
+        if not file_path.name:
+            return
+        try:
+            existing = json.loads(file_path.read_text(encoding="utf-8")) if file_path.exists() else {}
+            candles = existing.setdefault("candles", [])
+            if not any(str(x.get("minute_ts")) == state["minute_ts"] for x in candles):
+                candles.append({
+                    "minute_ts": state["minute_ts"],
+                    "upstox_ohlc": state["upstox_ohlc"],
+                    "greeks_ohlc": state["greeks_ohlc"],
+                    "snapshot": state["snapshot"],
+                    "finalized_at": _now().isoformat(),
+                })
+                candles.sort(key=lambda x: str(x.get("minute_ts")))
+            existing.update({"instrument": meta, "updated_at": _now().isoformat()})
+            self._atomic_json(file_path, existing)
+        except Exception:
+            logger.exception("[feed-archive] minute finalize failed for %s", key)
+
+    def flush(self, force=False):
+        with self._lock:
+            keys = list(self._dirty)
+            for key in keys:
+                meta = self._metadata.get(key) or {}
+                if not meta.get("file_path"):
+                    continue
+                file_path = self.root / meta["file_path"]
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                payload = {
+                    "instrument": meta,
+                    "working_minute": _safe(self._working.get(key)),
+                    "updated_at": _now().isoformat(),
+                }
+                try:
+                    self._atomic_json(file_path.with_suffix(".state.json"), payload)
+                    self._dirty.discard(key)
+                except Exception:
+                    logger.exception("[feed-archive] state flush failed for %s", key)
+            self._last_flush = time.monotonic()
+
+    def _restore_working_state(self):
+        # State files are intentionally restored only for the current
+        # session date; prior days remain immutable history.
+        for file_path in self.root.glob("option_chain/*/*/live_feed/*.state.json"):
+            try:
+                payload = json.loads(file_path.read_text(encoding="utf-8"))
+                meta = payload.get("instrument") or {}
+                if meta.get("date") != _now().date().isoformat():
+                    continue
+                key = str(meta.get("contract", {}).get("instrument_key") or "")
+                state = payload.get("working_minute")
+                if key and state:
+                    self._metadata[key] = meta
+                    self._working[key] = state
+                    self._option_keys.add(key)
+                    live_feed_service.subscribe_instrument(key)
+            except Exception:
+                logger.exception("[feed-archive] state restore failed: %s", file_path)
+
+    def _write_instrument_manifest(self, folder, meta):
+        if folder.name == "live_feed":
+            folder = folder.parent
+        manifest = folder / "instruments.json"
+        if manifest.exists():
+            return
+        self._atomic_json(manifest, {"instruments": [meta], "created_at": _now().isoformat()})
+
+    @staticmethod
+    def _atomic_json(path, payload):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(path.suffix + ".tmp")
+        temp.write_text(json.dumps(_safe(payload), ensure_ascii=False, indent=2,
+                                   allow_nan=False), encoding="utf-8")
+        temp.replace(path)
+
+
+live_feed_archive_service = LiveFeedArchiveService()
