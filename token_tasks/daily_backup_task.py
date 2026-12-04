@@ -27,7 +27,7 @@ def _completion_message(summary: dict[str, Any]) -> str:
     root = summary.get("root_folder") or "—"
     files = summary.get("files") or []
 
-    if status == "uploaded":
+    if status in {"uploaded", "uploaded_cleanup_partial"}:
         bullets: list[str] = []
         for f in files:
             if not f.get("uploaded"):
@@ -39,12 +39,15 @@ def _completion_message(summary: dict[str, Any]) -> str:
                 bullets.append(f"   🔗 {f.get('mega_link')}")
         return build(
             emoji="📦",
-            title="Daily Backup · Uploaded",
+            title=("Daily Backup · Uploaded" if status == "uploaded" else "Daily Backup · Uploaded (cleanup partial)"),
             fields=[
                 ("Date", date_str),
                 ("Root", root),
                 ("Total size", summary.get("total_size_human")),
-                ("Uploaded", summary.get("uploaded_count")),
+                ("Archive", summary.get("filename")),
+                ("SHA-256", summary.get("sha256")),
+                ("Cleanup", (summary.get("cleanup") or {}).get("status")),
+                ("Uploaded", "verified"),
             ],
             sections=[("MEGA", "☁️", bullets or ["—"])],
             status="success",
@@ -144,9 +147,10 @@ def run_daily_backup() -> None:
                 "Doing",
                 "🔍",
                 [
-                    "Zip configured folders",
-                    "Upload to MEGA cloud",
-                    "Record progress state in MongoDB",
+                    "Create backups/YYYYMMDD_data.zip from the complete data/ folder",
+                    "Upload to MEGA engine_v5/ and verify filename + size",
+                    "Record local SHA-256 and MongoDB backup status",
+                    "Remove only the verified market-date live-feed records",
                 ],
             )],
             status="started",
@@ -160,7 +164,7 @@ def run_daily_backup() -> None:
 
         if status == "uploaded":
             level = "SUCCESS"
-        elif status in {"partial", "no_data"}:
+        elif status in {"partial", "no_data", "uploaded_cleanup_partial"}:
             level = "WARNING"
         elif status == "already_running":
             level = "INFO"
@@ -174,7 +178,7 @@ def run_daily_backup() -> None:
         logger.info(
             "Daily backup completed: status=%s uploaded=%s size=%s date=%s",
             status,
-            summary.get("uploaded_count"),
+            summary.get("filename"),
             summary.get("total_size_human"),
             summary.get("date"),
         )
