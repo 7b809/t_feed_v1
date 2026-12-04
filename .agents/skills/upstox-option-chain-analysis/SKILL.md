@@ -144,3 +144,20 @@ The first event-aware data foundation is implemented separately from the determi
 - Snapshot documents are immutable inserts containing capture time, resolved expiry, instrument key, strike coverage, spot validation, normalized option rows and calculated metrics.
 - Missing OI/IV values remain null. Historical comparisons must use matching index, instrument, expiry and strike coverage.
 - The archiver never calls order endpoints. The existing deterministic option-decision thresholds and scoring are unchanged.
+
+
+## Live collection, MCP access and event-aware synthesis (algocli_v2)
+
+The live collector is a separate scheduled process. Run `scripts/live_collector.py` once per scheduler tick. It archives immutable Upstox snapshots in MongoDB, writes timestamped JSON under `data/option_chain_live/`, and maintains a convenience latest JSON file. It calculates snapshot deltas only for compatible index, expiry, instrument and strike coverage.
+
+Antigravity can retrieve evidence through the read-only MCP server in `services/mcp_server.py`. Available tools include latest/previous/history snapshots, event radar, past/upcoming events and event-to-market context. Configure the MCP client using the repository's Python environment and the same MongoDB settings. The MCP service must have read-only MongoDB permissions.
+
+For event-aware reports, retrieve the current market snapshot, previous compatible snapshot, bounded history, and past/live/future event radar. Assess:
+- Whether spot movement and option positioning are directionally consistent with a sourced event.
+- Whether fresh CE writing or PE unwinding is visible in compatible snapshot deltas.
+- Whether ATM IV and premiums changed around an upcoming or recently occurred event.
+- Whether comparable historical event windows show a similar repricing pattern, only when the data coverage is compatible.
+
+Every statement must be classified as `SOURCED_FACT`, `CALCULATED_METRIC` or `AI_INTERPRETATION`. Include source URL, source timestamp and verification state for event facts; include market capture timestamps and spot validation for market facts. A temporal relationship is not proof of causation. If event feeds or comparable historical snapshots are unavailable, state that explicitly.
+
+Keep the existing `CALL_BIAS`, `PUT_BIAS` and `NO_CLEAR_EDGE` scoring unchanged. Event impact is a separate assessment and must not change the deterministic decision. Do not infer or estimate missing historical OI/IV. Use Python `requests` for HTTP requests; no other HTTP client is permitted. All Upstox access remains GET-only.
