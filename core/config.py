@@ -266,7 +266,7 @@ CLEANUP_REMOVE_FOLDERS = _csv(
 
 CLEANUP_RESERVED_FOLDERS = _csv(
     "CLEANUP_RESERVED_FOLDERS",
-    "meta_data,.git,.venv,venv,myenv,templates,routes,"
+    "data,meta_data,.git,.venv,venv,myenv,templates,routes,"
     "services,core,token_tasks,upstox_app,static,tests",
 )
 
