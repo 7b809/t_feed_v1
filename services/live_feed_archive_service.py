@@ -591,16 +591,43 @@ class LiveFeedArchiveService:
                 payload = json.loads(file_path.read_text(encoding="utf-8"))
                 meta = payload.get("instrument") or {}
                 state = payload.get("working_minute")
-                if not state or state.get("session_date") != _now().date().isoformat():
+                if not state:
                     continue
                 contract = meta.get("contract") or {}
                 key = str(meta.get("instrument_key") or contract.get("instrument_key") or "")
-                if key:
-                    self._metadata[key] = meta
+                if not key:
+                    continue
+
+                session_date = str(state.get("session_date") or "")
+                today = _now().date().isoformat()
+                self._metadata[key] = meta
+                if session_date == today:
                     self._working[key] = state
                     if meta.get("kind") == "option":
                         self._option_keys.add(key)
                     live_feed_service.subscribe_instrument(key)
+                elif session_date and session_date < today:
+                    # Recover a prior session's last working minute after a
+                    # process crash/restart. It is now closed, and finalize
+                    # is idempotent if the candle was already written.
+                    if self._finalize(key, state):
+                        try:
+                            file_path.unlink(missing_ok=True)
+                        except OSError:
+                            logger.exception(
+                                "[feed-archive] recovered minute but could not "
+                                "remove old state file %s", file_path,
+                            )
+                        logger.info(
+                            "[feed-archive] recovered previous session minute "
+                            "instrument=%s session_date=%s",
+                            key, session_date,
+                        )
+                    else:
+                        logger.error(
+                            "[feed-archive] previous session state retained "
+                            "because finalization failed: %s", file_path,
+                        )
             except Exception:
                 logger.exception("[feed-archive] state restore failed: %s", file_path)
 
