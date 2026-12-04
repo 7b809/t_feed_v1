@@ -87,6 +87,39 @@ def classify_buildup(oi_chg: float | None, ltp_chg: float | None) -> str:
     return "Neutral / Flat"
 
 
+def _fresh_positioning_note(
+    side: str, strike: float, oi_change: float | None, ltp_change: float | None
+) -> str | None:
+    """Describe heavy fresh OI addition only when price confirms its classification."""
+    if oi_change is None or oi_change <= 0:
+        return None
+
+    classification = classify_buildup(oi_change, ltp_change)
+    if side == "CE":
+        if classification == "Short Buildup":
+            return (
+                f"Heavy fresh Call writing at {strike:.0f} CE; "
+                "this may indicate potential resistance, subject to spot confirmation."
+            )
+        if classification == "Long Buildup":
+            return (
+                f"Heavy fresh Call buying at {strike:.0f} CE; "
+                "this indicates bullish option-premium participation, not guaranteed underlying follow-through."
+            )
+    elif side == "PE":
+        if classification == "Short Buildup":
+            return (
+                f"Heavy fresh Put writing at {strike:.0f} PE; "
+                "this may indicate potential support, subject to spot confirmation."
+            )
+        if classification == "Long Buildup":
+            return (
+                f"Heavy fresh Put buying at {strike:.0f} PE; "
+                "this indicates bearish option-premium participation, not guaranteed underlying follow-through."
+            )
+    return None
+
+
 def resolve_token() -> str | None:
     """
     Resolve the production Upstox token using the same MongoDB-backed provider
@@ -602,14 +635,17 @@ def analyze_rows(
         })
         strike = float(row["strike"])
         if abs(strike - spot) <= step:
-            if row.get("ce_oi") and ce_change is not None and ce_change > 0 and ce_change / row["ce_oi"] >= 0.40:
-                squeeze_notes.append(
-                    f"Heavy fresh Call addition at {strike:.0f} CE; a sustained move above this strike may force short covering."
-                )
-            if row.get("pe_oi") and pe_change is not None and pe_change > 0 and pe_change / row["pe_oi"] >= 0.40:
-                squeeze_notes.append(
-                    f"Heavy fresh Put addition at {strike:.0f} PE; a sustained move below this strike may force unwinding."
-                )
+            ce_oi = _number(row.get("ce_oi"))
+            if ce_oi is not None and ce_oi > 0 and ce_change is not None and ce_change / ce_oi >= 0.40:
+                note = _fresh_positioning_note("CE", strike, ce_change, row.get("ce_ltp_chg"))
+                if note:
+                    squeeze_notes.append(note)
+
+            pe_oi = _number(row.get("pe_oi"))
+            if pe_oi is not None and pe_oi > 0 and pe_change is not None and pe_change / pe_oi >= 0.40:
+                note = _fresh_positioning_note("PE", strike, pe_change, row.get("pe_ltp_chg"))
+                if note:
+                    squeeze_notes.append(note)
 
     nearest_res = min((float(row["strike"]) for row in resistance), default=atm_strike + step)
     nearest_sup = max((float(row["strike"]) for row in support), default=atm_strike - step)
