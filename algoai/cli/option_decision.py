@@ -147,5 +147,6 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
             "invalidation_conditions": invalidation, "risk_notes": risk,
             "context": {"pcr": pcr, "spot_change_pct": change,
                         "call_oi_change": totals.get("call_oi_change"), "put_oi_change": totals.get("put_oi_change"),
-                        "support_levels": levels.get("support_strikes", []), "resistance_levels": levels.get("resistance_strikes", [])}},
+                        "support_levels": levels.get("support_strikes", []), "resistance_levels": levels.get("resistance_strikes", []),
+                        "atm_greeks": source.get("greeks"), "data_quality": quality}},
         "market_data": {"complete_original_option_chain_json": source}}

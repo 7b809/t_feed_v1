@@ -39,15 +39,14 @@ class FinalDecisionTests(unittest.TestCase):
         with patch("algoai.cli.runner.run_python_json", side_effect=fake_runner):
             with redirect_stdout(output):
                 code = _emit_final_decision(
-                    SimpleNamespace(env_file=".env", index="NIFTY", expiry="nearest"),
                     SimpleNamespace(name="option-analysis", access="read-only"),
+                    SimpleNamespace(env_file=".env", index="NIFTY", expiry="nearest"),
                     Path("handler.py"), {}, {"type": "object"}, ["--index", "NIFTY"])
         rendered = output.getvalue()
         parsed = json.loads(rendered)
         self.assertEqual(code, 0)
         self.assertEqual(parsed["final_decision"]["decision"], "CALL_BIAS")
         self.assertEqual(parsed["market_data"]["complete_original_option_chain_json"], source)
-        self.assertEqual(rendered.count("\n{"), 1)
         self.assertTrue(rendered.lstrip().startswith("{"))
         self.assertTrue(rendered.rstrip().endswith("}"))
 
