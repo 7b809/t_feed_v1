@@ -270,6 +270,33 @@
     <div class="col-12">
       <div class="card">
         <div class="card-header">
+          <span class="title"><i class="bi bi-globe2"></i> Global Index Monitoring</span>
+          <span class="count" id="globalIndexCount">0 selected</span>
+        </div>
+        <div class="px-3 py-2 small text-secondary">
+          Intraday candle calculations only · refresh follows Upstox instrument latency and market schedule · WebSocket planned for a later phase
+        </div>
+        <div class="table-responsive">
+          <table class="table mb-0">
+            <thead>
+              <tr>
+                <th>Global Index</th>
+                <th>Instrument Key</th>
+                <th>TF</th>
+                <th class="text-end">Candles</th>
+                <th class="text-end">LTP</th>
+                <th>Live Status</th>
+              </tr>
+            </thead>
+            <tbody id="globalCycleBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-12">
+      <div class="card">
+        <div class="card-header">
           <span class="title"><i class="bi bi-star-fill text-warning"></i> Latest Signal (Today)</span>
           <span class="count" id="latestCount">0 signals</span>
         </div>
@@ -378,11 +405,11 @@
   }
 
   function sourceClass(s) {
-    return s === "LIVE" ? "source-live" : "source-derived";
+    return s === "LIVE" || s === "LIVE_INTRADAY" ? "source-live" : "source-derived";
   }
 
   function statusClass(s) {
-    return s && s.startsWith("NEW") ? "status-new" : "status-none";
+    return s && (s.startsWith("NEW") || s.includes("NEW")) ? "status-new" : "status-none";
   }
 
   function fmtPrice(p) {
@@ -413,12 +440,49 @@
     el.textContent = formatDuration((Date.now() - savedTimestampMs) / 1000);
   }
 
-  function renderCycle(rows) {
-    const ordered = sortByInstrumentPriority(rows);
+  function renderCycle(rows, globalInstruments) {
+    const allRows = sortByInstrumentPriority(rows);
+    const ordered = allRows.filter(r => !String(r.key || "").startsWith("GLOBAL_INDEX|"));
     const body = document.getElementById("cycleBody");
     document.getElementById("cycleCount").textContent = ordered.length + " rows";
     if (!ordered.length) {
-      body.innerHTML = '<tr><td colspan="6" class="empty">Loading snapshot…</td></tr>';
+      body.innerHTML = '<tr><td colspan="6" class="empty">Waiting for regular instrument snapshot…</td></tr>';
+    } else {
+      body.innerHTML = ordered.map(r => `
+        <tr>
+          <td class="instrument">${r.name}</td>
+          <td>${r.key}</td>
+          <td>${r.tf}</td>
+          <td class="text-end">${r.bars}</td>
+          <td class="text-end price">${fmtPrice(r.ltp)}</td>
+          <td class="${statusClass(r.status)}">${r.status}</td>
+        </tr>
+      `).join("");
+    }
+    renderGlobalCycle(
+      allRows.filter(r => String(r.key || "").startsWith("GLOBAL_INDEX|")),
+      globalInstruments || []
+    );
+  }
+
+  function renderGlobalCycle(rows, selectedInstruments) {
+    const body = document.getElementById("globalCycleBody");
+    const byKey = new Map(rows.map(row => [row.key, row]));
+    const selected = selectedInstruments.map(item => {
+      return byKey.get(item.instrument_key) || {
+        name: item.name,
+        key: item.instrument_key,
+        tf: "1min",
+        bars: "—",
+        ltp: null,
+        status: "WAITING FOR ACTIVE SESSION"
+      };
+    });
+    const ordered = sortByInstrumentPriority(selected);
+    document.getElementById("globalIndexCount").textContent =
+      selected.length + " selected · " + rows.length + " updated";
+    if (!ordered.length) {
+      body.innerHTML = '<tr><td colspan="6" class="empty">No selected global indices were loaded from the Upstox master.</td></tr>';
       return;
     }
     body.innerHTML = ordered.map(r => `
@@ -502,7 +566,7 @@
     savedTimestampMs = parseSavedTime(data.last_run);
     updateElapsedTimer();
 
-    renderCycle(data.cycle_rows || []);
+    renderCycle(data.cycle_rows || [], data.global_instruments || []);
     renderLatest(data.latest_signals || []);
     renderLb1(data.last_but_one || []);
     renderLive(data.new_live || []);
