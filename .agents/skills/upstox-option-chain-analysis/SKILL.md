@@ -71,7 +71,7 @@ Tools exposed to Antigravity:
 
 The bridge accepts no token, MongoDB URL, arbitrary command, script path, or API URL from tool arguments. It rejects any result that does not explicitly contain `"read_only": true`. It does not expose order-management operations.
 
-See [Antigravity MCP setup](../../../../docs/antigravity-upstox-mcp.md) for installation and workspace configuration instructions.
+See [Antigravity MCP setup](../../../docs/antigravity-upstox-mcp.md) for installation and workspace configuration instructions.
 
 ## Result contract
 
