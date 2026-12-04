@@ -6,6 +6,14 @@ def sample(pcr=1.25, change=0.4, ce="Short Buildup", pe="Short Buildup"):
     return {"read_only": True, "status": "ok", "index": "NIFTY", "expiry": "2026-12-10",
             "resolved_expiry": "2026-12-10", "metrics": {"pcr": pcr},
             "spot": {"ltp": 24900 * (1 + change / 100) if change is not None else None, "prev_close": 24900, "change_pct": change},
+            "spot_validation": {
+                "status": "OK", "validated": True,
+                "sources": {"upstox_ltp_v3": {
+                    "last_price": 24900 * (1 + change / 100) if change is not None else None,
+                    "previous_close": 24900,
+                }},
+                "warnings": [],
+            },
             "option_totals": {"call_oi_change": 1000, "put_oi_change": 2500,
                               "oi_change_coverage": {"call_rows": 3, "put_rows": 3, "total_rows": 3}},
             "buildup_summary": [{"ce_buildup": ce, "pe_buildup": pe} for _ in range(3)],
@@ -27,6 +35,11 @@ class FinalDecisionTests(unittest.TestCase):
             "read_only": True, "status": "ok", "index": "NIFTY", "expiry": "2026-12-10",
             "resolved_expiry": "2026-12-10", "metrics": {"pcr": 1.3},
             "spot": {"ltp": 25000, "prev_close": 24900, "change_pct": 0.5},
+            "spot_validation": {
+                "status": "OK", "validated": True,
+                "sources": {"upstox_ltp_v3": {"last_price": 25000, "previous_close": 24900}},
+                "warnings": [],
+            },
             "buildup_summary": [],
             "option_totals": {"call_oi_change": 10, "put_oi_change": 20},
             "levels": {"support_strikes": [], "resistance_strikes": []},
@@ -66,6 +79,7 @@ class FinalDecisionTests(unittest.TestCase):
 
     def test_spot_change_missing_ltp_is_unavailable_and_not_scored(self):
         src = sample(); src["spot"]["ltp"] = None
+        src["spot_validation"]["sources"]["upstox_ltp_v3"]["last_price"] = None
         out = build_final_decision(src)["final_decision"]
         calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
         self.assertIsNone(calc["result_pct"])
@@ -75,6 +89,7 @@ class FinalDecisionTests(unittest.TestCase):
 
     def test_spot_change_missing_previous_close_is_unavailable_and_not_scored(self):
         src = sample(); src["spot"].pop("prev_close")
+        src["spot_validation"]["sources"]["upstox_ltp_v3"]["previous_close"] = None
         out = build_final_decision(src)["final_decision"]
         calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
         self.assertIsNone(calc["result_pct"])
@@ -85,6 +100,7 @@ class FinalDecisionTests(unittest.TestCase):
         for previous_close in (0, -1):
             with self.subTest(previous_close=previous_close):
                 src = sample(); src["spot"]["prev_close"] = previous_close
+                src["spot_validation"]["sources"]["upstox_ltp_v3"]["previous_close"] = previous_close
                 out = build_final_decision(src)["final_decision"]
                 calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
                 self.assertIsNone(calc["result_pct"])
@@ -95,6 +111,8 @@ class FinalDecisionTests(unittest.TestCase):
         src = sample(change=-0.8)
         src["spot"]["ltp"] = 24900.0
         src["spot"]["prev_close"] = 24900.0
+        src["spot_validation"]["sources"]["upstox_ltp_v3"]["last_price"] = 24900.0
+        src["spot_validation"]["sources"]["upstox_ltp_v3"]["previous_close"] = 24900.0
         out = build_final_decision(src)["final_decision"]
         calc = next(item for item in out["calculations"] if item["indicator"] == "UNDERLYING_SESSION_CHANGE")
         self.assertEqual(calc["result_pct"], 0.0)
