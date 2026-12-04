@@ -335,7 +335,8 @@ class LiveFeedArchiveService:
         return self._last_status
 
     def on_feed(self, instrument_key: str, feed: dict, current_ts=None):
-        if not isinstance(feed, dict) or not self._inside_market_window(_now()):
+        now = _now()
+        if not isinstance(feed, dict) or not (self._is_market_day(now.date()) and self._inside_market_window(now)):
             return
         index_cfg = next((
             (slug, item) for slug, item in INDEX_ARCHIVE_CONFIG.items()
