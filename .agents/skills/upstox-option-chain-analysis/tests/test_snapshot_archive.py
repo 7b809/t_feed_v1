@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import unittest
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
-from services.snapshot_archive import build_snapshot, archive_snapshot, compatible_snapshots
+from snapshot_archive import build_snapshot, archive_snapshot, compatible_snapshots
 
 
 class FakeCollection:
