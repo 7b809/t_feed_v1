@@ -17,10 +17,14 @@ IST = ZoneInfo("Asia/Kolkata")
 MARKET_START = (9, 0)
 MARKET_END = (16, 0)
 NIFTY_INDEX_KEY = "NSE_INDEX|Nifty 50"
+GIFT_NIFTY_INDEX_KEY = "GLOBAL_INDEX|SGX NIFTY"
 LOCAL_RUNTIME_DIR = ".runtime"
 LOCAL_INSTRUMENT_SNAPSHOT = os.path.join(LOCAL_RUNTIME_DIR, "isolation_instruments.json")
 PREOPEN_CLEANUP_MARKER_DIR = os.path.join(LOCAL_RUNTIME_DIR, "preopen_cleanup")
-INSTRUMENTS = {NIFTY_INDEX_KEY: "NIFTY 50"}
+INSTRUMENTS = {
+    NIFTY_INDEX_KEY: "NIFTY 50",
+    GIFT_NIFTY_INDEX_KEY: "GIFT NIFTY",
+}
 _instruments_lock = threading.RLock()
 _loaded_event_signature = None
 _loaded_event_date = None
@@ -91,6 +95,7 @@ def _apply_instrument_snapshot(snapshot, persist=False):
     global _loaded_event_signature, _loaded_event_date
     discovered = dict(snapshot.get("instruments") or {})
     discovered.setdefault(NIFTY_INDEX_KEY, "NIFTY 50")
+    discovered.setdefault(GIFT_NIFTY_INDEX_KEY, "GIFT NIFTY")
     with _instruments_lock:
         previous = dict(INSTRUMENTS)
         INSTRUMENTS.clear()
@@ -116,6 +121,7 @@ def _reset_instruments_for_date(trade_date):
     with _instruments_lock:
         INSTRUMENTS.clear()
         INSTRUMENTS[NIFTY_INDEX_KEY] = "NIFTY 50"
+        INSTRUMENTS[GIFT_NIFTY_INDEX_KEY] = "GIFT NIFTY"
     _loaded_event_signature = None
     _loaded_event_date = None
 
