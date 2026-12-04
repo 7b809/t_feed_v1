@@ -84,6 +84,7 @@ class LiveFeedArchiveService:
         self._last_status = {"status": "starting"}
         self._window_state = None
         self._last_feed_start_attempt = 0.0
+        self._last_session_finalize_attempt = 0.0
         self._market_day_cache = {}
 
     def start(self):
@@ -193,7 +194,18 @@ class LiveFeedArchiveService:
         if live_feed_service.is_running():
             logger.info("[feed-archive] market window closed; stopping shared feed")
             live_feed_service.stop()
-        if was_active:
+        stop_time = dt_time(MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE)
+        has_today_working_state = any(
+            state.get("session_date") == now.date().isoformat()
+            for state in self._working.values()
+        )
+        retry_due = (
+            now.time() >= stop_time
+            and has_today_working_state
+            and time.monotonic() - self._last_session_finalize_attempt >= 10
+        )
+        if was_active or retry_due:
+            self._last_session_finalize_attempt = time.monotonic()
             self.finalize_session()
         if self._window_state != "idle":
             next_start = self._next_market_start(now)
