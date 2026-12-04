@@ -865,8 +865,8 @@ def run_once_for_today(force: bool = False):
 
         cleanup_previous_days(cycle_date)
 
-        # GIFT NIFTY has its own extended-session live-only processor.
-        # The regular Indian-market batch must never historical-backfill it.
+        # Every GLOBAL_INDEX instrument (including GIFT NIFTY) has its own
+        # session-aware live-candle processor and is excluded from historical backfill.
         instruments = {
             key: name for key, name in _get_instruments().items()
             if not key.startswith("GLOBAL_INDEX|")
