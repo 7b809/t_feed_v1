@@ -11,7 +11,7 @@ import logging
 import re
 import threading
 import time
-from datetime import date, datetime
+from datetime import date, datetime, time as dt_time, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -21,6 +21,8 @@ from core.live_feed_archive_config import (
     INDEX_ARCHIVE_CONFIG, OPTION_CHAIN_SELECTION_HOUR,
     OPTION_CHAIN_SELECTION_MINUTE, OPTION_CHAIN_RETRY_SECONDS,
     ARCHIVE_FLUSH_SECONDS, ARCHIVE_DATA_ROOT,
+    MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE,
+    MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE,
 )
 from services.live_feed_service import live_feed_service
 from services.option_contracts_service import option_contracts_service
@@ -77,6 +79,9 @@ class LiveFeedArchiveService:
         self._thread = None
         self._listeners_registered = False
         self._last_status = {"status": "starting"}
+        self._window_state = None
+        self._last_feed_start_attempt = 0.0
+        self._market_day_cache = {}
 
     def start(self):
         if not self._listeners_registered:
@@ -109,10 +114,96 @@ class LiveFeedArchiveService:
             for slug, item in INDEX_ARCHIVE_CONFIG.items()
         }
 
+    def _is_market_day(self, day: date) -> bool:
+        if day.weekday() >= 5:
+            return False
+        key = day.isoformat()
+        if key not in self._market_day_cache:
+            allowed = True
+            try:
+                from services.market_holiday_service import market_holiday_service
+                result = market_holiday_service.get_holiday(key)
+                if result.get("status") == "error":
+                    logger.warning(
+                        "[feed-archive] holiday lookup failed for %s; "
+                        "treating weekday as eligible: %s",
+                        key, result.get("error"),
+                    )
+                else:
+                    allowed = not bool(result.get("is_holiday"))
+            except Exception:
+                logger.exception(
+                    "[feed-archive] holiday lookup unavailable for %s; "
+                    "treating weekday as eligible", key,
+                )
+            self._market_day_cache[key] = allowed
+            # Keep this cache small; the holiday service maintains its own TTL.
+            if len(self._market_day_cache) > 20:
+                self._market_day_cache = {key: allowed}
+        return bool(self._market_day_cache[key])
+
+    @staticmethod
+    def _inside_market_window(now: datetime) -> bool:
+        start = dt_time(MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE)
+        stop = dt_time(MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE)
+        return start <= now.time() < stop
+
+    def _next_market_start(self, now: datetime) -> datetime:
+        candidate = now.date()
+        if (not self._is_market_day(candidate)
+                or now.time() >= dt_time(MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE)):
+            candidate += timedelta(days=1)
+        for _ in range(15):
+            if self._is_market_day(candidate):
+                return datetime.combine(
+                    candidate,
+                    dt_time(MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE),
+                    tzinfo=now.tzinfo,
+                )
+            candidate += timedelta(days=1)
+        # Defensive fallback; normal exchange calendars always yield a weekday.
+        return datetime.combine(
+            candidate,
+            dt_time(MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE),
+            tzinfo=now.tzinfo,
+        )
+
+    def _manage_market_window(self, now: datetime) -> bool:
+        active = self._is_market_day(now.date()) and self._inside_market_window(now)
+        if active:
+            if self._window_state != "active":
+                logger.info(
+                    "[feed-archive] market window active; starting shared feed "
+                    "(%02d:%02d-%02d:%02d %s)",
+                    MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE,
+                    MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE,
+                    getattr(config, "MARKET_TIMEZONE", "Asia/Kolkata"),
+                )
+            if (not live_feed_service.is_running()
+                    and time.monotonic() - self._last_feed_start_attempt >= 10):
+                self._last_feed_start_attempt = time.monotonic()
+                live_feed_service.start()
+            self._window_state = "active"
+            return True
+
+        if live_feed_service.is_running():
+            logger.info("[feed-archive] market window closed; stopping shared feed")
+            live_feed_service.stop()
+        if self._window_state != "idle":
+            next_start = self._next_market_start(now)
+            logger.info(
+                "[feed-archive] idle mode — no market-data WebSocket or "
+                "collection until next market day %s",
+                next_start.strftime("%A %Y-%m-%d %H:%M %Z"),
+            )
+        self._window_state = "idle"
+        return False
+
     def _run(self):
         while not self._stop.wait(1):
             now = _now()
-            if now.weekday() < 5 and (
+            market_active = self._manage_market_window(now)
+            if market_active and (
                 now.hour > OPTION_CHAIN_SELECTION_HOUR
                 or (now.hour == OPTION_CHAIN_SELECTION_HOUR
                     and now.minute >= OPTION_CHAIN_SELECTION_MINUTE)
@@ -122,17 +213,14 @@ class LiveFeedArchiveService:
                 self.flush()
 
     def select_due_option_chains(self, force=False):
-        today = _now().date().isoformat()
-        try:
-            from services.market_holiday_service import market_holiday_service
-            holiday = market_holiday_service.get_today()
-            if holiday.get("is_holiday"):
-                self._last_status = {"status": "skipped", "date": today,
-                                     "reason": "market_holiday"}
-                return self._last_status
-        except Exception:
-            # Provider failure must not suppress collection on a real session.
-            logger.warning("[feed-archive] holiday lookup unavailable; continuing")
+        now = _now()
+        today = now.date().isoformat()
+        if not (self._is_market_day(now.date()) and self._inside_market_window(now)):
+            self._last_status = {
+                "status": "idle", "date": today,
+                "reason": "outside_market_window",
+            }
+            return self._last_status
         with self._lock:
             if self._selected_day == today and not force:
                 return self._last_status
@@ -247,7 +335,7 @@ class LiveFeedArchiveService:
         return self._last_status
 
     def on_feed(self, instrument_key: str, feed: dict, current_ts=None):
-        if not isinstance(feed, dict):
+        if not isinstance(feed, dict) or not self._inside_market_window(_now()):
             return
         index_cfg = next((
             (slug, item) for slug, item in INDEX_ARCHIVE_CONFIG.items()
@@ -257,7 +345,7 @@ class LiveFeedArchiveService:
         option_meta = self._metadata.get(instrument_key)
         if not index_cfg and not option_meta:
             return
-        body = self._feed_body(feed, "index" if index_cfg else "option")
+        body = self._feed_body(feed, "index" if index_cfg else "option", current_ts)
         if not body:
             return
         if index_cfg:
@@ -292,7 +380,7 @@ class LiveFeedArchiveService:
             self._dirty.add(instrument_key)
             self._write_instrument_manifest(path, record)
 
-    def _feed_body(self, feed, kind):
+    def _feed_body(self, feed, kind, current_ts=None):
         ff = feed.get("fullFeed") or feed.get("ff") or {}
         market = feed.get("marketFF") or ff.get("marketFF") or {}
         index = feed.get("indexFF") or ff.get("indexFF") or {}
