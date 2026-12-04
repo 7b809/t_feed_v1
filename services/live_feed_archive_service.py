@@ -366,7 +366,7 @@ class LiveFeedArchiveService:
                 meta = self._metadata.get(key) or {}
                 if not meta.get("file_path"):
                     continue
-                file_path = self.root / meta["file_path"]
+                file_path = config.PROJECT_ROOT / meta["file_path"]
                 file_path.parent.mkdir(parents=True, exist_ok=True)
                 payload = {
                     "instrument": meta,
