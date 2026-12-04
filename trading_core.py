@@ -379,7 +379,7 @@ def cleanup_previous_days(today_date):
         entry_path = os.path.join(DATA_ROOT_DIR, entry)
         if not os.path.isdir(entry_path):
             # Remove legacy root-level daily snapshot files.
-            match = re.search(r"(\\d{4}-\\d{2}-\\d{2})\\.json$", entry)
+            match = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", entry)
             if match and match.group(1) < today_str:
                 try:
                     os.remove(entry_path)
@@ -407,7 +407,7 @@ def cleanup_previous_days(today_date):
             file_path = os.path.join(entry_path, filename)
             if not os.path.isfile(file_path):
                 continue
-            match = re.search(r"(\\d{4}-\\d{2}-\\d{2})\\.json$", filename)
+            match = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", filename)
             if match and match.group(1) < today_str:
                 try:
                     os.remove(file_path)
