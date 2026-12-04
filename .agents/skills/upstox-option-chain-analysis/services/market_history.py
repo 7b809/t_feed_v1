@@ -1,0 +1,65 @@
+"""Read-only MongoDB queries used by the MCP analysis server."""
+from __future__ import annotations
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+def _parse_time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+def latest_snapshot(collection: Any, index: str, expiry: str | None = None) -> dict[str, Any] | None:
+    query: dict[str, Any] = {"index": index.upper()}
+    if expiry:
+        query["expiry"] = expiry
+    return collection.find_one(query, sort=[("captured_at", -1)])
+
+def previous_snapshot(collection: Any, index: str, expiry: str | None = None) -> dict[str, Any] | None:
+    query: dict[str, Any] = {"index": index.upper()}
+    if expiry:
+        query["expiry"] = expiry
+    cursor = collection.find(query).sort("captured_at", -1).skip(1).limit(1)
+    return next(iter(cursor), None)
+
+def snapshot_history(collection: Any, index: str, expiry: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+    query: dict[str, Any] = {"index": index.upper()}
+    if expiry:
+        query["expiry"] = expiry
+    return list(collection.find(query).sort("captured_at", -1).limit(max(1, min(int(limit), 500))))
+
+def event_radar(collection: Any, *, index: str | None = None, window_hours: int = 72,
+                now: datetime | None = None, limit: int = 500) -> dict[str, list[dict[str, Any]]]:
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    hours = max(1, min(int(window_hours), 24 * 30))
+    start, end = current - timedelta(hours=hours), current + timedelta(hours=hours)
+    past: list[dict[str, Any]] = []
+    live: list[dict[str, Any]] = []
+    future: list[dict[str, Any]] = []
+    for event in collection.find({}).limit(max(1, min(int(limit), 2000))):
+        affected = event.get("affected_indices") or []
+        if index and affected and index.upper() not in [str(item).upper() for item in affected]:
+            continue
+        scheduled = _parse_time(event.get("scheduled_at"))
+        if scheduled is None or scheduled < start or scheduled > end:
+            continue
+        if event.get("status") in {"cancelled", "postponed"}:
+            continue
+        if scheduled < current:
+            past.append(event)
+        elif (scheduled - current).total_seconds() <= 15 * 60 and event.get("status") == "occurred":
+            live.append(event)
+        else:
+            future.append(event)
+    past.sort(key=lambda item: item.get("scheduled_at", ""), reverse=True)
+    live.sort(key=lambda item: item.get("scheduled_at", ""))
+    future.sort(key=lambda item: item.get("scheduled_at", ""))
+    return {"past": past, "live": live, "future": future}
+
+def event_by_id(collection: Any, event_id: str) -> dict[str, Any] | None:
+    return collection.find_one({"event_id": event_id})
