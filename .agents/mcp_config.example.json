@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "upstox-option-chain": {
+      "command": "/home/ubuntu/TheProjects/novag7/algoapp/.venv-mcp/bin/python",
+      "args": [
+        "/home/ubuntu/TheProjects/novag7/algoapp/.agents/skills/upstox-option-chain-analysis/mcp_server.py"
+      ],
+      "env": {
+        "ALGOAI_BIN": "/home/ubuntu/.local/bin/algoai"
+      }
+    }
+  }
+}
