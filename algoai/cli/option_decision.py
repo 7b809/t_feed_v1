@@ -1,4 +1,4 @@
-""""Deterministic, auditable directional assessment from validated option-chain JSON."""
+"""Deterministic, auditable directional assessment from validated option-chain JSON."""
 from __future__ import annotations
 from typing import Any
 
