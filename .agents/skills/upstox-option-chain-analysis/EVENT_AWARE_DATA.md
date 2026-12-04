@@ -8,7 +8,7 @@ Events remain in `MARKET_EVENTS_COLLECTION` (default `market_events`) in `MARKET
 
 - `event_type=scheduled`: source-provided calendar item; `scheduled_at` is required.
 - `event_type=breaking_news`: article/announcement; `published_at` and `source_timestamp` are retained while `scheduled_at` remains null.
-- Publication time is never substituted for scheduled/occurrence time.
+- Publication time is never substituted for scheduled/occurrence time. Provider first-seen timestamps (for example GDELT seendate) remain source_timestamp and are not relabelled as publication time.
 - Provenance includes source name, article URL, feed URL, source timestamp and verification state.
 - Actual, forecast, previous and revised_previous remain null unless supplied by a provider.
 - Instrument/index relevance is retained in affected_instruments and affected_indices.
