@@ -4,19 +4,20 @@ import os
 import re
 import shutil
 import threading
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import upstox_client
+from isolation_repository import load_isolation_instruments
 
 # ================= Configuration =================
 IST = ZoneInfo("Asia/Kolkata")
-INSTRUMENTS = {
-    "NSE_FO|42743": "NIFTY 25550  CE 08 DEC 26",
-    "NSE_FO|42744": "NIFTY 25550  PE 08 DEC 26",
-    "NSE_INDEX|Nifty 50": "NIFTY 50",
-}
+# Rebuilt from today's MongoDB isolation_events; NIFTY spot is always mandatory.
+INSTRUMENTS = {"NSE_INDEX|Nifty 50": "NIFTY 50"}
+_instruments_lock = threading.RLock()
+ISOLATION_POLL_SECONDS = max(2, int(os.getenv("ISOLATION_POLL_SECONDS", "5")))
 
 ATR_PERIOD = 10
 MULTIPLIER = 3.0
@@ -45,9 +46,35 @@ _state_lock = threading.Lock()
 _run_lock = threading.Lock()
 
 
+def _get_instruments():
+    with _instruments_lock:
+        return dict(INSTRUMENTS)
+
+
+def refresh_instruments_from_mongo(trade_date):
+    """Replace the active instrument universe with today's isolation event keys."""
+    discovered = load_isolation_instruments(trade_date.strftime("%Y-%m-%d"))
+    if not discovered:
+        discovered = {"NSE_INDEX|Nifty 50": "NIFTY 50"}
+    with _instruments_lock:
+        previous_keys = set(INSTRUMENTS)
+        INSTRUMENTS.clear()
+        INSTRUMENTS.update(discovered)
+        added_keys = set(discovered) - previous_keys
+    if added_keys:
+        print(f"  [MONGO] Added {len(added_keys)} instrument(s): {', '.join(sorted(added_keys))}")
+    return added_keys
+
+
 def get_state():
     with _state_lock:
-        return dict(_live_state)
+        state = dict(_live_state)
+    state["instruments"] = [
+        {"instrument_key": key, "trading_symbol": name}
+        for key, name in _get_instruments().items()
+    ]
+    state["instrument_count"] = len(state["instruments"])
+    return state
 
 
 def _set_state(**kwargs):
@@ -66,7 +93,7 @@ def sanitize_folder_name(name: str, fallback_key: str = "") -> str:
 
 
 def get_instrument_folder(inst_key: str, inst_name: str = "") -> str:
-    resolved_name = inst_name or INSTRUMENTS.get(inst_key, inst_key)
+    resolved_name = inst_name or _get_instruments().get(inst_key, inst_key)
     return os.path.join(DATA_ROOT_DIR, sanitize_folder_name(resolved_name, inst_key))
 
 
@@ -303,7 +330,7 @@ def load_instrument_store(inst_key: str, d, inst_name: str = ""):
             return {
                 "date": d.strftime("%Y-%m-%d"),
                 "instrument_key": inst_key,
-                "name": inst_name or INSTRUMENTS.get(inst_key, inst_key),
+                "name": inst_name or _get_instruments().get(inst_key, inst_key),
                 "saved_at": None,
                 "signals": data,
                 "cycle_row": None,
@@ -404,7 +431,7 @@ def get_last_but_one(signals, inst_key, tf, today_str=None):
 
 def build_last_but_one_rows(signals, today_str=None):
     rows = []
-    for inst_key, inst_name in INSTRUMENTS.items():
+    for inst_key, inst_name in _get_instruments().items()
         for unit, mult in TIMEFRAMES:
             tf_label = f"{mult}min"
             rec = get_last_but_one(signals, inst_key, tf_label, today_str)
@@ -428,7 +455,7 @@ def _collect_from_instrument_stores(d):
     saved_times = []
     loaded_count = 0
 
-    for inst_key, inst_name in INSTRUMENTS.items():
+    for inst_key, inst_name in _get_instruments().items()
         store = load_instrument_store(inst_key, d, inst_name)
         if not store:
             continue
@@ -441,7 +468,7 @@ def _collect_from_instrument_stores(d):
         new_found.extend(store.get("new_live", []))
 
     all_signals.sort(key=lambda x: x.get("detected_at", ""))
-    inst_key_set = set(INSTRUMENTS.keys())
+    inst_key_set = set(_get_instruments().keys())
     latest_rows = latest_signal_per_instrument(
         all_signals, inst_key_set, today_str, only_today=SHOW_ONLY_TODAY_SIGNALS
     )
@@ -483,7 +510,7 @@ def preload_today_snapshot():
     cleanup_previous_days(cycle_date)
 
     bundle = _collect_from_instrument_stores(cycle_date)
-    if bundle["loaded_count"] == len(INSTRUMENTS) and bundle["cycle_rows"]:
+    if bundle["loaded_count"] == len(_get_instruments()) and bundle["cycle_rows"]:
         _publish_bundle(
             bundle,
             display_path,
@@ -509,16 +536,17 @@ def preload_today_snapshot():
 def run_once_for_today(force: bool = False):
     """Fetch once per instrument for today and store in data/<folder_name>/."""
     with _run_lock:
-        now = datetime.now()
+        now = datetime.now(IST)
         cycle_date = now.date()
         today_str = cycle_date.strftime("%Y-%m-%d")
         display_path = os.path.join(DATA_ROOT_DIR, "<instrument_folder>", f"signals_{today_str}.json")
 
         cleanup_previous_days(cycle_date)
 
+        instruments = _get_instruments()
         if not force:
             bundle = _collect_from_instrument_stores(cycle_date)
-            if bundle["loaded_count"] == len(INSTRUMENTS) and bundle["cycle_rows"]:
+            if bundle["loaded_count"] == len(instruments) and bundle["cycle_rows"]:
                 print(f"  [CACHE] Using saved stores in {DATA_ROOT_DIR}/ for {today_str}")
                 _publish_bundle(
                     bundle,
@@ -529,14 +557,24 @@ def run_once_for_today(force: bool = False):
                 )
                 return get_state()
 
-        _set_state(is_fetching=True, status_message=f"Fetching once into {DATA_ROOT_DIR}/ for {today_str}...")
+        # Process newly discovered instruments without re-fetching today's cached keys.
+        instruments_to_process = []
+        for key, name in instruments.items():
+            existing_store = load_instrument_store(key, cycle_date, name)
+            if force or not existing_store or not existing_store.get("cycle_row"):
+                instruments_to_process.append((key, name))
+
+        _set_state(
+            is_fetching=True,
+            status_message=f"Processing {len(instruments_to_process)} new/missing instrument(s) for {today_str}...",
+        )
 
         print(f"\n{'='*76}")
         print(f"  SUPERTREND SINGLE FETCH  |  {now.strftime('%Y-%m-%d %H:%M:%S')}  |  ATR({ATR_PERIOD}, {MULTIPLIER})")
         print(f"{'='*76}")
         print(f"  [DIR]  Data root: {os.path.join('.', DATA_ROOT_DIR)}")
 
-        for inst_key, inst_name in INSTRUMENTS.items():
+        for inst_key, inst_name in instruments_to_process:
             inst_folder = get_instrument_folder(inst_key, inst_name)
             inst_file = get_instrument_signal_file(inst_key, cycle_date, inst_name)
             prior_store = load_instrument_store(inst_key, cycle_date, inst_name)
@@ -645,9 +683,32 @@ def run_once_for_today(force: bool = False):
         return get_state()
 
 
+def _initial_load_and_watch_isolation_events():
+    """Bootstrap today's dynamic instrument set and poll for newly saved events."""
+    initialized_date = None
+    while True:
+        today = datetime.now(IST).date()
+        try:
+            added_keys = refresh_instruments_from_mongo(today)
+            if initialized_date != today:
+                preload_today_snapshot()
+                run_once_for_today(force=False)
+                initialized_date = today
+            elif added_keys:
+                run_once_for_today(force=False)
+        except Exception as exc:
+            message = f"Waiting for MongoDB isolation_events: {exc}"
+            print(f"  [MONGO][WARN] {message}")
+            _set_state(is_fetching=True, status_message=message)
+        time.sleep(ISOLATION_POLL_SECONDS)
+
+
 def start_initial_load():
-    """Preload any existing snapshot for today, then fetch once if missing."""
-    preload_today_snapshot()
-    t = threading.Thread(target=run_once_for_today, kwargs={"force": False}, daemon=True)
+    """Start the MongoDB bootstrap and ongoing isolation-event watcher."""
+    t = threading.Thread(
+        target=_initial_load_and_watch_isolation_events,
+        name="isolation-event-watcher",
+        daemon=True,
+    )
     t.start()
     return t
