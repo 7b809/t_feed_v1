@@ -20,7 +20,8 @@ if str(ROOT) not in sys.path:
 sys.path.insert(0, str(SKILL / "services"))
 sys.path.insert(0, str(SCRIPTS))
 
-from event_calendar import ensure_event_indexes, ingest_feed_payload
+from event_calendar import ensure_event_indexes
+from event_sources import ingest_market_event_sources
 from fetch_option_chain_analysis import INDEX_CONFIG, analyze_rows, fetch_live_upstox_chain, resolve_token
 from snapshot_archive import archive_snapshot, build_snapshot, compatible_snapshots, ensure_snapshot_indexes
 
@@ -72,28 +73,6 @@ def _snapshot_delta(current: dict[str, Any], previous: dict[str, Any] | None) ->
         "rows": changes,
         "missing_values_remain_null": True,
     }
-
-def _ingest_configured_feeds(collection: Any) -> dict[str, int]:
-    raw = os.getenv("MARKET_EVENT_FEEDS_JSON", "").strip()
-    if not raw:
-        return {"feeds": 0, "inserted": 0, "duplicates": 0, "rejected": 0}
-    feeds = json.loads(raw)
-    if not isinstance(feeds, list):
-        raise ValueError("MARKET_EVENT_FEEDS_JSON must be a JSON array.")
-    totals = {"feeds": 0, "inserted": 0, "duplicates": 0, "rejected": 0}
-    for feed in feeds:
-        if not isinstance(feed, dict) or not isinstance(feed.get("url"), str):
-            raise ValueError("Each event feed must contain a URL.")
-        url = feed["url"].strip()
-        if not url.startswith("https://"):
-            raise ValueError("Event feed URLs must use HTTPS.")
-        response = requests.get(url, headers={"Accept": "application/json"}, timeout=TIMEOUT_SECONDS)
-        response.raise_for_status()
-        result = ingest_feed_payload(response.json(), feed_url=url, collection=collection)
-        totals["feeds"] += 1
-        for key in ("inserted", "duplicates", "rejected"):
-            totals[key] += result[key]
-    return totals
 
 def _write_json(snapshot: dict[str, Any], base_dir: Path) -> tuple[Path, Path]:
     base_dir.mkdir(parents=True, exist_ok=True)
@@ -152,8 +131,8 @@ def main() -> int:
         refresh_minutes = max(1, int(os.getenv("MARKET_EVENT_REFRESH_EVERY_MINUTES", "5")))
         if captured.minute % refresh_minutes == 0:
             try:
-                snapshot["event_ingestion"] = {"status": "ok", **_ingest_configured_feeds(events)}
-            except (requests.RequestException, ValueError, json.JSONDecodeError) as exc:
+                snapshot["event_ingestion"] = {"status": "ok", **ingest_market_event_sources(events, upstox_token=token)}
+            except Exception as exc:
                 snapshot["event_ingestion"] = {"status": "error", "error": str(exc)}
         else:
             snapshot["event_ingestion"] = {

@@ -16,7 +16,7 @@ for entry in (ROOT, SERVICE_DIR):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 load_dotenv(ROOT / ".env", override=False)
-from market_history import event_by_id, event_radar, latest_snapshot, previous_snapshot, snapshot_history, snapshots_near_event
+from market_history import event_by_id, event_radar, latest_snapshot, previous_snapshot, recent_breaking_news, snapshot_history, snapshots_near_event
 
 mcp = FastMCP("algoapp-v2-market-readonly")
 
@@ -98,6 +98,15 @@ def get_upcoming_events(index: str = "NIFTY", window_hours: int = 168) -> str:
         client.close()
 
 @mcp.tool()
+@mcp.tool()
+def get_breaking_market_news(instrument_key: str = "", hours: int = 48, limit: int = 100) -> str:
+    """Return recent source-attributed breaking news, optionally filtered to one tracked instrument."""
+    client, _, events = _collections()
+    try:
+        return _serialize(recent_breaking_news(events, instrument_key=instrument_key or None, hours=hours, limit=limit))
+    finally:
+        client.close()
+
 def get_event_market_context(event_id: str, index: str = "NIFTY", snapshot_limit: int = 120) -> str:
     """Return an event and recent snapshots; temporal association is not causal proof."""
     client, snapshots, events = _collections()

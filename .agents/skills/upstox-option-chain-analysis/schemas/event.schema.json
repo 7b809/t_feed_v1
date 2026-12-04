@@ -1,23 +1,11 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MarketEvent",
-  "type": "object",
-  "required": ["event_id", "title", "scheduled_at", "source_timestamp", "source_url", "verification_state", "status"],
-  "properties": {
-    "event_id": {"type": "string", "minLength": 1},
-    "title": {"type": "string", "minLength": 1},
-    "category": {"type": "string"},
-    "country": {"type": ["string", "null"]},
-    "affected_indices": {"type": "array", "items": {"type": "string"}},
-    "scheduled_at": {"type": "string", "format": "date-time"},
-    "source_timestamp": {"type": "string", "format": "date-time"},
-    "source_url": {"type": "string", "format": "uri"},
-    "feed_url": {"type": "string", "format": "uri"},
-    "source_status": {"type": "string"},
-    "verification_state": {"enum": ["source_attributed", "independently_verified", "unverified"]},
-    "status": {"enum": ["scheduled", "occurred", "cancelled", "postponed", "unknown"]},
-    "importance": {},
-    "expected_impact": {},
-    "captured_at": {"type": "string", "format": "date-time"}
-  }
-}
+ "$schema":"https://json-schema.org/draft/2020-12/schema","title":"MarketEvent","type":"object",
+ "required":["event_id","event_type","title","source_timestamp","source_url","source_name","verification_state","status"],
+ "properties":{"event_id":{"type":"string","minLength":1},"dedupe_key":{"type":"string"},"event_type":{"enum":["scheduled","breaking_news"]},
+ "title":{"type":"string","minLength":1},"summary":{"type":["string","null"]},"category":{"type":"string"},"country":{"type":["string","null"]},
+ "source_name":{"type":"string"},"affected_indices":{"type":"array","items":{"type":"string"}},"affected_instruments":{"type":"array","items":{"type":"string"}},
+ "scheduled_at":{"type":["string","null"],"format":"date-time"},"published_at":{"type":["string","null"],"format":"date-time"},
+ "source_timestamp":{"type":"string","format":"date-time"},"source_url":{"type":"string","format":"uri"},"feed_url":{"type":"string","format":"uri"},
+ "source_status":{"type":"string"},"verification_state":{"enum":["source_attributed","independently_verified","unverified"]},
+ "status":{"enum":["scheduled","occurred","cancelled","postponed","unknown","published","updated","retracted"]},
+ "importance":{},"actual":{},"forecast":{},"previous":{},"revised_previous":{},"expected_impact":{},"captured_at":{"type":"string","format":"date-time"}}}

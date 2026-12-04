@@ -81,3 +81,20 @@ def snapshots_near_event(collection: Any, index: str, scheduled_at: Any,
             selected.append(snapshot)
     selected.sort(key=lambda item: item.get("captured_at", ""))
     return selected
+
+\ndef recent_breaking_news(collection: Any, *, instrument_key: str | None = None, hours: int = 48,
+                         limit: int = 100, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Return recent instrument/global news without inventing an occurrence time."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    cutoff = current - timedelta(hours=max(1, min(int(hours), 24 * 30)))
+    cursor = collection.find({"event_type": "breaking_news"}).sort("published_at", -1).limit(max(1, min(int(limit), 500)))
+    results = []
+    for item in cursor:
+        published = _parse_time(item.get("published_at") or item.get("source_timestamp"))
+        if published is None or published < cutoff or published > current + timedelta(minutes=5):
+            continue
+        instruments = item.get("affected_instruments") or []
+        if instrument_key and instruments and instrument_key not in instruments:
+            continue
+        results.append(item)
+    return results

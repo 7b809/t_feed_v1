@@ -44,7 +44,7 @@ Optional:
 - `LIVE_EXPIRY` (default `nearest`)
 - `LIVE_SNAPSHOT_DIR` (default `data/option_chain_live` under repository root)
 - `MARKET_EVENT_REFRESH_EVERY_MINUTES` (default `5`; configured event feeds are refreshed on this minute cadence, while market snapshots continue every collector run)
-- `MARKET_EVENT_FEEDS_JSON` (optional JSON array of explicitly approved HTTPS JSON feed URLs)
+- `MARKET_EVENT_FEEDS_JSON` (optional scheduled-event JSON feeds)\n- `MARKET_EVENT_RSS_FEEDS_JSON` (optional official RSS feeds; RBI and SEBI defaults are enabled)\n- `MARKET_EVENT_INSTRUMENT_KEYS` (optional comma-separated Upstox instrument keys)\n- `MARKET_EVENT_GDELT_QUERIES_JSON` (optional GDELT query array)
 
 Feed configuration shape (replace with an actual approved provider URL and its documented contract; this example is a placeholder, not a live source):
 
@@ -54,7 +54,7 @@ Feed configuration shape (replace with an actual approved provider URL and its d
 ]
 ```
 
-Each event requires `title`, timezone-aware `scheduled_at`, timezone-aware `source_timestamp`, and `source_url`. Without configured feeds, no event ingestion occurs and the system must not claim live news coverage.
+Scheduled JSON events require title, timezone-aware scheduled_at, timezone-aware source_timestamp and source_url. RBI/SEBI RSS feeds are enabled by default as breaking-news sources. Upstox News and GDELT are optional. NSE and MoSPI need source-specific configuration. Provider failures are isolated and reported separately.
 
 Install dependencies in the project's virtual environment:
 
