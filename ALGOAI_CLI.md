@@ -10,6 +10,9 @@ The modular CLI retains the existing launch_upstox_agy.py entry point and ~/.loc
     algoai skills
     algoai skills upstox-funds
     algoai run upstox-funds --result-format json
+    algoai run option-analysis
+    algoai run option-analysis --index BANKNIFTY --expiry next_week --window 10
+    algoai run option-analysis --result-format json
     algoai run upstox-orders-fetch --result-format json --script-args-json '["--kind","all"]'
     algoai run upstox-portfolio --result-format json --script-args-json '["--kind","holdings"]'
     algoai run upstox-order --allow-write --result-format json --script-args-json '["--instrument","<instrument_key>","--quantity","1","--order-type","LIMIT","--price","100"]'
@@ -80,3 +83,34 @@ leave `--result-format` at its default `text`.
 
 The automatic option-chain path is read-only. It does not expose or execute
 order placement, modification, cancellation, or other trading actions.
+
+
+## Predefined option-analysis skill
+
+The existing `upstox-option-chain-analysis` skill is registered with the CLI alias
+`option-analysis`. The alias appears in `algoai skills`, can be searched with
+`algoai skills --search option-analysis`, and resolves to the same SKILL.md,
+Python handler and JSON schema. No duplicate handler or token manager is created.
+
+Examples:
+
+    algoai run option-analysis
+    algoai run option-analysis --index NIFTY --expiry current_week --window 12
+    algoai run option-analysis --index BANKNIFTY --expiry next_week --window 10
+    algoai run option-analysis --result-format json
+
+Defaults are `--index NIFTY`, `--expiry nearest` and `--window 12`.
+Supported indices are NIFTY, BANKNIFTY, MIDCPNIFTY and SENSEX. Supported
+relative expiries are nearest, current_week, next_week, far_week, current_month,
+next_month and far_month; explicit YYYY-MM-DD dates are also accepted.
+The window must be between 1 and 50.
+
+The default text mode runs the existing read-only Python handler, validates
+its JSON, then passes that exact payload to AGY for explanation and complete
+JSON display. `--result-format json` emits only the validated JSON. Both modes
+use the existing MongoDB-backed Upstox token manager. The predefined skill
+does not place, modify or cancel orders.
+
+The existing natural-language invocation remains supported:
+
+    algoai run "Analyse NIFTY option chain for current week and explain the JSON"

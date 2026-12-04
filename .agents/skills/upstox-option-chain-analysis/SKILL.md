@@ -1,5 +1,6 @@
 ---
 name: upstox-option-chain-analysis
+aliases: option-analysis
 description: Read-only live Upstox index option-chain analysis for NIFTY, BANKNIFTY, MIDCPNIFTY and SENSEX, including PCR, OI buildup, support/resistance observations, ATM premiums, IV, Greeks and trigger levels.
 category: Market Analysis
 access: read-only
@@ -9,6 +10,18 @@ result_schema: schemas/result.schema.json
 ---
 
 # Upstox Option Chain Analysis
+
+CLI alias: `option-analysis`.
+
+Use the short predefined command for routine analysis:
+
+```bash
+algoai run option-analysis
+algoai run option-analysis --index BANKNIFTY --expiry next_week --window 10
+algoai run option-analysis --result-format json
+```
+
+Defaults are NIFTY, nearest available expiry and a 12-interval strike window. The default text mode runs the validated handler first, then asks AGY to explain the result and include the complete JSON. JSON mode returns only the validated handler JSON.
 
 ## Purpose and safety
 

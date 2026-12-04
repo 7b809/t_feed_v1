@@ -25,6 +25,9 @@ Run options:
   --output-format FMT     AGY transport protocol: text, json, or stream-json.
   --result-format FMT     Named-skill result: text or validated json (default: text).
   --script-args-json JSON JSON array of strings passed to a declared direct-Python handler.
+  --index INDEX           Option-analysis index: NIFTY, BANKNIFTY, MIDCPNIFTY, SENSEX.
+  --expiry EXPIRY         Option-analysis expiry (default: nearest).
+  --window N              Option-analysis strike intervals (default: 12; range: 1-50).
   --env-file PATH         Environment file (default: project .env).
   -y, --elapsed-log       Show elapsed-time progress.
   --progress-interval N   Progress interval in seconds (default: 5).
@@ -33,6 +36,9 @@ Examples:
   algoai skills
   algoai skills --search pnl
   algoai run upstox-funds --result-format json
+  algoai run option-analysis
+  algoai run option-analysis --index BANKNIFTY --expiry next_week --window 10
+  algoai run option-analysis --result-format json
   algoai run upstox-orders-fetch --result-format json --script-args-json '[ "--kind", "all" ]'
   algoai run upstox-portfolio --result-format json --script-args-json '[ "--kind", "holdings" ]'
   algoai run upstox-margin --result-format json --script-args-json '[ "--kind", "brokerage", "--instrument", "NSE_EQ|<ISIN>", "--quantity", "1", "--transaction-type", "BUY", "--product", "D", "--price", "100" ]'
@@ -45,7 +51,9 @@ Natural-language run:
   catalogue. Option-chain requests are recognized and executed by the native
   read-only Python handler; AGY then explains the validated JSON.
   For AI explanation plus JSON, leave --result-format at its default 'text'.
-  Use a named skill with --result-format json when you need raw validated JSON only.
+  Use 'algoai run option-analysis' for the predefined option-chain skill.
+  Defaults: index=NIFTY, expiry=nearest, window=12. Use --index, --expiry and --window to override.
+  Use --result-format json for raw validated JSON only; default text mode includes AGY explanation and complete JSON.
 
 JSON mode:
   Available only for skills declaring execution: direct-python, script and result_schema.

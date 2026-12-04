@@ -13,7 +13,7 @@ def handle_skills(name: str = None, query: str = None, as_json: bool = False) ->
     if query is not None:
         terms = [part for part in query.casefold().split() if part]
         matches = [item for item in skills if all(
-            term in " ".join((item.name, item.description, item.category)).casefold()
+            term in " ".join((item.name, *item.aliases, item.description, item.category)).casefold()
             for term in terms)]
         return print_skills(matches, title=f"ALGOAI SKILL SEARCH: {query!r}")
     if name:
@@ -24,6 +24,8 @@ def handle_skills(name: str = None, query: str = None, as_json: bool = False) ->
                 print("Available skills: " + ", ".join(item.name for item in skills))
             return 1
         print(f"Name:        {skill.name}")
+        if skill.aliases:
+            print(f"Aliases:     {', '.join(skill.aliases)}")
         print(f"Category:    {skill.category}")
         print(f"Access:      {skill.access}")
         print(f"Description: {skill.description}")

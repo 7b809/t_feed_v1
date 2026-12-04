@@ -37,7 +37,109 @@ def _script_args(raw: str | None) -> list[str]:
     return value
 
 
+def _run_option_analysis(skill: SkillMeta, args, request, user_context: str = "") -> int:
+    """Execute the existing read-only option-chain handler and optionally explain it with AGY."""
+    if skill.access != "read-only":
+        print("[BLOCKED] option-analysis requires a read-only skill.", file=sys.stderr)
+        return 2
+    if skill.execution != "direct-python" or not skill.script or not skill.result_schema:
+        print("[ERROR] Option-analysis skill is missing its direct-Python JSON handler metadata.", file=sys.stderr)
+        return 2
+    if not 1 <= request.window <= 50:
+        print("[ERROR] --window must be between 1 and 50.", file=sys.stderr)
+        return 2
+    if getattr(args, "script_args_json", None):
+        print("[ERROR] option-analysis uses --index, --expiry and --window; do not combine them with --script-args-json.", file=sys.stderr)
+        return 2
+
+    try:
+        script = _safe_skill_file(skill, skill.script)
+        schema_path = _safe_skill_file(skill, skill.result_schema)
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        script_args = [
+            "--index", request.index,
+            "--expiry", request.expiry,
+            "--window", str(request.window),
+        ]
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    if args.result_format == "json":
+        if user_context.strip():
+            print("[ERROR] Raw JSON mode does not accept positional context; use --index, --expiry and --window.", file=sys.stderr)
+            return 2
+        return run_python_json(
+            script, schema, env_path=args.env_file, skill_name=skill.name,
+            access_level=skill.access, script_args=script_args,
+            write_authorized=False,
+        )
+
+    captured = StringIO()
+    try:
+        with redirect_stdout(captured):
+            execution_code = run_python_json(
+                script, schema, env_path=args.env_file, skill_name=skill.name,
+                access_level=skill.access, script_args=script_args,
+                write_authorized=False,
+            )
+        result_text = captured.getvalue().strip()
+        result = json.loads(result_text)
+    except Exception as exc:
+        print(f"[ERROR] Could not execute the option-analysis handler: {exc}", file=sys.stderr)
+        return 1
+
+    if not isinstance(result, dict) or result.get("read_only") is not True:
+        print("[ERROR] Option-analysis handler returned an invalid or non-read-only result.", file=sys.stderr)
+        return 1
+
+    task = (
+        f"Analyse {request.index} option chain for expiry {request.expiry} "
+        f"using a {request.window}-strike-interval window and explain the complete JSON."
+    )
+    if user_context.strip():
+        task += "\nAdditional user context: " + user_context.strip()
+
+    analysis_prompt = (
+        "The native AlgoAI CLI has already executed the read-only "
+        "upstox-option-chain-analysis skill and schema-validated the JSON below. "
+        "Do not execute another market-data request. Treat this JSON as the sole source "
+        "of live values. Do not invent missing values or overstate the signals.\n\n"
+        "Respond with: (1) a concise market snapshot, (2) PCR and OI positioning, "
+        "(3) support/resistance observations, (4) ATM premiums and Greeks, "
+        "(5) upside/downside trigger observations, (6) data-quality caveats, "
+        "and (7) the complete original JSON in a fenced json block. "
+        "Clearly state that this is read-only analysis and not an order instruction. "
+        "Distinguish measured data from interpretation. If status is error, explain "
+        "the error and do not present a market bias.\n\n"
+        f"User request: {task}\n"
+        f"Execution exit code: {execution_code}\n"
+        f"Validated option-chain JSON:\n```json\n{json.dumps(result, indent=2, ensure_ascii=False)}\n```\n"
+    )
+    return launch_agy_with_token(
+        prompt=analysis_prompt, model=args.model,
+        skip_permissions=args.skip_permissions, output_format=args.output_format,
+        env_path=args.env_file, show_progress=args.elapsed_log,
+        progress_interval=args.progress_interval, command_name="run",
+        skill_name=skill.name, access_level=skill.access, allow_write=False,
+    )
+
+
 def run_skill(skill: SkillMeta, context: str, args) -> int:
+    requested_name = getattr(args, "skill_name", "").strip().casefold()
+    if requested_name == "option-analysis":
+        from algoai.cli.auto_router import OptionChainRequest
+        request = OptionChainRequest(
+            index=getattr(args, "index", None) or "NIFTY",
+            expiry=getattr(args, "expiry", None) or "nearest",
+            window=getattr(args, "window", None) if getattr(args, "window", None) is not None else 12,
+        )
+        return _run_option_analysis(skill, args, request, context)
+
+    if any(getattr(args, field, None) is not None for field in ("index", "expiry", "window")):
+        print("[ERROR] --index, --expiry and --window are only supported by option-analysis.", file=sys.stderr)
+        return 2
+
     if skill.access == "write-capable" and not args.allow_write:
         print(f"[BLOCKED] Skill '{skill.name}' is marked write-capable. Re-run with --allow-write after reviewing its instructions.", file=sys.stderr)
         print("[SAFETY] --allow-write is separate from --skip-permissions and does not replace action-specific confirmations.", file=sys.stderr)
@@ -89,7 +191,6 @@ def run_skill(skill: SkillMeta, context: str, args) -> int:
         env_path=args.env_file, show_progress=args.elapsed_log,
         progress_interval=args.progress_interval, command_name="run",
         skill_name=skill.name, access_level=skill.access, allow_write=args.allow_write)
-
 
 def _launch_auto_agent(prompt: str, skills: list[SkillMeta], args) -> int:
     """Ask AGY to select and use the best installed skill for a natural-language task."""
@@ -160,59 +261,13 @@ def run_auto(prompt: str, skills: list[SkillMeta], args) -> int:
     if skill is None:
         print("[ERROR] The upstox-option-chain-analysis skill is not installed.", file=sys.stderr)
         return 1
-    if skill.access != "read-only":
-        print("[BLOCKED] Automatic option-chain routing requires the skill to be read-only.", file=sys.stderr)
-        return 2
-    if skill.execution != "direct-python" or not skill.script or not skill.result_schema:
-        print("[ERROR] Option-chain skill is missing its direct-Python JSON handler metadata.", file=sys.stderr)
-        return 2
-
-    try:
-        script = _safe_skill_file(skill, skill.script)
-        schema_path = _safe_skill_file(skill, skill.result_schema)
-        schema = json.loads(schema_path.read_text(encoding="utf-8"))
-        script_args = [
-            "--index", option_request.index,
-            "--expiry", option_request.expiry,
-            "--window", str(option_request.window),
-        ]
-        captured = StringIO()
-        with redirect_stdout(captured):
-            execution_code = run_python_json(
-                script, schema, env_path=args.env_file, skill_name=skill.name,
-                access_level=skill.access, script_args=script_args,
-                write_authorized=False,
-            )
-        result_text = captured.getvalue().strip()
-        result = json.loads(result_text)
-    except Exception as exc:
-        print(f"[ERROR] Could not execute the option-chain skill: {exc}", file=sys.stderr)
-        return 1
-
-    if not isinstance(result, dict) or result.get("read_only") is not True:
-        print("[ERROR] Option-chain handler returned an invalid or non-read-only result.", file=sys.stderr)
-        return 1
-
-    analysis_prompt = (
-        "The native AlgoAI CLI has already executed the read-only "
-        "upstox-option-chain-analysis skill and schema-validated the JSON below. "
-        "Do not execute another market-data request. Treat this JSON as the sole source "
-        "of live values. Do not invent missing values or overstate the signals.\n\n"
-        "Respond with: (1) a concise market snapshot, (2) PCR and OI positioning, "
-        "(3) support/resistance observations, (4) ATM premiums and Greeks, "
-        "(5) upside/downside trigger observations, (6) data-quality caveats, "
-        "and (7) the complete original JSON in a fenced json block. "
-        "Clearly state that this is read-only analysis and not an order instruction. "
-        "Distinguish measured data from interpretation. If status is error, explain "
-        "the error and do not present a market bias.\n\n"
-        f"User request: {prompt.strip()}\n"
-        f"Execution exit code: {execution_code}\n"
-        f"Validated option-chain JSON:\n```json\n{json.dumps(result, indent=2, ensure_ascii=False)}\n```\n"
-    )
-    return launch_agy_with_token(
-        prompt=analysis_prompt, model=args.model,
-        skip_permissions=args.skip_permissions, output_format=args.output_format,
-        env_path=args.env_file, show_progress=args.elapsed_log,
-        progress_interval=args.progress_interval, command_name="run-auto",
-        skill_name=skill.name, access_level=skill.access, allow_write=False,
+    from algoai.cli.auto_router import OptionChainRequest
+    return _run_option_analysis(
+        skill, args,
+        OptionChainRequest(
+            index=option_request.index,
+            expiry=option_request.expiry,
+            window=option_request.window,
+        ),
+        prompt,
     )
