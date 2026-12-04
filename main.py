@@ -695,11 +695,29 @@ async def app_lifespan(app: FastAPI):
             await asyncio.sleep(interval_seconds)
             changed = await asyncio.to_thread(token_service.refresh_tokens)
             if changed:
-                logger.info("[token-refresh] MongoDB token changed; reconnecting Upstox live feed")
-                try:
-                    await asyncio.to_thread(live_feed_service.restart, skip_sr_backfill=True)
-                except Exception:
-                    logger.exception("[token-refresh] live-feed reconnect failed; worker will retry")
+                session_open = await asyncio.to_thread(
+                    live_feed_service.is_market_session_open
+                )
+                if session_open:
+                    logger.info(
+                        "[token-refresh] MongoDB token changed; reconnecting "
+                        "the active Upstox live feed"
+                    )
+                    try:
+                        await asyncio.to_thread(
+                            live_feed_service.restart, skip_sr_backfill=True
+                        )
+                    except Exception:
+                        logger.exception(
+                            "[token-refresh] live-feed reconnect failed; "
+                            "worker will retry"
+                        )
+                else:
+                    logger.info(
+                        "[token-refresh] MongoDB token refreshed while feed "
+                        "is idle; WebSocket startup remains scheduled for "
+                        "the next market window"
+                    )
 
     async def _daily_viewer_refresh() -> None:
         """Mandatory weekday 08:00 refresh for read-only viewer deployments.
