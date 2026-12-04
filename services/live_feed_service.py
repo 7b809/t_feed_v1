@@ -72,6 +72,28 @@ class LiveFeedService:
         self._latest_ltp: dict[str, float] = {}
         self._lifecycle_lock = threading.Lock()
         self._generation: int = 0
+        self._feed_listeners = []
+        self._feed_listener_lock = threading.Lock()
+
+    def add_feed_listener(self, callback) -> None:
+        """Register a synchronous raw-feed consumer on the shared socket."""
+        with self._feed_listener_lock:
+            if callback not in self._feed_listeners:
+                self._feed_listeners.append(callback)
+
+    def remove_feed_listener(self, callback) -> None:
+        with self._feed_listener_lock:
+            if callback in self._feed_listeners:
+                self._feed_listeners.remove(callback)
+
+    def _notify_feed_listeners(self, instrument_key, feed, current_ts=None):
+        with self._feed_listener_lock:
+            listeners = tuple(self._feed_listeners)
+        for callback in listeners:
+            try:
+                callback(instrument_key, feed, current_ts)
+            except Exception:
+                logger.exception("Live-feed consumer failed for %s", instrument_key)
 
     def set_loop(self, loop) -> None:
         """Wire the worker service and its broadcast hub to the app loop."""
@@ -384,7 +406,9 @@ class LiveFeedService:
         if not isinstance(feeds, dict):
             return
 
+        current_ts = payload.get("currentTs")
         for instrument_key, feed in feeds.items():
+            self._notify_feed_listeners(instrument_key, feed, current_ts)
             entry = instrument_registry.get(instrument_key)
             if entry is None:
                 entry = instrument_registry.register_adhoc(instrument_key)
