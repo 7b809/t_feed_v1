@@ -79,7 +79,10 @@ def _candle_age_seconds(timestamp: Any, now: datetime) -> float | None:
     if raw is None or raw <= 0:
         return None
     # Upstox OHLC quote timestamps are Unix epoch milliseconds.
-    candle_time = datetime.fromtimestamp(raw / 1000.0, tz=timezone.utc)
+    try:
+        candle_time = datetime.fromtimestamp(raw / 1000.0, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
     return (now - candle_time).total_seconds()
 
 
@@ -137,7 +140,11 @@ def validate_spot_data(
         ltp_quote = _instrument_quote(ltp_payload.get("data"), instrument_key)
     except (requests.exceptions.RequestException, ValueError, KeyError) as exc:
         warnings.append(f"Upstox V3 LTP request failed: {exc}")
-        return _unavailable(instrument_key, warnings)
+        result = _unavailable(instrument_key, warnings)
+        result["sources"]["option_chain"] = {
+            "ltp": chain_ltp, "previous_close": chain_previous_close,
+        }
+        return result
 
     ltp = _number(ltp_quote.get("last_price"))
     previous_close = _number(ltp_quote.get("cp"))
