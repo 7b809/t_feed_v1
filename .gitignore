@@ -1,43 +1,19 @@
-.env
-.env.*
-venv/
-__pycache__/
-*.py[cod]
-*.log
-myenv
-.myenv
-temp
-output
-test
-tests
-
-
-# Secrets & environment variables
-.env
-.env.*
-!.env.example
-config.json
-
-# Python bytecode & build artifacts
 __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
-dist/
+.eggs/
 build/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-
-# Virtual environments
-venv/
+dist/
+.env
 .venv/
+venv/
 myenv/
-env/
+data/
+2026-*/
+2027-*/
 
-# OS & editor files
+logs/
+*.log
 .DS_Store
 Thumbs.db
-.vscode/
-.idea/
-*.log

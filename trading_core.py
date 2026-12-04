@@ -1,0 +1,651 @@
+
+import json
+import os
+import re
+import shutil
+import threading
+from datetime import datetime, timedelta
+
+import pandas as pd
+import upstox_client
+
+# ================= Configuration =================
+INSTRUMENTS = {
+    "NSE_FO|42743": "NIFTY 25550  CE 08 DEC 26",
+    "NSE_FO|42744": "NIFTY 25550  PE 08 DEC 26",
+    "NSE_INDEX|Nifty 50": "NIFTY 50",
+}
+
+ATR_PERIOD = 10
+MULTIPLIER = 3.0
+USE_SMA_ATR = True
+
+TIMEFRAMES = [
+    ("minutes", "1"),
+]
+
+DATA_ROOT_DIR = "data"
+SHOW_ONLY_TODAY_SIGNALS = True
+
+# In-memory state shared with Flask
+_live_state = {
+    "last_run": None,
+    "cycle_rows": [],
+    "latest_signals": [],
+    "last_but_one": [],
+    "new_live": [],
+    "log_file": None,
+    "from_cache": False,
+    "is_fetching": False,
+    "status_message": "Idle",
+}
+_state_lock = threading.Lock()
+_run_lock = threading.Lock()
+
+
+def get_state():
+    with _state_lock:
+        return dict(_live_state)
+
+
+def _set_state(**kwargs):
+    with _state_lock:
+        _live_state.update(kwargs)
+
+
+# ================= Folder Name Helpers =================
+def sanitize_folder_name(name: str, fallback_key: str = "") -> str:
+    raw = (name or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9]+", "_", raw).strip("_")
+    if slug:
+        return slug
+    key_slug = re.sub(r"[^a-z0-9]+", "_", (fallback_key or "instrument").lower()).strip("_")
+    return key_slug or "instrument"
+
+
+def get_instrument_folder(inst_key: str, inst_name: str = "") -> str:
+    resolved_name = inst_name or INSTRUMENTS.get(inst_key, inst_key)
+    return os.path.join(DATA_ROOT_DIR, sanitize_folder_name(resolved_name, inst_key))
+
+
+def get_instrument_signal_file(inst_key: str, d, inst_name: str = "") -> str:
+    folder = get_instrument_folder(inst_key, inst_name)
+    return os.path.join(folder, f"signals_{d.strftime('%Y-%m-%d')}.json")
+
+
+def get_summary_log_path(d) -> str:
+    return os.path.join(DATA_ROOT_DIR, f"snapshot_{d.strftime('%Y-%m-%d')}.json")
+
+
+# ================= Timezone Helper =================
+def to_naive_local(series: pd.Series) -> pd.Series:
+    s = pd.to_datetime(series)
+    if getattr(s.dt, "tz", None) is not None:
+        s = s.dt.tz_localize(None)
+    return s
+
+
+# ================= Supertrend Calculation =================
+def calc_supertrend(df: pd.DataFrame, period=10, multiplier=3.0, use_atr=True):
+    if len(df) < period + 2:
+        return None
+
+    high = df["high"].values
+    low = df["low"].values
+    close = df["close"].values
+    src = (high + low) / 2.0
+
+    tr = [high[0] - low[0]]
+    for i in range(1, len(df)):
+        tr.append(max(
+            high[i] - low[i],
+            abs(high[i] - close[i - 1]),
+            abs(low[i] - close[i - 1]),
+        ))
+
+    if use_atr:
+        atr = [tr[0]]
+        for i in range(1, len(tr)):
+            atr.append((atr[i - 1] * (period - 1) + tr[i]) / period)
+    else:
+        atr = []
+        for i in range(len(tr)):
+            if i < period - 1:
+                atr.append(tr[i])
+            else:
+                atr.append(sum(tr[i - period + 1:i + 1]) / period)
+
+    up = [src[i] - multiplier * atr[i] for i in range(len(src))]
+    dn = [src[i] + multiplier * atr[i] for i in range(len(src))]
+
+    final_up = [up[0]]
+    final_dn = [dn[0]]
+    trend = [1]
+
+    for i in range(1, len(df)):
+        prev_up = final_up[i - 1]
+        prev_dn = final_dn[i - 1]
+        prev_close = close[i - 1]
+        prev_trend = trend[i - 1]
+
+        cur_up = max(up[i], prev_up) if prev_close > prev_up else up[i]
+        cur_dn = min(dn[i], prev_dn) if prev_close < prev_dn else dn[i]
+
+        if prev_trend == -1 and close[i] > prev_dn:
+            cur_trend = 1
+        elif prev_trend == 1 and close[i] < prev_up:
+            cur_trend = -1
+        else:
+            cur_trend = prev_trend
+
+        final_up.append(cur_up)
+        final_dn.append(cur_dn)
+        trend.append(cur_trend)
+
+    return pd.DataFrame({"up": final_up, "dn": final_dn, "trend": trend})
+
+
+def check_signal(df: pd.DataFrame):
+    if df is None or len(df) < 3:
+        return None
+    st = calc_supertrend(df, ATR_PERIOD, MULTIPLIER, USE_SMA_ATR)
+    if st is None or len(st) < 2:
+        return None
+    prev_trend = st["trend"].iloc[-2]
+    cur_trend = st["trend"].iloc[-1]
+    if prev_trend == -1 and cur_trend == 1:
+        return "BUY"
+    if prev_trend == 1 and cur_trend == -1:
+        return "SELL"
+    return None
+
+
+def detect_all_flips(df: pd.DataFrame, period=ATR_PERIOD, multiplier=MULTIPLIER, use_atr=USE_SMA_ATR):
+    if df is None or len(df) < period + 2:
+        return []
+    st = calc_supertrend(df, period, multiplier, use_atr)
+    if st is None or len(st) < 2:
+        return []
+
+    flips = []
+    trend_vals = st["trend"].values
+    closes = df["close"].values
+    ts_vals = df["timestamp"].values
+
+    for i in range(1, len(trend_vals)):
+        if trend_vals[i - 1] == trend_vals[i]:
+            continue
+        side = "BUY" if (trend_vals[i - 1] == -1 and trend_vals[i] == 1) else "SELL"
+        flips.append({
+            "timestamp": pd.Timestamp(ts_vals[i]).to_pydatetime(),
+            "side": side,
+            "price": float(closes[i]),
+        })
+    return flips
+
+
+def derive_flip_signals(inst_key, inst_name, tf_label, merged_df):
+    out = []
+    for f in detect_all_flips(merged_df):
+        out.append({
+            "instrument_key": inst_key,
+            "name": inst_name,
+            "timeframe": tf_label,
+            "side": f["side"],
+            "price": f["price"],
+            "detected_at": f["timestamp"].strftime("%Y-%m-%d %H:%M:%S"),
+            "source": "CANDLE_DERIVED",
+        })
+    return out
+
+
+# ================= Data Fetching =================
+def fetch_historical_10d(instrument_key, interval_unit, multiplier, ref_date):
+    api = upstox_client.HistoryV3Api()
+    start = ref_date - timedelta(days=12)
+    all_dfs = []
+    current = start
+    while current < ref_date:
+        batch_end = min(current + timedelta(days=3), ref_date)
+        try:
+            resp = api.get_historical_candle_data1(
+                instrument_key, interval_unit, multiplier,
+                batch_end.strftime("%Y-%m-%d"), current.strftime("%Y-%m-%d"),
+            )
+            candles = resp.data.candles if hasattr(resp, "data") and resp.data else []
+            if candles:
+                df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
+                all_dfs.append(df)
+        except Exception as e:
+            print(f"  [WARN] Hist {instrument_key} {current}: {e}")
+        current = batch_end
+
+    if not all_dfs:
+        return None
+    df = pd.concat(all_dfs, ignore_index=True)
+    df["timestamp"] = to_naive_local(df["timestamp"])
+    df = df.sort_values("timestamp").drop_duplicates(subset=["timestamp"], keep="last")
+    for c in ["open", "high", "low", "close"]:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    return df.dropna(subset=["close"]).reset_index(drop=True)
+
+
+def fetch_intraday(instrument_key, interval_unit, multiplier):
+    api = upstox_client.HistoryV3Api()
+    try:
+        resp = api.get_intra_day_candle_data(instrument_key, interval_unit, multiplier)
+        candles = resp.data.candles if hasattr(resp, "data") and resp.data else []
+        if not candles:
+            return None
+        df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
+        df["timestamp"] = to_naive_local(df["timestamp"])
+        for c in ["open", "high", "low", "close"]:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        return df.dropna(subset=["close"]).sort_values("timestamp").reset_index(drop=True)
+    except Exception as e:
+        print(f"  [ERR]  Intraday {instrument_key}: {e}")
+        return None
+
+
+# ================= Persistence & Daily Cleanup =================
+def cleanup_previous_days(today_date):
+    """Remove older date folders at root and older daily files inside data/<folder_name>/."""
+    today_str = today_date.strftime("%Y-%m-%d")
+
+    # Clean legacy root-level YYYY-MM-DD folders if present
+    for entry in os.listdir("."):
+        full_path = os.path.join(".", entry)
+        if os.path.isdir(full_path) and len(entry) == 10 and entry[4] == "-" and entry[7] == "-" and entry < today_str:
+            try:
+                shutil.rmtree(full_path)
+                print(f"  [CLEANUP] Removed legacy date folder: {full_path}")
+            except Exception as e:
+                print(f"  [WARN] Cleanup failed for {full_path}: {e}")
+
+    if not os.path.isdir(DATA_ROOT_DIR):
+        return
+
+    for entry in os.listdir(DATA_ROOT_DIR):
+        entry_path = os.path.join(DATA_ROOT_DIR, entry)
+        if os.path.isfile(entry_path):
+            m = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", entry)
+            if m and m.group(1) < today_str:
+                try:
+                    os.remove(entry_path)
+                except Exception as e:
+                    print(f"  [WARN] Cleanup failed for {entry_path}: {e}")
+        elif os.path.isdir(entry_path):
+            for fname in os.listdir(entry_path):
+                fpath = os.path.join(entry_path, fname)
+                if not os.path.isfile(fpath):
+                    continue
+                m = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", fname)
+                if m and m.group(1) < today_str:
+                    try:
+                        os.remove(fpath)
+                        print(f"  [CLEANUP] Removed previous day file: {fpath}")
+                    except Exception as e:
+                        print(f"  [WARN] Cleanup failed for {fpath}: {e}")
+
+
+def load_instrument_store(inst_key: str, d, inst_name: str = ""):
+    p = get_instrument_signal_file(inst_key, d, inst_name)
+    if not os.path.exists(p):
+        return None
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+        if isinstance(data, list):
+            return {
+                "date": d.strftime("%Y-%m-%d"),
+                "instrument_key": inst_key,
+                "name": inst_name or INSTRUMENTS.get(inst_key, inst_key),
+                "saved_at": None,
+                "signals": data,
+                "cycle_row": None,
+                "new_live": [],
+            }
+    except Exception as e:
+        print(f"  [WARN] Failed to read {p}: {e}")
+    return None
+
+
+def save_instrument_store(inst_key: str, d, payload: dict, inst_name: str = ""):
+    folder = get_instrument_folder(inst_key, inst_name)
+    os.makedirs(folder, exist_ok=True)
+    p = get_instrument_signal_file(inst_key, d, inst_name)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    return p
+
+
+def append_signal(signals, instrument_key, name, timeframe_str, side, price, now, source="LIVE"):
+    record = {
+        "instrument_key": instrument_key,
+        "name": name,
+        "timeframe": timeframe_str,
+        "side": side,
+        "price": price,
+        "detected_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "source": source,
+    }
+    for s in signals[-50:]:
+        if (
+            s.get("instrument_key") == instrument_key
+            and s.get("timeframe") == timeframe_str
+            and s.get("side") == side
+            and abs(float(s.get("price", 0.0)) - price) < 0.01
+        ):
+            return False
+    signals.append(record)
+    return True
+
+
+def merge_derived_into_signals(signals, derived):
+    existing = set(
+        (
+            s.get("instrument_key"),
+            s.get("timeframe"),
+            s.get("side"),
+            round(float(s.get("price", 0.0)), 2),
+            s.get("detected_at"),
+        )
+        for s in signals
+    )
+    added = 0
+    for d in derived:
+        key = (
+            d["instrument_key"],
+            d["timeframe"],
+            d["side"],
+            round(float(d["price"]), 2),
+            d["detected_at"],
+        )
+        if key in existing:
+            continue
+        signals.append(d)
+        existing.add(key)
+        added += 1
+    signals.sort(key=lambda x: x.get("detected_at", ""))
+    return added
+
+
+# ================= View Helpers =================
+def latest_signal_per_instrument(signals, inst_keys, today_str, only_today=True):
+    latest = {}
+    for s in signals:
+        if s.get("instrument_key") not in inst_keys:
+            continue
+        if only_today and not str(s.get("detected_at", "")).startswith(today_str):
+            continue
+        k = (s.get("instrument_key"), s.get("timeframe"))
+        cur = latest.get(k)
+        if cur is None or s.get("detected_at", "") > cur.get("detected_at", ""):
+            latest[k] = s
+    return list(latest.values())
+
+
+def get_last_but_one(signals, inst_key, tf, today_str=None):
+    matching = [
+        s
+        for s in signals
+        if s.get("instrument_key") == inst_key
+        and s.get("timeframe") == tf
+        and (today_str is None or str(s.get("detected_at", "")).startswith(today_str))
+    ]
+    if len(matching) < 2:
+        return None
+    return matching[-2]
+
+
+def build_last_but_one_rows(signals, today_str=None):
+    rows = []
+    for inst_key, inst_name in INSTRUMENTS.items():
+        for unit, mult in TIMEFRAMES:
+            tf_label = f"{mult}min"
+            rec = get_last_but_one(signals, inst_key, tf_label, today_str)
+            if rec:
+                rows.append({
+                    "name": inst_name,
+                    "key": inst_key,
+                    "tf": tf_label,
+                    "side": rec.get("side"),
+                    "price": float(rec.get("price", 0)),
+                    "detected_at": rec.get("detected_at"),
+                })
+    return rows
+
+
+def _collect_from_instrument_stores(d):
+    today_str = d.strftime("%Y-%m-%d")
+    all_signals = []
+    cycle_rows = []
+    new_found = []
+    saved_times = []
+    loaded_count = 0
+
+    for inst_key, inst_name in INSTRUMENTS.items():
+        store = load_instrument_store(inst_key, d, inst_name)
+        if not store:
+            continue
+        loaded_count += 1
+        if store.get("saved_at"):
+            saved_times.append(store["saved_at"])
+        all_signals.extend(store.get("signals", []))
+        if store.get("cycle_row"):
+            cycle_rows.append(store["cycle_row"])
+        new_found.extend(store.get("new_live", []))
+
+    all_signals.sort(key=lambda x: x.get("detected_at", ""))
+    inst_key_set = set(INSTRUMENTS.keys())
+    latest_rows = latest_signal_per_instrument(
+        all_signals, inst_key_set, today_str, only_today=SHOW_ONLY_TODAY_SIGNALS
+    )
+    lb1_rows = build_last_but_one_rows(
+        all_signals, today_str if SHOW_ONLY_TODAY_SIGNALS else None
+    )
+    latest_saved = max(saved_times) if saved_times else None
+
+    return {
+        "loaded_count": loaded_count,
+        "saved_at": latest_saved,
+        "cycle_rows": cycle_rows,
+        "latest_signals": latest_rows,
+        "last_but_one": lb1_rows,
+        "new_live": new_found,
+    }
+
+
+def _publish_bundle(bundle, display_path, from_cache, status_message, is_fetching=False):
+    _set_state(
+        last_run=bundle.get("saved_at"),
+        cycle_rows=bundle.get("cycle_rows", []),
+        latest_signals=bundle.get("latest_signals", []),
+        last_but_one=bundle.get("last_but_one", []),
+        new_live=bundle.get("new_live", []),
+        log_file=display_path,
+        from_cache=from_cache,
+        is_fetching=is_fetching,
+        status_message=status_message,
+    )
+
+
+def preload_today_snapshot():
+    """Load today's saved per-instrument snapshots from data/<folder>/ before serving requests."""
+    now = datetime.now()
+    cycle_date = now.date()
+    today_str = cycle_date.strftime("%Y-%m-%d")
+    display_path = os.path.join(DATA_ROOT_DIR, "<instrument_folder>", f"signals_{today_str}.json")
+    cleanup_previous_days(cycle_date)
+
+    bundle = _collect_from_instrument_stores(cycle_date)
+    if bundle["loaded_count"] == len(INSTRUMENTS) and bundle["cycle_rows"]:
+        _publish_bundle(
+            bundle,
+            display_path,
+            from_cache=True,
+            status_message=f"Loaded snapshot from {DATA_ROOT_DIR}/ ({today_str})",
+            is_fetching=False,
+        )
+    else:
+        _set_state(
+            last_run=bundle.get("saved_at"),
+            cycle_rows=bundle.get("cycle_rows", []),
+            latest_signals=bundle.get("latest_signals", []),
+            last_but_one=bundle.get("last_but_one", []),
+            new_live=bundle.get("new_live", []),
+            log_file=display_path,
+            from_cache=False,
+            is_fetching=True,
+            status_message=f"Fetching once into {DATA_ROOT_DIR}/ for {today_str}...",
+        )
+
+
+# ================= One-Time Daily Fetch =================
+def run_once_for_today(force: bool = False):
+    """Fetch once per instrument for today and store in data/<folder_name>/."""
+    with _run_lock:
+        now = datetime.now()
+        cycle_date = now.date()
+        today_str = cycle_date.strftime("%Y-%m-%d")
+        display_path = os.path.join(DATA_ROOT_DIR, "<instrument_folder>", f"signals_{today_str}.json")
+
+        cleanup_previous_days(cycle_date)
+
+        if not force:
+            bundle = _collect_from_instrument_stores(cycle_date)
+            if bundle["loaded_count"] == len(INSTRUMENTS) and bundle["cycle_rows"]:
+                print(f"  [CACHE] Using saved stores in {DATA_ROOT_DIR}/ for {today_str}")
+                _publish_bundle(
+                    bundle,
+                    display_path,
+                    from_cache=True,
+                    status_message=f"Using saved snapshot in {DATA_ROOT_DIR}/ ({today_str})",
+                    is_fetching=False,
+                )
+                return get_state()
+
+        _set_state(is_fetching=True, status_message=f"Fetching once into {DATA_ROOT_DIR}/ for {today_str}...")
+
+        print(f"\n{'='*76}")
+        print(f"  SUPERTREND SINGLE FETCH  |  {now.strftime('%Y-%m-%d %H:%M:%S')}  |  ATR({ATR_PERIOD}, {MULTIPLIER})")
+        print(f"{'='*76}")
+        print(f"  [DIR]  Data root: {os.path.join('.', DATA_ROOT_DIR)}")
+
+        for inst_key, inst_name in INSTRUMENTS.items():
+            inst_folder = get_instrument_folder(inst_key, inst_name)
+            inst_file = get_instrument_signal_file(inst_key, cycle_date, inst_name)
+            prior_store = load_instrument_store(inst_key, cycle_date, inst_name)
+            signals = list(prior_store.get("signals", [])) if prior_store else []
+
+            new_found_inst = []
+            cycle_row = None
+
+            for unit, mult in TIMEFRAMES:
+                tf_label = f"{mult}min"
+                hist_df = fetch_historical_10d(inst_key, unit, mult, cycle_date)
+                intra_df = fetch_intraday(inst_key, unit, mult)
+
+                if intra_df is None or len(intra_df) == 0:
+                    cycle_row = {
+                        "name": inst_name,
+                        "key": inst_key,
+                        "tf": tf_label,
+                        "bars": 0,
+                        "ltp": None,
+                        "status": "NO INTRADAY DATA",
+                    }
+                    continue
+
+                if hist_df is not None and len(hist_df) > 0:
+                    today_start = pd.Timestamp(cycle_date)
+                    combined = pd.concat(
+                        [hist_df[hist_df["timestamp"] < today_start], intra_df],
+                        ignore_index=True,
+                    )
+                else:
+                    combined = intra_df
+
+                combined = combined.sort_values("timestamp").reset_index(drop=True)
+                bar_count = len(combined)
+                last_price = float(combined["close"].iloc[-1])
+
+                if bar_count < ATR_PERIOD + 5:
+                    cycle_row = {
+                        "name": inst_name,
+                        "key": inst_key,
+                        "tf": tf_label,
+                        "bars": bar_count,
+                        "ltp": last_price,
+                        "status": "INSUFFICIENT BARS",
+                    }
+                    continue
+
+                derived = derive_flip_signals(inst_key, inst_name, tf_label, combined)
+                merge_derived_into_signals(signals, derived)
+
+                sig = check_signal(combined)
+                if sig is None:
+                    cycle_row = {
+                        "name": inst_name,
+                        "key": inst_key,
+                        "tf": tf_label,
+                        "bars": bar_count,
+                        "ltp": last_price,
+                        "status": f"NO SIGNAL (derived {len(derived)})",
+                    }
+                    continue
+
+                is_new = append_signal(
+                    signals, inst_key, inst_name, tf_label, sig, last_price, now, source="LIVE"
+                )
+                cycle_row = {
+                    "name": inst_name,
+                    "key": inst_key,
+                    "tf": tf_label,
+                    "bars": bar_count,
+                    "ltp": last_price,
+                    "status": f"NEW {sig}" if is_new else f"{sig} (SEEN)",
+                }
+                if is_new:
+                    new_found_inst.append({
+                        "name": inst_name,
+                        "timeframe": tf_label,
+                        "side": sig,
+                        "price": last_price,
+                    })
+
+            payload = {
+                "date": today_str,
+                "instrument_key": inst_key,
+                "name": inst_name,
+                "folder": inst_folder,
+                "saved_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+                "signals": signals,
+                "cycle_row": cycle_row,
+                "new_live": new_found_inst,
+            }
+            save_instrument_store(inst_key, cycle_date, payload, inst_name)
+            print(f"  [SAVED] {inst_file}")
+
+        bundle = _collect_from_instrument_stores(cycle_date)
+        _publish_bundle(
+            bundle,
+            display_path,
+            from_cache=False,
+            status_message=f"Saved snapshot in {DATA_ROOT_DIR}/ for {today_str}",
+            is_fetching=False,
+        )
+
+        print(f"  [OK] Completed single fetch for {today_str} into {DATA_ROOT_DIR}/.")
+        return get_state()
+
+
+def start_initial_load():
+    """Preload any existing snapshot for today, then fetch once if missing."""
+    preload_today_snapshot()
+    t = threading.Thread(target=run_once_for_today, kwargs={"force": False}, daemon=True)
+    t.start()
+    return t
