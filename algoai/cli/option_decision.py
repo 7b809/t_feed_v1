@@ -170,6 +170,7 @@ def build_final_decision(source: dict[str, Any]) -> dict[str, Any]:
     total_rows = _num(coverage.get("total_rows")) or 0
     if total_rows:
         risk.append(f"OI-change coverage: Call {int(_num(coverage.get('call_rows')) or 0)}/{int(total_rows)}; Put {int(_num(coverage.get('put_rows')) or 0)}/{int(total_rows)} rows.")
+    risk = list(dict.fromkeys(risk))
     winner = "BULLISH" if decision == "CALL_BIAS" else "BEARISH" if decision == "PUT_BIAS" else None
     support = [e for e in evidence if winner and e["signal"] == winner]
     oppose = [e for e in evidence if winner and e["signal"] != winner]
