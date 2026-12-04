@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UpstoxIndexOptionChainAnalysisResult",
+  "type": "object",
+  "required": [
+    "read_only",
+    "status",
+    "index",
+    "expiry",
+    "spot",
+    "metrics",
+    "levels",
+    "buildup_summary",
+    "triggers"
+  ],
+  "properties": {
+    "read_only": {
+      "type": "boolean",
+      "const": true
+    },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "error"]
+    },
+    "index": {
+      "type": "string"
+    },
+    "expiry": {
+      "type": "string"
+    },
+    "days_to_expiry": {
+      "type": ["integer", "null"]
+    },
+    "market_lot": {
+      "type": "integer"
+    },
+    "spot": {
+      "type": "object",
+      "required": ["ltp", "open", "high", "low", "prev_close", "change", "change_pct"],
+      "properties": {
+        "ltp": { "type": "number" },
+        "open": { "type": ["number", "null"] },
+        "high": { "type": ["number", "null"] },
+        "low": { "type": ["number", "null"] },
+        "prev_close": { "type": ["number", "null"] },
+        "change": { "type": ["number", "null"] },
+        "change_pct": { "type": ["number", "null"] }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "required": ["atm_strike", "atm_iv", "pcr"],
+      "properties": {
+        "atm_strike": { "type": "number" },
+        "atm_iv": { "type": ["number", "null"] },
+        "pcr": { "type": ["number", "null"] },
+        "implied_straddle_points": { "type": ["number", "null"] },
+        "implied_range": {
+          "type": ["array", "null"],
+          "items": { "type": "number" }
+        }
+      }
+    },
+    "levels": {
+      "type": "object",
+      "required": ["resistance_strikes", "support_strikes"],
+      "properties": {
+        "resistance_strikes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "strike": { "type": "number" },
+              "ce_oi": { "type": "number" },
+              "ce_oi_display": { "type": "string" },
+              "ce_oi_chg": { "type": "number" },
+              "ce_oi_chg_display": { "type": "string" },
+              "ce_ltp": { "type": "number" },
+              "ce_iv": { "type": ["number", "null"] },
+              "ce_delta": { "type": ["number", "null"] },
+              "strike_pcr": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "support_strikes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "strike": { "type": "number" },
+              "pe_oi": { "type": "number" },
+              "pe_oi_display": { "type": "string" },
+              "pe_oi_chg": { "type": "number" },
+              "pe_oi_chg_display": { "type": "string" },
+              "pe_ltp": { "type": "number" },
+              "pe_iv": { "type": ["number", "null"] },
+              "pe_delta": { "type": ["number", "null"] },
+              "strike_pcr": { "type": ["number", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "buildup_summary": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "strike": { "type": "number" },
+          "ce_buildup": {
+            "type": "string",
+            "enum": [
+              "Short Buildup",
+              "Long Buildup",
+              "Short Covering",
+              "Long Unwinding",
+              "Neutral / Flat"
+            ]
+          },
+          "pe_buildup": {
+            "type": "string",
+            "enum": [
+              "Short Buildup",
+              "Long Buildup",
+              "Short Covering",
+              "Long Unwinding",
+              "Neutral / Flat"
+            ]
+          },
+          "ce_ltp": { "type": "number" },
+          "pe_ltp": { "type": "number" },
+          "ce_oi_display": { "type": "string" },
+          "pe_oi_display": { "type": "string" },
+          "ce_oi_chg_display": { "type": "string" },
+          "pe_oi_chg_display": { "type": "string" }
+        }
+      }
+    },
+    "triggers": {
+      "type": "object",
+      "required": ["upside_breakout", "downside_breakdown", "squeeze_notes", "bias_summary"],
+      "properties": {
+        "upside_breakout": { "type": "string" },
+        "downside_breakdown": { "type": "string" },
+        "squeeze_notes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "bias_summary": { "type": "string" }
+      }
+    },
+    "error": { "type": ["string", "null"] }
+  }
+}
