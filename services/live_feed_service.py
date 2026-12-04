@@ -263,7 +263,12 @@ class LiveFeedService:
                 logger.info("Live feed auto-start disabled by config")
                 return False
 
-            keys = instrument_registry.subscribe_keys()
+            keys = list(instrument_registry.subscribe_keys())
+            # Preserve ad-hoc subscriptions queued before the managed start
+            # (for example, restored archive instruments).
+            for pending_key in self._subscribed:
+                if pending_key not in keys:
+                    keys.append(pending_key)
             self._stop.clear()
             self._subscribed = list(keys)
             self._ensure_core_subscriptions()
