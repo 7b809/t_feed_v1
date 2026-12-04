@@ -11,9 +11,8 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+
+import requests
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(REPO_ROOT) not in sys.path:
@@ -150,26 +149,37 @@ def _decode_json_response(body: bytes, context: str) -> dict[str, Any]:
 
 
 def _upstox_get(url: str, params: dict[str, str], token: str) -> dict[str, Any]:
-    """Single authenticated GET. No blind retries, especially for terminal 403s."""
-    request = Request(
-        f"{url}?{urlencode(params)}",
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
-        },
-        method="GET",
-    )
+    """Single authenticated GET via requests. No blind retries, especially for terminal 403s."""
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {token}",
+    }
     try:
-        with urlopen(request, timeout=API_TIMEOUT_SECONDS) as response:
-            return _decode_json_response(response.read(), "API response")
-    except HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
+        response = requests.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=API_TIMEOUT_SECONDS,
+        )
+    except requests.exceptions.Timeout as exc:
+        raise RuntimeError(
+            f"Upstox request timed out after {API_TIMEOUT_SECONDS}s."
+        ) from exc
+    except requests.exceptions.ConnectionError as exc:
+        raise RuntimeError(f"Upstox network error: {exc}") from exc
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(f"Upstox request failed: {exc}") from exc
+
+    if response.status_code >= 400:
+        body = response.text or ""
         try:
-            detail = json.loads(body)
-        except json.JSONDecodeError:
+            detail = response.json()
+        except ValueError:
             detail = {}
-        if exc.code == 403 and (
+        if not isinstance(detail, dict):
+            detail = {}
+        if response.status_code == 403 and (
             detail.get("error_code") == 1010
             or detail.get("error_name") == "browser_signature_banned"
         ):
@@ -181,13 +191,11 @@ def _upstox_get(url: str, params: dict[str, str], token: str) -> dict[str, Any]:
                 "rotate identities; contact Upstox API support with "
                 f"ray_id={ray_id or 'not supplied'}, timestamp={timestamp or 'not supplied'}. "
                 "No option-chain data was received."
-            ) from exc
+            )
         message = detail.get("message") or detail.get("errors") or body[:1000]
-        raise RuntimeError(f"Upstox HTTP {exc.code}: {message}") from exc
-    except URLError as exc:
-        raise RuntimeError(f"Upstox network error: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise RuntimeError(f"Upstox request timed out after {API_TIMEOUT_SECONDS}s.") from exc
+        raise RuntimeError(f"Upstox HTTP {response.status_code}: {message}")
+
+    return _decode_json_response(response.content, "API response")
 
 
 def _option_side(item: dict[str, Any], side: str) -> dict[str, Any]:
@@ -611,7 +619,7 @@ def main() -> None:
         print(json.dumps(result, indent=2, allow_nan=False))
         if result.get("status") == "error":
             sys.exit(1)
-    except (HTTPError, URLError, RuntimeError, ValueError, KeyError, OSError, json.JSONDecodeError) as exc:
+    except (requests.exceptions.RequestException, RuntimeError, ValueError, KeyError, OSError, json.JSONDecodeError) as exc:
         result = _error_payload(args.index, args.expiry, str(exc))
         print(json.dumps(result, indent=2, allow_nan=False))
         sys.exit(1)
@@ -619,4 +627,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
