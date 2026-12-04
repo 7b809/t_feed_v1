@@ -19,7 +19,7 @@ sys.path.insert(0, str(SKILL / "services"))
 sys.path.insert(0, str(SCRIPTS))
 
 from snapshot_archive import archive_snapshot, build_snapshot, ensure_snapshot_indexes
-from fetch_option_chain_analysis import INDEX_CONFIG, fetch_live_upstox_chain, resolve_token
+from fetch_option_chain_analysis import INDEX_CONFIG, analyze_rows, fetch_live_upstox_chain, resolve_token
 
 
 def main() -> int:
@@ -33,13 +33,9 @@ def main() -> int:
         raise RuntimeError("MONGO_URL is required.")
     token = resolve_token()
     spot, resolved_expiry, rows, session = fetch_live_upstox_chain(args.index, args.expiry, token)
-    analysis = {
-        "spot_validation": session.get("spot_validation", {}),
-        "metrics": {},
-        "option_totals": {},
-        "levels": {},
-        "data_quality": {"warnings": session.get("warnings", [])},
-    }
+    # Reuse the exact normalized chain and validated session metadata; this is
+    # local deterministic calculation and does not change decision scoring.
+    analysis = analyze_rows(args.index, resolved_expiry, spot, rows, session_meta=session)
     snapshot = build_snapshot(
         index=args.index,
         instrument_key=INDEX_CONFIG[args.index]["instrument_key"],
