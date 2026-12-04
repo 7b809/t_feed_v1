@@ -175,18 +175,26 @@ def sanitize_folder_name(name: str, fallback_key: str = "") -> str:
     return key_slug or "instrument"
 
 
-def get_instrument_folder(inst_key: str, inst_name: str = "") -> str:
+def get_date_folder(d) -> str:
+    """Return the date-first storage directory: data/YYYY-MM-DD/."""
+    return os.path.join(DATA_ROOT_DIR, d.strftime("%Y-%m-%d"))
+
+
+def get_instrument_folder(inst_key: str, d, inst_name: str = "") -> str:
     resolved_name = inst_name or _get_instruments().get(inst_key, inst_key)
-    return os.path.join(DATA_ROOT_DIR, sanitize_folder_name(resolved_name, inst_key))
+    return os.path.join(
+        get_date_folder(d),
+        sanitize_folder_name(resolved_name, inst_key),
+    )
 
 
 def get_instrument_signal_file(inst_key: str, d, inst_name: str = "") -> str:
-    folder = get_instrument_folder(inst_key, inst_name)
-    return os.path.join(folder, f"signals_{d.strftime('%Y-%m-%d')}.json")
+    folder = get_instrument_folder(inst_key, d, inst_name)
+    return os.path.join(folder, "signals.json")
 
 
 def get_summary_log_path(d) -> str:
-    return os.path.join(DATA_ROOT_DIR, f"snapshot_{d.strftime('%Y-%m-%d')}.json")
+    return os.path.join(get_date_folder(d), "snapshot.json")
 
 
 # ================= Timezone Helper =================
@@ -361,43 +369,51 @@ def fetch_intraday(instrument_key, interval_unit, multiplier):
 
 # ================= Persistence & Daily Cleanup =================
 def cleanup_previous_days(today_date):
-    """Remove older date folders at root and older daily files inside data/<folder_name>/."""
+    """Remove date-first data folders older than today and prune legacy dated files."""
     today_str = today_date.strftime("%Y-%m-%d")
-
-    # Clean legacy root-level YYYY-MM-DD folders if present
-    for entry in os.listdir("."):
-        full_path = os.path.join(".", entry)
-        if os.path.isdir(full_path) and len(entry) == 10 and entry[4] == "-" and entry[7] == "-" and entry < today_str:
-            try:
-                shutil.rmtree(full_path)
-                print(f"  [CLEANUP] Removed legacy date folder: {full_path}")
-            except Exception as e:
-                print(f"  [WARN] Cleanup failed for {full_path}: {e}")
 
     if not os.path.isdir(DATA_ROOT_DIR):
         return
 
     for entry in os.listdir(DATA_ROOT_DIR):
         entry_path = os.path.join(DATA_ROOT_DIR, entry)
-        if os.path.isfile(entry_path):
-            m = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", entry)
-            if m and m.group(1) < today_str:
+        if not os.path.isdir(entry_path):
+            # Remove legacy root-level daily snapshot files.
+            match = re.search(r"(\\d{4}-\\d{2}-\\d{2})\\.json$", entry)
+            if match and match.group(1) < today_str:
                 try:
                     os.remove(entry_path)
-                except Exception as e:
-                    print(f"  [WARN] Cleanup failed for {entry_path}: {e}")
-        elif os.path.isdir(entry_path):
-            for fname in os.listdir(entry_path):
-                fpath = os.path.join(entry_path, fname)
-                if not os.path.isfile(fpath):
-                    continue
-                m = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", fname)
-                if m and m.group(1) < today_str:
-                    try:
-                        os.remove(fpath)
-                        print(f"  [CLEANUP] Removed previous day file: {fpath}")
-                    except Exception as e:
-                        print(f"  [WARN] Cleanup failed for {fpath}: {e}")
+                except Exception as exc:
+                    print(f"  [WARN] Cleanup failed for {entry_path}: {exc}")
+            continue
+
+        # New layout: data/YYYY-MM-DD/<instrument>/signals.json.
+        if (
+            len(entry) == 10
+            and entry[4] == "-"
+            and entry[7] == "-"
+            and entry < today_str
+        ):
+            try:
+                shutil.rmtree(entry_path)
+                print(f"  [CLEANUP] Removed previous date folder: {entry_path}")
+            except Exception as exc:
+                print(f"  [WARN] Cleanup failed for {entry_path}: {exc}")
+            continue
+
+        # Legacy layout: data/<instrument>/signals_YYYY-MM-DD.json.
+        # Keep today's legacy file untouched; it is not used by the date-first loader.
+        for filename in os.listdir(entry_path):
+            file_path = os.path.join(entry_path, filename)
+            if not os.path.isfile(file_path):
+                continue
+            match = re.search(r"(\\d{4}-\\d{2}-\\d{2})\\.json$", filename)
+            if match and match.group(1) < today_str:
+                try:
+                    os.remove(file_path)
+                    print(f"  [CLEANUP] Removed legacy previous-day file: {file_path}")
+                except Exception as exc:
+                    print(f"  [WARN] Cleanup failed for {file_path}: {exc}")
 
 
 def load_instrument_store(inst_key: str, d, inst_name: str = ""):
@@ -585,11 +601,11 @@ def _publish_bundle(bundle, display_path, from_cache, status_message, is_fetchin
 
 
 def preload_today_snapshot():
-    """Load today's saved per-instrument snapshots from data/<folder>/ before serving requests."""
+    """Load today's saved per-instrument snapshots from data/YYYY-MM-DD/<folder>/."""
     now = datetime.now(IST)
     cycle_date = now.date()
     today_str = cycle_date.strftime("%Y-%m-%d")
-    display_path = os.path.join(DATA_ROOT_DIR, "<instrument_folder>", f"signals_{today_str}.json")
+    display_path = os.path.join(DATA_ROOT_DIR, today_str, "<instrument_folder>", "signals.json")
     cleanup_previous_days(cycle_date)
 
     bundle = _collect_from_instrument_stores(cycle_date)
@@ -611,18 +627,18 @@ def preload_today_snapshot():
             log_file=display_path,
             from_cache=False,
             is_fetching=True,
-            status_message=f"Fetching once into {DATA_ROOT_DIR}/ for {today_str}...",
+            status_message=f"Fetching once into {os.path.join(DATA_ROOT_DIR, today_str)}/...",
         )
 
 
 # ================= One-Time Daily Fetch =================
 def run_once_for_today(force: bool = False):
-    """Fetch once per instrument for today and store in data/<folder_name>/."""
+    """Fetch once per instrument and store in data/YYYY-MM-DD/<instrument>/signals.json."""
     with _run_lock:
         now = datetime.now(IST)
         cycle_date = now.date()
         today_str = cycle_date.strftime("%Y-%m-%d")
-        display_path = os.path.join(DATA_ROOT_DIR, "<instrument_folder>", f"signals_{today_str}.json")
+        display_path = os.path.join(DATA_ROOT_DIR, today_str, "<instrument_folder>", "signals.json")
 
         cleanup_previous_days(cycle_date)
 
@@ -630,12 +646,12 @@ def run_once_for_today(force: bool = False):
         if not force:
             bundle = _collect_from_instrument_stores(cycle_date)
             if bundle["loaded_count"] == len(instruments) and bundle["cycle_rows"]:
-                print(f"  [CACHE] Using saved stores in {DATA_ROOT_DIR}/ for {today_str}")
+                print(f"  [CACHE] Using saved stores in {os.path.join(DATA_ROOT_DIR, today_str)}/")
                 _publish_bundle(
                     bundle,
                     display_path,
                     from_cache=True,
-                    status_message=f"Using saved snapshot in {DATA_ROOT_DIR}/ ({today_str})",
+                    status_message=f"Using saved snapshot in {os.path.join(DATA_ROOT_DIR, today_str)}/",
                     is_fetching=False,
                 )
                 return get_state()
@@ -655,10 +671,10 @@ def run_once_for_today(force: bool = False):
         print(f"\n{'='*76}")
         print(f"  SUPERTREND SINGLE FETCH  |  {now.strftime('%Y-%m-%d %H:%M:%S')}  |  ATR({ATR_PERIOD}, {MULTIPLIER})")
         print(f"{'='*76}")
-        print(f"  [DIR]  Data root: {os.path.join('.', DATA_ROOT_DIR)}")
+        print(f"  [DIR]  Date folder: {os.path.join('.', DATA_ROOT_DIR, today_str)}")
 
         for inst_key, inst_name in instruments_to_process:
-            inst_folder = get_instrument_folder(inst_key, inst_name)
+            inst_folder = get_instrument_folder(inst_key, cycle_date, inst_name)
             inst_file = get_instrument_signal_file(inst_key, cycle_date, inst_name)
             prior_store = load_instrument_store(inst_key, cycle_date, inst_name)
             signals = list(prior_store.get("signals", [])) if prior_store else []
@@ -758,11 +774,11 @@ def run_once_for_today(force: bool = False):
             bundle,
             display_path,
             from_cache=False,
-            status_message=f"Saved snapshot in {DATA_ROOT_DIR}/ for {today_str}",
+            status_message=f"Saved snapshot in {os.path.join(DATA_ROOT_DIR, today_str)}/",
             is_fetching=False,
         )
 
-        print(f"  [OK] Completed single fetch for {today_str} into {DATA_ROOT_DIR}/.")
+        print(f"  [OK] Completed single fetch for {today_str} into {os.path.join(DATA_ROOT_DIR, today_str)}/.")
         return get_state()
 
 
