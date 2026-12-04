@@ -3,3 +3,4 @@ gunicorn
 pandas
 upstox-python-sdk
 python-dotenv
+pymongo
