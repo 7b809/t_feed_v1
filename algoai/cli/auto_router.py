@@ -59,7 +59,10 @@ def detect_option_chain_request(prompt: str) -> OptionChainRequest | None:
     else:
         normalized = re.sub(r"[\s-]+", "_", lowered)
         for alias in _EXPIRY_ALIASES:
-            if re.search(rf"\b{re.escape(alias)}\b", normalized):
+            # Underscores are separators in normalized user text, but Python's
+            # word-boundary token (\\b) treats underscores as word characters.
+            # Alphanumeric lookarounds correctly match full aliases between them.
+            if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", normalized):
                 expiry = alias
                 break
 
