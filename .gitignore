@@ -34,3 +34,6 @@ temp/
 .pytest_cache/
 .coverage*
 htmlcov/
+
+# Local daily MEGA backup archives and receipts
+backups/
