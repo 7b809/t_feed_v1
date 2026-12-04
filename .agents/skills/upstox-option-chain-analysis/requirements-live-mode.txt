@@ -1,0 +1,7 @@
+# Install into the same virtual environment as AlgoAI.
+# These packages are used by the existing collector or MCP service.
+requests>=2.31
+pymongo>=4.6
+python-dotenv>=1.0
+# Required only when enabling the read-only MCP server:
+mcp>=1.0,<2
