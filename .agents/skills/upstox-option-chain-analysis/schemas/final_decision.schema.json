@@ -139,6 +139,9 @@
             "object",
             "null"
           ]
+        },
+        "spot_validation": {
+          "type": "object"
         }
       }
     }
