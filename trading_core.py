@@ -1,10 +1,12 @@
 
+import gzip
 import json
 import os
 import re
 import shutil
 import threading
 import time
+import urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -23,6 +25,19 @@ GIFT_SESSION_1_START = (5, 15)
 GIFT_SESSION_1_END = (15, 40)
 GIFT_SESSION_2_START = (16, 5)
 GIFT_SESSION_2_END = (2, 45)
+GLOBAL_INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/global.json.gz"
+GLOBAL_INDEX_NAMES = {
+    item.strip().upper()
+    for item in os.getenv(
+        "GLOBAL_INDEX_NAMES",
+        "HANG SENG,DOW JONES,FTSE 100,S&P,DAX,US TECH 100,NIKKEI 225",
+    ).split(",")
+    if item.strip()
+}
+GLOBAL_INDEX_INSTRUMENTS = {}
+GLOBAL_INDEX_METADATA = {}
+_global_live_lock = threading.Lock()
+_global_live_states = {}
 LOCAL_RUNTIME_DIR = ".runtime"
 LOCAL_INSTRUMENT_SNAPSHOT = os.path.join(LOCAL_RUNTIME_DIR, "isolation_instruments.json")
 PREOPEN_CLEANUP_MARKER_DIR = os.path.join(LOCAL_RUNTIME_DIR, "preopen_cleanup")
@@ -70,6 +85,138 @@ _gift_session_start = None
 def _get_instruments():
     with _instruments_lock:
         return dict(INSTRUMENTS)
+
+
+def _normalize_global_name(value):
+    return re.sub(r"[^A-Z0-9]+", "", str(value or "").upper())
+
+
+def _load_selected_global_indexes():
+    """Load selected GLOBAL_INDEX records from Upstox's official global master.
+
+    GLOBAL_INDICATOR records are intentionally excluded. Instrument keys are
+    resolved from the master file rather than guessed or hardcoded.
+    """
+    global GLOBAL_INDEX_INSTRUMENTS, GLOBAL_INDEX_METADATA
+
+    request = urllib.request.Request(
+        GLOBAL_INSTRUMENTS_URL,
+        headers={"User-Agent": "Real-Time-Trading-Signal/1.0"},
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        raw = response.read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    decoded = json.loads(raw.decode("utf-8"))
+
+    if isinstance(decoded, list):
+        records = decoded
+    elif isinstance(decoded, dict):
+        records = (
+            decoded.get("data")
+            or decoded.get("instruments")
+            or decoded.get("records")
+            or []
+        )
+    else:
+        records = []
+
+    selected = {}
+    metadata = {}
+    aliases = {
+        "HANG SENG": {"HANGSENG", "HANGSENGINDEX"},
+        "DOW JONES": {"DOWJONES", "DOWJONESINDUSTRIALAVERAGE"},
+        "FTSE 100": {"FTSE100", "FTSE"},
+        "S&P": {"SP", "SP500", "SANDP500"},
+        "DAX": {"DAX", "DAX40"},
+        "US TECH 100": {"USTECH100", "NASDAQ100", "NASDAQ"},
+        "NIKKEI 225": {"NIKKEI225", "NIKKEI"},
+    }
+
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        if str(record.get("segment", "")).upper() != "GLOBAL_INDEX":
+            continue
+        key = record.get("instrument_key")
+        if not isinstance(key, str) or not key.startswith("GLOBAL_INDEX|"):
+            continue
+
+        name = record.get("name") or record.get("trading_symbol") or key.split("|", 1)[1]
+        candidates = {
+            _normalize_global_name(record.get("name")),
+            _normalize_global_name(record.get("trading_symbol")),
+        }
+        matched_name = next(
+            (
+                configured_name
+                for configured_name in GLOBAL_INDEX_NAMES
+                if candidates.intersection(aliases.get(configured_name, {_normalize_global_name(configured_name)}))
+            ),
+            None,
+        )
+        if not matched_name:
+            continue
+
+        selected[key] = str(name).strip().upper()
+        metadata[key] = record
+
+    GLOBAL_INDEX_INSTRUMENTS = selected
+    GLOBAL_INDEX_METADATA = metadata
+    print(
+        f"  [GLOBAL] Loaded {len(selected)} selected GLOBAL_INDEX instrument(s) "
+        f"from Upstox master; GLOBAL_INDICATOR excluded"
+    )
+    if not selected:
+        print(
+            "  [GLOBAL][WARN] No configured global indices matched the Upstox master. "
+            "Check GLOBAL_INDEX_NAMES and the global instruments file."
+        )
+    return selected
+
+
+def _parse_global_weekly_time(value):
+    """Parse Upstox schedule text such as '6.30AM Monday' into week minutes."""
+    match = re.match(
+        r"^\s*(\d{1,2})[.:](\d{2})\s*(AM|PM)\s+([A-Za-z]+)\s*$",
+        str(value or ""),
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    hour = int(match.group(1)) % 12
+    minute = int(match.group(2))
+    if match.group(3).upper() == "PM":
+        hour += 12
+    day_name = match.group(4).lower()
+    weekdays = {
+        "monday": 0, "tuesday": 1, "wednesday": 2,
+        "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6,
+    }
+    if day_name not in weekdays or minute > 59:
+        return None
+    return weekdays[day_name] * 1440 + hour * 60 + minute
+
+
+def _get_global_session_start(now, metadata):
+    """Return the active weekly session start for a global index, or None."""
+    start_minute = _parse_global_weekly_time(metadata.get("start_time"))
+    end_minute = _parse_global_weekly_time(metadata.get("end_time"))
+    if start_minute is None or end_minute is None:
+        return None
+
+    week_minutes = 7 * 24 * 60
+    current_minute = now.weekday() * 1440 + now.hour * 60 + now.minute
+    elapsed = (current_minute - start_minute) % week_minutes
+    duration = (end_minute - start_minute) % week_minutes
+    if elapsed > duration:
+        return None
+    return now.replace(second=0, microsecond=0) - timedelta(minutes=elapsed)
+
+
+def _global_refresh_seconds(metadata):
+    match = re.search(r"(\d+)", str(metadata.get("latency", "")))
+    return max(20, int(match.group(1))) if match else 120
 
 
 def _is_market_hours(now):
@@ -129,6 +276,7 @@ def _apply_instrument_snapshot(snapshot, persist=False):
     discovered = dict(snapshot.get("instruments") or {})
     discovered.setdefault(NIFTY_INDEX_KEY, "NIFTY 50")
     discovered.setdefault(GIFT_NIFTY_INDEX_KEY, "GIFT NIFTY")
+    discovered.update(GLOBAL_INDEX_INSTRUMENTS)
     with _instruments_lock:
         previous = dict(INSTRUMENTS)
         INSTRUMENTS.clear()
@@ -155,6 +303,7 @@ def _reset_instruments_for_date(trade_date):
         INSTRUMENTS.clear()
         INSTRUMENTS[NIFTY_INDEX_KEY] = "NIFTY 50"
         INSTRUMENTS[GIFT_NIFTY_INDEX_KEY] = "GIFT NIFTY"
+        INSTRUMENTS.update(GLOBAL_INDEX_INSTRUMENTS)
     _loaded_event_signature = None
     _loaded_event_date = None
 
@@ -194,6 +343,27 @@ def get_state():
     state["instruments"] = [
         {"instrument_key": key, "trading_symbol": name}
         for key, name in _get_instruments().items()
+    ]
+    for item in state["instruments"]:
+        key = item["instrument_key"]
+        if key.startswith("GLOBAL_INDEX|"):
+            item["segment"] = "GLOBAL_INDEX"
+            item["latency"] = GLOBAL_INDEX_METADATA.get(key, {}).get("latency")
+            item["data_mode"] = "INTRADAY_CANDLES"
+        elif key.startswith("GLOBAL_INDICATOR|"):
+            item["segment"] = "GLOBAL_INDICATOR"
+        else:
+            item["segment"] = key.split("|", 1)[0]
+    state["global_instruments"] = [
+        {
+            "instrument_key": key,
+            "name": name,
+            "latency": GLOBAL_INDEX_METADATA.get(key, {}).get("latency"),
+            "start_time": GLOBAL_INDEX_METADATA.get(key, {}).get("start_time"),
+            "end_time": GLOBAL_INDEX_METADATA.get(key, {}).get("end_time"),
+        }
+        for key, name in _get_instruments().items()
+        if key.startswith("GLOBAL_INDEX|")
     ]
     state["instrument_count"] = len(state["instruments"])
     return state
@@ -688,7 +858,7 @@ def run_once_for_today(force: bool = False):
         # The regular Indian-market batch must never historical-backfill it.
         instruments = {
             key: name for key, name in _get_instruments().items()
-            if key != GIFT_NIFTY_INDEX_KEY
+            if not key.startswith("GLOBAL_INDEX|")
         }
         if not force:
             bundle = _collect_from_instrument_stores(cycle_date)
@@ -957,11 +1127,139 @@ def process_gift_nifty_live():
     return True
 
 
+
+def process_global_index_live(instrument_key, instrument_name, metadata):
+    """Process one selected global index from intraday candles only.
+
+    Historical backfill is intentionally disabled. The Upstox master schedule
+    and latency determine when and how often this processor runs.
+    """
+    now = datetime.now(IST)
+    session_start = _get_global_session_start(now, metadata)
+    if session_start is None:
+        return False
+
+    intraday_df = fetch_intraday(instrument_key, "minutes", "1")
+    if intraday_df is None or intraday_df.empty:
+        print(f"  [GLOBAL][WAIT] {instrument_name}: no intraday candles returned")
+        return False
+
+    session_start_naive = session_start.replace(tzinfo=None)
+    intraday_df = intraday_df[intraday_df["timestamp"] >= session_start_naive].copy()
+    if intraday_df.empty:
+        print(f"  [GLOBAL][WAIT] {instrument_name}: no candles in active session")
+        return False
+
+    with _global_live_lock:
+        state = _global_live_states.setdefault(
+            instrument_key,
+            {"session_start": None, "candles": pd.DataFrame()},
+        )
+        if state["session_start"] != session_start:
+            state["session_start"] = session_start
+            state["candles"] = pd.DataFrame()
+
+        if state["candles"].empty:
+            combined = intraday_df.copy()
+        else:
+            combined = pd.concat([state["candles"], intraday_df], ignore_index=True)
+        combined = (
+            combined.sort_values("timestamp")
+            .drop_duplicates(subset=["timestamp"], keep="last")
+            .reset_index(drop=True)
+        )
+        state["candles"] = combined.copy()
+
+    cycle_date = now.date()
+    today_str = cycle_date.strftime("%Y-%m-%d")
+    tf_label = "1min"
+    prior_store = load_instrument_store(instrument_key, cycle_date, instrument_name)
+    signals = list(prior_store.get("signals", [])) if prior_store else []
+    new_found = []
+
+    bar_count = len(combined)
+    last_price = float(combined["close"].iloc[-1])
+    if bar_count < ATR_PERIOD + 2:
+        status = f"LIVE WARMUP ({bar_count}/{ATR_PERIOD + 2} candles)"
+    else:
+        derived = derive_flip_signals(
+            instrument_key, instrument_name, tf_label, combined
+        )
+        for derived_signal in derived:
+            derived_signal["source"] = "LIVE_INTRADAY"
+        merge_derived_into_signals(signals, derived)
+
+        signal = check_signal(combined)
+        if signal:
+            signal_time = pd.Timestamp(combined["timestamp"].iloc[-1]).to_pydatetime()
+            is_new = append_signal(
+                signals,
+                instrument_key,
+                instrument_name,
+                tf_label,
+                signal,
+                last_price,
+                signal_time,
+                source="LIVE_INTRADAY",
+            )
+            status = f"LIVE NEW {signal}" if is_new else f"LIVE {signal} (SEEN)"
+            if is_new:
+                new_found.append({
+                    "name": instrument_name,
+                    "timeframe": tf_label,
+                    "side": signal,
+                    "price": last_price,
+                })
+        else:
+            status = f"LIVE (no flip; {len(derived)} session flip(s))"
+
+    cycle_row = {
+        "name": instrument_name,
+        "key": instrument_key,
+        "tf": tf_label,
+        "bars": bar_count,
+        "ltp": last_price,
+        "status": status,
+    }
+    payload = {
+        "date": today_str,
+        "instrument_key": instrument_key,
+        "name": instrument_name,
+        "saved_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "data_mode": "INTRADAY_ONLY",
+        "session_start": session_start.isoformat(),
+        "latency": metadata.get("latency"),
+        "live_candle_count": bar_count,
+        "signals": signals,
+        "cycle_row": cycle_row,
+        "new_live": new_found,
+    }
+    save_instrument_store(instrument_key, cycle_date, payload, instrument_name)
+
+    bundle = _collect_from_instrument_stores(cycle_date)
+    display_path = os.path.join(
+        DATA_ROOT_DIR, today_str, sanitize_folder_name(instrument_name), "signals.json"
+    )
+    _publish_bundle(
+        bundle,
+        display_path,
+        from_cache=False,
+        status_message=f"{instrument_name} live candle update: {status}",
+        is_fetching=False,
+    )
+    print(
+        f"  [GLOBAL][LIVE] {instrument_name}: {bar_count} session candle(s); "
+        f"LTP {last_price}; {status}; refresh={_global_refresh_seconds(metadata)}s"
+    )
+    return True
+
+
 def _initial_load_and_watch_isolation_events():
     """Poll MongoDB during market hours; outside hours, bootstrap once and use the local snapshot."""
     prepared_date = None
     bootstrapped_date = None
     last_gift_refresh = 0.0
+    last_global_refresh = {}
 
     while True:
         now = datetime.now(IST)
@@ -976,6 +1274,12 @@ def _initial_load_and_watch_isolation_events():
                     _run_preopen_cleanup_once(today)
                 else:
                     cleanup_previous_days(today)
+
+                if not GLOBAL_INDEX_INSTRUMENTS:
+                    try:
+                        _load_selected_global_indexes()
+                    except Exception as global_exc:
+                        print(f"  [GLOBAL][WARN] Could not load Upstox global instrument master: {global_exc}")
 
                 _reset_instruments_for_date(today)
                 local_snapshot = _read_local_instrument_snapshot(today)
@@ -1046,8 +1350,9 @@ def _initial_load_and_watch_isolation_events():
                     run_once_for_today(force=False)
                     bootstrapped_date = today
 
-            # GIFT NIFTY has a separate extended-hours schedule. Its data is
-            # processed only while its continuous trading session is active.
+            # GIFT NIFTY keeps its exchange-specific split-session schedule.
+            # Other selected GLOBAL_INDEX instruments use the schedule and
+            # latency published in Upstox's global instruments master.
             gift_session_start = _get_gift_nifty_session_start(now)
             monotonic_now = time.monotonic()
             if (
@@ -1056,6 +1361,21 @@ def _initial_load_and_watch_isolation_events():
             ):
                 process_gift_nifty_live()
                 last_gift_refresh = monotonic_now
+
+            for global_key, global_name in GLOBAL_INDEX_INSTRUMENTS.items():
+                metadata = GLOBAL_INDEX_METADATA.get(global_key, {})
+                if not _get_global_session_start(now, metadata):
+                    continue
+                refresh_seconds = _global_refresh_seconds(metadata)
+                previous_refresh = last_global_refresh.get(global_key, 0.0)
+                if monotonic_now - previous_refresh < refresh_seconds:
+                    continue
+                try:
+                    process_global_index_live(global_key, global_name, metadata)
+                except Exception as global_exc:
+                    print(f"  [GLOBAL][WARN] {global_name} processing failed: {global_exc}")
+                finally:
+                    last_global_refresh[global_key] = monotonic_now
 
         except Exception as exc:
             # If the one-time outside-hours MongoDB read fails, do not mark the
