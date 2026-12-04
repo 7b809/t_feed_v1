@@ -705,8 +705,9 @@ async def app_lifespan(app: FastAPI):
         """Mandatory weekday 08:00 refresh for read-only viewer deployments.
 
         Viewer mode intentionally does not start the full engine scheduler.
-        It still needs a fresh MongoDB token read, provider validation, and
-        a clean Upstox feed reconnect before the market session.
+        It refreshes and validates the MongoDB token at 08:00, but keeps the
+        WebSocket disconnected until the archive session manager starts it
+        at 09:16 Asia/Kolkata.
         """
         try:
             market_tz = ZoneInfo(getattr(config, "MARKET_TIMEZONE", "Asia/Kolkata"))
@@ -758,16 +759,28 @@ async def app_lifespan(app: FastAPI):
                     )
                     continue
 
-                feed_ok = await asyncio.to_thread(
-                    live_feed_service.restart,
-                    skip_sr_backfill=True,
+                session_open = await asyncio.to_thread(
+                    live_feed_service.is_market_session_open
                 )
+                if session_open:
+                    feed_ok = await asyncio.to_thread(
+                        live_feed_service.restart,
+                        skip_sr_backfill=True,
+                    )
+                    feed_status = "restarted" if feed_ok else "restart_not_completed"
+                else:
+                    # The daily token refresh is deliberately outside the
+                    # market-data window. Do not open/restart a WebSocket at
+                    # 08:00; the archive manager owns the 09:16 startup.
+                    feed_ok = None
+                    feed_status = "idle_until_09:16_Asia/Kolkata"
+
                 logger.info(
                     "[daily-refresh][performance-viewer] completed "
-                    "token_changed=%s token_valid=%s feed_restarted=%s",
+                    "token_changed=%s token_valid=%s feed_status=%s",
                     token_changed,
                     validation.get("valid"),
-                    feed_ok,
+                    feed_status,
                 )
                 telegram_service.send_message(
                     "Daily Application Refresh Complete",
@@ -775,9 +788,14 @@ async def app_lifespan(app: FastAPI):
                         "08:00 IST viewer-mode refresh completed.\n"
                         f"MongoDB token changed: {token_changed}\n"
                         f"Upstox token valid: {bool(validation.get('valid'))}\n"
-                        f"Live feed restarted: {bool(feed_ok)}"
+                        + (
+                            f"Live feed restarted: {bool(feed_ok)}"
+                            if feed_ok is not None
+                            else "Live feed remains idle by schedule; "
+                                 "automatic startup is managed for 09:16 IST."
+                        )
                     ),
-                    level="SUCCESS" if feed_ok else "WARNING",
+                    level="SUCCESS" if feed_ok is not False else "WARNING",
                 )
             except Exception as exc:
                 logger.exception(
