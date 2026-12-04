@@ -9,12 +9,12 @@ SR integration + level isolation
 --------------------------------
 * On start, every subscribed instrument is registered with
   ``live_sr_levels_service``.
+* The shared market-data WebSocket is gated to the configured weekday,
+  non-holiday session window [09:16, 15:40) Asia/Kolkata. Outside that
+  window it remains disconnected; the archive manager starts it at the
+  next eligible session and stops it at the end of the window.
 * A mid-session SR backfill runs BEFORE the streamer thread is spawned,
-  so the dashboard has OR/SR levels immediately — BUT ONLY when the
-  current market-local time is inside [09:15, 23:59] IST on a
-  Mon–Fri, non-holiday trading day. Outside that window (e.g. a 00:33
-  startup) the backfill is skipped; live ticks will populate the SR
-  engine when the market opens.
+  so the dashboard has OR/SR levels immediately when the feed starts.
 * Each tick is forwarded to ``live_sr_levels_service.on_tick`` so the
   SR engine builds 1-min candles and detects pivots.
 * Every NIFTY / BANKNIFTY / MIDCPNIFTY / SENSEX index tick is forwarded
