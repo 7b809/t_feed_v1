@@ -190,6 +190,11 @@
     background-color: #94a3b8;
     color: #ffffff;
   }
+  .supertrend-cell { min-width: 112px; }
+  .supertrend-value { display: block; margin-top: 3px; color: #64748b; font-size: 0.7rem; }
+  .supertrend-buy { background: #dcfce7; color: #166534; }
+  .supertrend-sell { background: #fee2e2; color: #991b1b; }
+  .supertrend-warmup { background: #e2e8f0; color: #475569; }
 
   .source-live { color: #d97706; font-weight: 600; }
   .source-derived { color: #94a3b8; }
@@ -258,6 +263,7 @@
                 <th>TF</th>
                 <th class="text-end">Bars</th>
                 <th class="text-end">LTP</th>
+                <th>Supertrend</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -285,6 +291,7 @@
                 <th>TF</th>
                 <th class="text-end">Candles</th>
                 <th class="text-end">LTP</th>
+                <th>Supertrend</th>
                 <th>Live Status</th>
               </tr>
             </thead>
@@ -416,6 +423,19 @@
     return (p !== null && p !== undefined) ? Number(p).toFixed(2) : "—";
   }
 
+  function supertrendBadgeHtml(row) {
+    const signal = String(row.supertrend_signal || "—").toUpperCase();
+    const cssClass = signal === "BUY"
+      ? "supertrend-buy"
+      : signal === "SELL"
+        ? "supertrend-sell"
+        : "supertrend-warmup";
+    const value = row.supertrend_value !== null && row.supertrend_value !== undefined
+      ? `<span class="supertrend-value">ST: ${fmtPrice(row.supertrend_value)}</span>`
+      : "";
+    return `<span class="side-pill ${cssClass}">${signal}</span>${value}`;
+  }
+
   function parseSavedTime(str) {
     if (!str) return null;
     const normalized = str.replace(" ", "T");
@@ -446,7 +466,7 @@
     const body = document.getElementById("cycleBody");
     document.getElementById("cycleCount").textContent = ordered.length + " rows";
     if (!ordered.length) {
-      body.innerHTML = '<tr><td colspan="6" class="empty">Waiting for regular instrument snapshot…</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="empty">Waiting for regular instrument snapshot…</td></tr>';
     } else {
       body.innerHTML = ordered.map(r => `
         <tr>
@@ -455,6 +475,7 @@
           <td>${r.tf}</td>
           <td class="text-end">${r.bars}</td>
           <td class="text-end price">${fmtPrice(r.ltp)}</td>
+          <td class="supertrend-cell">${supertrendBadgeHtml(r)}</td>
           <td class="${statusClass(r.status)}">${r.status}</td>
         </tr>
       `).join("");
@@ -475,6 +496,8 @@
         tf: "1min",
         bars: "—",
         ltp: null,
+        supertrend_signal: "—",
+        supertrend_value: null,
         status: "WAITING FOR ACTIVE SESSION"
       };
     });
@@ -482,7 +505,7 @@
     document.getElementById("globalIndexCount").textContent =
       selected.length + " selected · " + rows.length + " updated";
     if (!ordered.length) {
-      body.innerHTML = '<tr><td colspan="6" class="empty">No selected global indices were loaded from the Upstox master.</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="empty">No selected global indices were loaded from the Upstox master.</td></tr>';
       return;
     }
     body.innerHTML = ordered.map(r => `
