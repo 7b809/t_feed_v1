@@ -683,6 +683,8 @@ def analyze_rows(
             "sources": {}, "calculated": {}, "checks": {},
             "warnings": ["Independent Upstox V3 spot validation was not supplied."],
         }
+    if spot_validation.get("validated") is not True:
+        warnings.extend(str(item) for item in spot_validation.get("warnings", []))
     if any(row.get("ce_oi_chg") is None or row.get("pe_oi_chg") is None for row in valid_rows):
         warnings.append("Some prev_oi values are missing; OI-change totals and buildup labels may be incomplete.")
     if any(row.get("ce_ltp_chg") is None or row.get("pe_ltp_chg") is None for row in valid_rows):
