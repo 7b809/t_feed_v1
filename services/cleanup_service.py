@@ -1,10 +1,11 @@
 # File: services/cleanup_service.py
 """Project transient folder cleanup for startup, daily refresh, and hard refresh.
 
-Removes a configurable list of transient folders (``data``, ``temp``,
-``downloads``, ``output``, ``__pycache__``, ...) so each refresh starts
-from a clean state. A second, reserved list always wins on conflict:
-if a folder name appears in both lists, the reserved list protects it.
+Removes a configurable list of transient folders (``downloads``,
+``output``, ``__pycache__``, ...) so each refresh starts from a clean
+state. Persistent application data (including ``data/live_feed`` archive
+files and recovery state) is always protected. A reserved list also wins
+on conflict: if a folder name appears in both lists, it is preserved.
 
 Safety guarantees
 -----------------
