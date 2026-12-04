@@ -48,3 +48,35 @@ Earlier roots win on duplicate skill names. Relative explicit paths resolve agai
 Write-capable skills require --allow-write; --skip-permissions independently bypasses AGY approval prompts and is not trade authorization. Exact action confirmations remain mandatory.
 
 Execution metadata is appended to ~/.local/state/algoai/executions.jsonl (or ALGOAI_LOG_FILE). Prompts, tokens, and environment values are never logged. CLI modules use the standard library; existing token retrieval still requires python-dotenv and pymongo.
+
+
+## Native natural-language skill routing
+
+The `algoai run` command also accepts a natural-language task. If the first
+argument is not an installed skill name, the CLI treats the complete text as a
+task and launches the existing AGY agent with the discovered skill catalogue.
+AGY selects the relevant installed skill and follows its SKILL.md instructions.
+Named-skill invocations continue to work exactly as before.
+
+Example:
+
+    algoai run "Analyse NIFTY option chain for current week and give the JSON response with AI explanation"
+
+For recognized option-chain requests, AlgoAI uses the native
+`upstox-option-chain-analysis` direct-Python handler internally:
+
+1. The CLI resolves index, expiry and window from the request (defaults:
+   NIFTY, nearest expiry, window 12).
+2. The existing JSON runner executes the declared script and validates its
+   output against the skill's JSON Schema.
+3. The existing token manager injects the current Upstox access token; no
+   additional token store or MCP service is introduced.
+4. The validated JSON is supplied to AGY for explanation. The AI response
+   includes the original JSON, key observations and data-quality caveats.
+
+Use the named-skill form with `--result-format json` when raw validated JSON
+only is required. For a natural-language request with AI explanation and JSON,
+leave `--result-format` at its default `text`.
+
+The automatic option-chain path is read-only. It does not expose or execute
+order placement, modification, cancellation, or other trading actions.
