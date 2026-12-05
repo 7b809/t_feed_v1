@@ -6,8 +6,6 @@ import requests,json
 
 from core.token_service import fetch_access_token
 
-from core.token_service import fetch_access_token
-
 
 
 
@@ -106,7 +104,6 @@ def get_option_chain(
     spot_price: float,
     access_token: str,
     strike_range: int = 1000,
-    access_token: str | None = None,
 ):
     """
     Fetch the option chain for a given instrument + expiry and return
