@@ -180,6 +180,7 @@ def get_option_chain(
 def get_filtered_option_chain(
     instrument_key: str = "NSE_INDEX|Nifty 50",
     strike_range: int = 1000,
+    access_token: str | None = None,
 ):
     """
     Fetch LTP → expiries → nearest expiry → filtered option chain.
