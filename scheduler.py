@@ -42,6 +42,10 @@ from core.config import (
     TIME_WINDOW_SUPERTREND_END_HOUR,
     TIME_WINDOW_SUPERTREND_END_MINUTE,
     TIME_WINDOW_SUPERTREND_SCAN_SECOND,
+    OPTION_CHAIN_ANALYSIS_ENABLED,
+    OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS,
+    OPTION_CHAIN_ANALYSIS_STRIKE_RANGE,
+    OPTION_CHAIN_ANALYSIS_INSTRUMENTS,
 )
 from core.logger import get_logger
 from core.telegram_notifier import send_telegram_message
@@ -52,6 +56,7 @@ from jobs.deferred_startup import run_deferred_startup_sequence
 from jobs.isolation_scan import run_isolation_scan
 from jobs.time_window_supertrend import run_time_window_supertrend_scan
 from services.daily_data_backup_service import DailyDataBackupService
+from services.option_chain_analysis_service import run_option_chain_analysis
 from core.mongo_client import get_mongo_db
 
 logger = get_logger(__file__)
@@ -186,6 +191,35 @@ def start_scheduler(deferred_until=None) -> BackgroundScheduler:
             TIME_WINDOW_SUPERTREND_END_HOUR,
             TIME_WINDOW_SUPERTREND_END_MINUTE,
             TIME_WINDOW_SUPERTREND_SCAN_SECOND,
+        )
+
+
+    # Per-underlying option-chain analysis. The job also applies a strict
+    # 09:00-15:40 IST weekday guard before any Upstox request is made.
+    if OPTION_CHAIN_ANALYSIS_ENABLED:
+        interval_seconds = OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS
+        scheduler.add_job(
+            run_option_chain_analysis,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour="9-15",
+                minute="*",
+                second=(0 if interval_seconds >= 60 else f"*/{interval_seconds}"),
+                timezone=TIMEZONE,
+            ),
+            id="option_chain_analysis",
+            name="Per-Instrument Option Chain Analysis",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=30,
+        )
+        logger.info(
+            "Option-chain analysis scheduled every %ds, Mon-Fri 09:00-15:40 IST; "
+            "strike range=+/- %d; instruments=%s",
+            interval_seconds,
+            OPTION_CHAIN_ANALYSIS_STRIKE_RANGE,
+            OPTION_CHAIN_ANALYSIS_INSTRUMENTS,
         )
 
     # End-of-day disconnect

@@ -427,3 +427,19 @@ SANDBOX_ORDERS_ENABLED = (
     os.getenv("SANDBOX_ORDERS_ENABLED", "false").strip().lower() == "true"
 )
 ISOLATED_DATA_DIR = os.getenv("ISOLATED_DATA_DIR", "data/isolated")
+
+# Scheduled option-chain analysis (per-underlying JSON history).
+OPTION_CHAIN_ANALYSIS_ENABLED = os.getenv("OPTION_CHAIN_ANALYSIS_ENABLED", "true").strip().lower() == "true"
+OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS = max(1, int(os.getenv("OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS", "60")))
+OPTION_CHAIN_ANALYSIS_STRIKE_RANGE = max(1, int(os.getenv("OPTION_CHAIN_ANALYSIS_STRIKE_RANGE", "1000")))
+OPTION_CHAIN_ANALYSIS_DATA_DIR = os.getenv("OPTION_CHAIN_ANALYSIS_DATA_DIR", "data/option_chain_analys")
+OPTION_CHAIN_ANALYSIS_END_HOUR = int(os.getenv("OPTION_CHAIN_ANALYSIS_END_HOUR", "15"))
+OPTION_CHAIN_ANALYSIS_END_MINUTE = int(os.getenv("OPTION_CHAIN_ANALYSIS_END_MINUTE", "40"))
+_option_chain_analysis_keys = [
+    value.strip() for value in os.getenv(
+        "OPTION_CHAIN_ANALYSIS_INSTRUMENTS", "NSE_INDEX|Nifty 50"
+    ).split(",") if value.strip()
+]
+OPTION_CHAIN_ANALYSIS_INSTRUMENTS = ["NSE_INDEX|Nifty 50"] + [
+    key for key in _option_chain_analysis_keys if key != "NSE_INDEX|Nifty 50"
+]

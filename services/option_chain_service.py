@@ -1,7 +1,4 @@
 import logging
-
-logging.disable(logging.CRITICAL)
-
 import upstox_client
 from upstox_client.rest import ApiException
 from datetime import date, datetime
@@ -9,8 +6,9 @@ import requests,json
 
 from core.token_service import fetch_access_token
 
+from core.token_service import fetch_access_token
 
-access_token = fetch_access_token()
+
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +106,7 @@ def get_option_chain(
     spot_price: float,
     access_token: str,
     strike_range: int = 1000,
+    access_token: str | None = None,
 ):
     """
     Fetch the option chain for a given instrument + expiry and return
@@ -211,8 +210,11 @@ def get_filtered_option_chain(
     }
 
     if not access_token:
-        print("Unable to retrieve Upstox access token.")
-        return result
+        try:
+            access_token = fetch_access_token()
+        except Exception as exc:
+            print(f"Unable to retrieve Upstox access token: {exc}")
+            return result
 
     last_price = get_last_price(
         instrument_key=instrument_key,
