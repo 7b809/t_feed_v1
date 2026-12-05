@@ -44,7 +44,7 @@ def test_first_bullish_signal_targets_its_own_instrument_and_saves_once(tmp_path
     snapshots = {
         "isolated": _snap("NSE_FO|111", "1m", [{
             "signal": "buy",
-            "confirmed_time": "2026-11-27T09:30:00+05:30",
+            "confirmed_time": "2026-11-27T09:31:00+05:30",
             "confirmed_time_price": 260.5,
         }]),
         "opposite": _snap("NSE_FO|222", "1m", [{
@@ -104,7 +104,7 @@ def test_first_bearish_signal_targets_opposite_instrument(tmp_path, monkeypatch)
     snapshots = {
         "isolated": _snap("NSE_FO|111", "15m", [{
             "signal": "sell",
-            "confirmed_time": "2026-11-27T09:30:00+05:30",
+            "confirmed_time": "2026-11-27T09:31:00+05:30",
             "confirmed_time_price": 260.5,
         }]),
         "opposite": _snap("NSE_FO|222", "15m", []),
@@ -123,7 +123,7 @@ def test_signal_before_isolation_minute_is_ignored(tmp_path, monkeypatch):
     record = _record()
     snapshots = {
         "isolated": _snap("NSE_FO|111", "1m", [{
-            "signal": "sell", "confirmed_time": "2026-11-27T09:30:00+05:30",
+            "signal": "sell", "confirmed_time": "2026-11-27T09:31:00+05:30",
             "confirmed_time_price": 250,
         }]),
         "opposite": _snap("NSE_FO|222", "1m", [{
@@ -146,9 +146,19 @@ def test_signal_before_isolation_minute_is_ignored(tmp_path, monkeypatch):
     assert saved["signal_selection"]["ignored_pre_isolation_signal_count"] == 1
 
 
-def test_signal_earlier_seconds_in_same_isolation_minute_is_accepted(tmp_path, monkeypatch):
+def test_index_isolation_same_minute_signal_is_private_only_and_ignored(tmp_path, monkeypatch):
+    from sandbox_services import supertrend_signal_service as module
+
     service = SandboxSupertrendSignalService(root=tmp_path)
-    monkeypatch.setattr(service, "_notify", lambda document: False)
+    captured = []
+    monkeypatch.setattr(
+        module,
+        "send_isolation_notification_results",
+        lambda group_message, private_message, **kwargs: (
+            captured.append((group_message, private_message, kwargs))
+            or {"group": True, "private": True}
+        ),
+    )
     record = _record()
     snapshots = {
         "isolated": _snap("NSE_FO|111", "1m", [{
@@ -163,8 +173,50 @@ def test_signal_earlier_seconds_in_same_isolation_minute_is_accepted(tmp_path, m
         record, "1m", snapshots,
         ltp_provider=lambda key: {"ltp": 250.0, "stale": False},
     )
+    assert result["state"] == "waiting_for_first_signal"
+    assert len(captured) == 1
+    group_message, private_message, kwargs = captured[0]
+    assert group_message == ""
+    assert "SUPERTREND SIGNAL IGNORED" in private_message
+    assert "same 1-minute candle" in private_message
+    assert kwargs == {"send_group": False, "send_private": True}
+    service.process_snapshots(
+        record, "1m", snapshots,
+        ltp_provider=lambda key: {"ltp": 250.0, "stale": False},
+    )
+    assert len(captured) == 1
+
+
+def test_option_trigger_isolation_requires_a_later_candle_minute(tmp_path, monkeypatch):
+    service = SandboxSupertrendSignalService(root=tmp_path)
+    monkeypatch.setattr(service, "_notify", lambda document: False)
+    record = _record()
+    record["trigger_instrument_key"] = "NSE_FO|42754"
+    record["trigger_source"] = "nifty_option_pivot"
+    record["isolation_touch_time"] = "2026-11-27T09:30:23.203249+05:30"
+    record["isolation_created_at"] = "2026-11-27T09:30:23.664980+05:30"
+    snapshots = {
+        "isolated": _snap("NSE_FO|111", "1m", [
+            {"signal": "buy", "confirmed_time": "2026-11-27T09:30:59+05:30",
+             "confirmed_time_price": 260.5},
+            {"signal": "buy", "confirmed_time": "2026-11-27T09:31:00+05:30",
+             "confirmed_time_price": 261.0},
+        ]),
+        "opposite": _snap("NSE_FO|222", "1m", []),
+    }
+    result = service.process_snapshots(
+        record, "1m", snapshots,
+        ltp_provider=lambda key: {"ltp": 250.0, "stale": False},
+    )
     assert result["state"] == "processed"
-    assert result["target_instrument_key"] == "NSE_FO|111"
+    saved_path = (
+        tmp_path / "sandbox_services" / "20261127"
+        / "2026-11-27__NSE_FO_111_1m.json"
+    )
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved["first_signal"]["confirmed_time"] == "2026-11-27T09:31:00+05:30"
+    assert saved["signal_selection"]["isolation_time_ist"] == "2026-11-27T09:30:23.203249+05:30"
+    assert saved["signal_selection"]["isolation_trigger_type"] == "option_instrument"
 
 
 def test_same_confirmation_time_uses_first_websocket_arrival(tmp_path, monkeypatch):
@@ -218,7 +270,7 @@ def test_first_eligible_signal_stays_locked_while_waiting_for_live_price(tmp_pat
     initial = {
         "isolated": _snap("NSE_FO|111", "1m", [{
             "signal": "sell",
-            "confirmed_time": "2026-11-27T09:30:50+05:30",
+            "confirmed_time": "2026-11-27T09:31:10+05:30",
             "confirmed_time_price": 250.0,
             "received_at_ist": "2026-11-27T09:30:51+05:30",
         }]),
@@ -235,7 +287,7 @@ def test_first_eligible_signal_stays_locked_while_waiting_for_live_price(tmp_pat
         "isolated": initial["isolated"],
         "opposite": _snap("NSE_FO|222", "1m", [{
             "signal": "sell",
-            "confirmed_time": "2026-11-27T09:30:45+05:30",
+            "confirmed_time": "2026-11-27T09:31:05+05:30",
             "confirmed_time_price": 120.0,
             "received_at_ist": "2026-11-27T09:30:55+05:30",
         }]),
