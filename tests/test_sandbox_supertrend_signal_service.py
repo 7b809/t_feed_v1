@@ -81,7 +81,7 @@ def test_first_bullish_signal_targets_its_own_instrument_and_saves_once(tmp_path
                         "2026-11-27__NSE_FO_111_1m.json").read_text())
     assert saved["first_signal"]["signal"] == "buy"
     assert saved["first_signal"]["eligible_for_isolation"] is True
-    assert "strictly after" in saved["first_signal"]["eligibility_reason"]
+    assert "after the isolation-touch minute" in saved["first_signal"]["eligibility_reason"]
     assert saved["signal_selection"]["isolation_time_ist"] == "2026-11-27T09:30:40+05:30"
     assert saved["target"]["entry_price"] == 250.0
     assert saved["market_prices"]["isolated"]["ltp"] == 250.0
