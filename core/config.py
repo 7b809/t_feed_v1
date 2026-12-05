@@ -430,7 +430,11 @@ ISOLATED_DATA_DIR = os.getenv("ISOLATED_DATA_DIR", "data/isolated")
 
 # Scheduled option-chain analysis (per-underlying JSON history).
 OPTION_CHAIN_ANALYSIS_ENABLED = os.getenv("OPTION_CHAIN_ANALYSIS_ENABLED", "true").strip().lower() == "true"
-OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS = max(1, int(os.getenv("OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS", "60")))
+_option_chain_interval = max(1, min(60, int(os.getenv("OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS", "60"))))
+# Cron seconds are aligned to the minute; accept only intervals that divide 60.
+OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS = (
+    _option_chain_interval if 60 % _option_chain_interval == 0 else 60
+)
 OPTION_CHAIN_ANALYSIS_STRIKE_RANGE = max(1, int(os.getenv("OPTION_CHAIN_ANALYSIS_STRIKE_RANGE", "1000")))
 OPTION_CHAIN_ANALYSIS_DATA_DIR = os.getenv("OPTION_CHAIN_ANALYSIS_DATA_DIR", "data/option_chain_analys")
 OPTION_CHAIN_ANALYSIS_END_HOUR = int(os.getenv("OPTION_CHAIN_ANALYSIS_END_HOUR", "15"))
