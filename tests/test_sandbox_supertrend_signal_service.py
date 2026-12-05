@@ -146,20 +146,11 @@ def test_signal_before_isolation_minute_is_ignored(tmp_path, monkeypatch):
     assert saved["signal_selection"]["ignored_pre_isolation_signal_count"] == 1
 
 
-def test_index_isolation_same_minute_signal_is_private_only_and_ignored(tmp_path, monkeypatch):
-    from sandbox_services import supertrend_signal_service as module
-
+def test_index_isolation_allows_same_minute_signal(tmp_path, monkeypatch):
     service = SandboxSupertrendSignalService(root=tmp_path)
-    captured = []
-    monkeypatch.setattr(
-        module,
-        "send_isolation_notification_results",
-        lambda group_message, private_message, **kwargs: (
-            captured.append((group_message, private_message, kwargs))
-            or {"group": True, "private": True}
-        ),
-    )
+    monkeypatch.setattr(service, "_notify", lambda document: False)
     record = _record()
+    record["isolation_touch_time"] = "2026-11-27T09:30:40+05:30"
     snapshots = {
         "isolated": _snap("NSE_FO|111", "1m", [{
             "signal": "buy",
@@ -169,22 +160,24 @@ def test_index_isolation_same_minute_signal_is_private_only_and_ignored(tmp_path
         }]),
         "opposite": _snap("NSE_FO|222", "1m", []),
     }
+
     result = service.process_snapshots(
         record, "1m", snapshots,
         ltp_provider=lambda key: {"ltp": 250.0, "stale": False},
     )
-    assert result["state"] == "waiting_for_first_signal"
-    assert len(captured) == 1
-    group_message, private_message, kwargs = captured[0]
-    assert group_message == ""
-    assert "SUPERTREND SIGNAL IGNORED" in private_message
-    assert "same 1-minute candle" in private_message
-    assert kwargs == {"send_group": False, "send_private": True}
-    service.process_snapshots(
-        record, "1m", snapshots,
-        ltp_provider=lambda key: {"ltp": 250.0, "stale": False},
+
+    assert result["state"] == "processed"
+    assert result["target_instrument_key"] == "NSE_FO|111"
+    saved_path = (
+        tmp_path / "sandbox_services" / "20261127"
+        / "2026-11-27__NSE_FO_111_1m.json"
     )
-    assert len(captured) == 1
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved["first_signal"]["eligible_for_isolation"] is True
+    assert saved["first_signal"]["signal_minute_ist"] == "2026-11-27T09:30:00+05:30"
+    assert "same-minute signals are allowed" in saved["first_signal"]["eligibility_reason"]
+    assert saved["signal_selection"]["isolation_trigger_type"] == "main_index"
+    assert saved["signal_selection"]["eligibility_boundary"] == "at_or_after_isolation_touch_minute"
 
 
 def test_option_trigger_isolation_requires_a_later_candle_minute(tmp_path, monkeypatch):
@@ -215,8 +208,70 @@ def test_option_trigger_isolation_requires_a_later_candle_minute(tmp_path, monke
     )
     saved = json.loads(saved_path.read_text(encoding="utf-8"))
     assert saved["first_signal"]["confirmed_time"] == "2026-11-27T09:31:00+05:30"
+    assert saved["first_signal"]["eligible_for_isolation"] is True
+    assert saved["signal_selection"]["ignored_pre_isolation_signal_count"] == 1
+    assert saved["signal_selection"]["ignored_signals"][0]["confirmed_time"] == "2026-11-27T09:30:59+05:30"
     assert saved["signal_selection"]["isolation_time_ist"] == "2026-11-27T09:30:23.203249+05:30"
     assert saved["signal_selection"]["isolation_trigger_type"] == "option_instrument"
+    assert saved["signal_selection"]["eligibility_boundary"] == "strictly_after_isolation_touch_minute"
+
+
+def test_pending_signal_revalidation_uses_trigger_specific_boundary(tmp_path, monkeypatch):
+    # Main-index isolation keeps a pending signal from the isolation minute.
+    index_root = tmp_path / "index"
+    index_service = SandboxSupertrendSignalService(root=index_root)
+    monkeypatch.setattr(index_service, "_notify", lambda document: False)
+    index_record = _record()
+    index_record["isolation_touch_time"] = "2026-11-27T09:30:40+05:30"
+    index_output = index_service._output_path(
+        "2026-11-27", index_record["isolation_id"], "1m"
+    )
+    index_pending = index_output.with_suffix(".pending.json")
+    index_service._atomic_write(index_pending, {
+        "first_signal": {
+            "signal": "buy",
+            "confirmed_time": "2026-11-27T09:30:15+05:30",
+            "source_leg_role": "isolated",
+            "eligible_for_isolation": True,
+        },
+        "signal_selection": {"isolation_trigger_type": "main_index"},
+    })
+    empty_snapshots = {
+        "isolated": _snap("NSE_FO|111", "1m", []),
+        "opposite": _snap("NSE_FO|222", "1m", []),
+    }
+    index_result = index_service.process_snapshots(
+        index_record, "1m", empty_snapshots,
+        ltp_provider=lambda key: {"ltp": 250.0, "stale": False},
+    )
+    assert index_result["state"] == "processed"
+    assert not index_pending.exists()
+
+    # Option-based isolation discards a pending signal from the isolation minute.
+    option_root = tmp_path / "option"
+    option_service = SandboxSupertrendSignalService(root=option_root)
+    option_record = _record()
+    option_record["trigger_instrument_key"] = "NSE_FO|42754"
+    option_record["isolation_touch_time"] = "2026-11-27T09:30:23+05:30"
+    option_output = option_service._output_path(
+        "2026-11-27", option_record["isolation_id"], "1m"
+    )
+    option_pending = option_output.with_suffix(".pending.json")
+    option_service._atomic_write(option_pending, {
+        "first_signal": {
+            "signal": "buy",
+            "confirmed_time": "2026-11-27T09:30:59+05:30",
+            "source_leg_role": "isolated",
+            "eligible_for_isolation": True,
+        },
+        "signal_selection": {"isolation_trigger_type": "option_instrument"},
+    })
+    option_result = option_service.process_snapshots(
+        option_record, "1m", empty_snapshots,
+        ltp_provider=lambda key: {"ltp": 250.0, "stale": False},
+    )
+    assert option_result["state"] == "waiting_for_first_signal"
+    assert not option_pending.exists()
 
 
 def test_same_confirmation_time_uses_first_websocket_arrival(tmp_path, monkeypatch):

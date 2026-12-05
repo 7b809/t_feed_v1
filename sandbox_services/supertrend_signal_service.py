@@ -20,7 +20,6 @@ from zoneinfo import ZoneInfo
 from core.logger import get_logger
 from services.isolation_telegram_service import (
     format_option_chart_links,
-    send_isolation_notification_results,
     send_isolation_notifications,
 )
 from services.supertrend_snapshot_cache import get_supertrend_snapshot
@@ -180,16 +179,15 @@ class SandboxSupertrendSignalService:
                 pending_signal = pending_document.get("first_signal") or {}
                 pending_dt = _parse_ist_timestamp(pending_signal.get("confirmed_time"))
                 pending_minute = pending_dt.replace(second=0, microsecond=0) if pending_dt else None
-                if pending_minute is None or pending_minute <= isolation_minute:
-                    if pending_minute == isolation_minute and not option_triggered_isolation:
-                        self._notify_ignored_index_same_minute(
-                            isolation_record=isolation_record,
-                            isolation_id=isolation_id,
-                            interval=interval,
-                            signal=pending_signal,
-                            isolation_dt=isolation_dt,
-                            output_path=output_path,
-                        )
+                pending_is_eligible = (
+                    pending_minute is not None
+                    and (
+                        pending_minute > isolation_minute
+                        if option_triggered_isolation
+                        else pending_minute >= isolation_minute
+                    )
+                )
+                if not pending_is_eligible:
                     pending_path.unlink(missing_ok=True)
                     pending_document = None
 
@@ -218,37 +216,40 @@ class SandboxSupertrendSignalService:
                             signal.get("received_at_ist") or snap.get("snapshot_updated_at_ist")
                         ) or confirmed_dt
                         signal_minute = confirmed_dt.replace(second=0, microsecond=0)
+                        same_minute = signal_minute == isolation_minute
+                        eligible_for_isolation = (
+                            signal_minute > isolation_minute
+                            if option_triggered_isolation
+                            else signal_minute >= isolation_minute
+                        )
+                        if eligible_for_isolation:
+                            eligibility_reason = (
+                                "Confirmed in the isolation-touch candle minute; "
+                                "same-minute signals are allowed for main-index-based isolation."
+                                if same_minute
+                                else "Confirmed in a candle minute after the isolation-touch minute."
+                            )
+                        elif same_minute:
+                            eligibility_reason = (
+                                "Confirmed in the same candle minute as option-instrument isolation; "
+                                "the isolation candle is not eligible."
+                            )
+                        else:
+                            eligibility_reason = "Confirmed before the isolation-touch minute."
+
                         row = {
                             **signal,
                             "confirmed_at_ist": confirmed_dt.isoformat(),
                             "received_at_ist": received_dt.isoformat(),
                             "source_leg_role": role,
                             "signal_minute_ist": signal_minute.isoformat(),
-                            "eligible_for_isolation": signal_minute > isolation_minute,
-                            "eligibility_reason": (
-                                "Confirmed in a candle minute strictly after the isolation-touch minute."
-                                if signal_minute > isolation_minute
-                                else (
-                                    "Confirmed in the same candle minute as isolation; "
-                                    "the isolation candle is not eligible."
-                                    if signal_minute == isolation_minute
-                                    else "Confirmed before the isolation-touch minute."
-                                )
-                            ),
+                            "eligible_for_isolation": eligible_for_isolation,
+                            "eligibility_reason": eligibility_reason,
                         }
-                        if row["eligible_for_isolation"]:
+                        if eligible_for_isolation:
                             eligible_candidates.append(row)
                         else:
                             rejected_candidates.append(row)
-                            if signal_minute == isolation_minute and not option_triggered_isolation:
-                                self._notify_ignored_index_same_minute(
-                                    isolation_record=isolation_record,
-                                    isolation_id=isolation_id,
-                                    interval=interval,
-                                    signal=row,
-                                    isolation_dt=isolation_dt,
-                                    output_path=output_path,
-                                )
 
                 if not eligible_candidates:
                     state = {
@@ -275,17 +276,31 @@ class SandboxSupertrendSignalService:
                 first_signal = eligible_candidates[0]
                 signal_selection = {
                     "rule": (
-                        "Only signals confirmed in a candle minute strictly after the "
-                        "isolation-touch minute are eligible. The isolation candle and all "
-                        "earlier candles are excluded. The earliest eligible confirmation wins; "
-                        "equal confirmation times are ordered by WebSocket arrival time."
+                        (
+                            "For main-index-based isolation, signals from the isolation-touch "
+                            "candle minute and later minutes are eligible; earlier candles are "
+                            "excluded. "
+                        )
+                        if not option_triggered_isolation
+                        else (
+                            "For option-instrument-based isolation, only signals confirmed in "
+                            "a candle minute strictly after the isolation-touch minute are "
+                            "eligible; the isolation candle and earlier candles are excluded. "
+                        )
+                    ) + (
+                        "The earliest eligible confirmation wins; equal confirmation times "
+                        "are ordered by WebSocket arrival time."
                     ),
                     "isolation_time_ist": isolation_dt.isoformat(),
                     "isolation_minute_ist": isolation_minute.isoformat(),
                     "isolation_trigger_type": (
                         "option_instrument" if option_triggered_isolation else "main_index"
                     ),
-                    "eligibility_boundary": "strictly_after_isolation_touch_minute",
+                    "eligibility_boundary": (
+                        "strictly_after_isolation_touch_minute"
+                        if option_triggered_isolation
+                        else "at_or_after_isolation_touch_minute"
+                    ),
                     "eligible_signal_count": len(eligible_candidates),
                     "ignored_pre_isolation_signal_count": len(rejected_candidates),
                     "eligible_signals_considered": eligible_candidates,
@@ -574,66 +589,6 @@ class SandboxSupertrendSignalService:
             ),
         }
 
-    def _notify_ignored_index_same_minute(
-        self,
-        *,
-        isolation_record: dict,
-        isolation_id: str,
-        interval: str,
-        signal: dict,
-        isolation_dt: datetime,
-        output_path: Path,
-    ) -> bool:
-        """Send a deduplicated private-only explanation for an ignored index signal."""
-        confirmed_time = str(signal.get("confirmed_time") or "")
-        role = str(signal.get("source_leg_role") or "unknown")
-        signal_name = str(signal.get("signal") or "unknown")
-        event_key = "|".join((interval, role, signal_name, confirmed_time))
-        ignored_path = output_path.with_suffix(".ignored.json")
-        ignored_state = self._load_json(ignored_path) or {"events": []}
-        events = ignored_state.get("events")
-        if not isinstance(events, list):
-            events = []
-        if event_key in events:
-            return False
-
-        events.append(event_key)
-        ignored_state["events"] = events[-500:]
-        ignored_state["last_event_at_ist"] = datetime.now(IST).isoformat()
-        self._atomic_write(ignored_path, ignored_state)
-
-        leg = self._legs(isolation_record).get(role) or {}
-        symbol = leg.get("trading_symbol") or leg.get("instrument_key") or "—"
-        trigger_source = isolation_record.get("trigger_source") or "main-index trigger"
-        message = "\n".join([
-            "🚫 <b>SUPERTREND SIGNAL IGNORED</b>",
-            "",
-            "<b>Reason:</b> The signal belongs to the same 1-minute candle as the main-index isolation.",
-            "<b>Isolation type:</b> Main-index-based isolation",
-            f"<b>Trigger source:</b> {html.escape(str(trigger_source))}",
-            f"<b>Isolation touch time:</b> <code>{html.escape(isolation_dt.isoformat())}</code>",
-            f"<b>Signal time:</b> <code>{html.escape(confirmed_time or '—')}</code>",
-            f"<b>Signal:</b> <b>{html.escape(signal_name.upper())}</b>",
-            f"<b>Instrument:</b> <code>{html.escape(str(symbol))}</code>",
-            "",
-            "The isolation candle is excluded to avoid treating a high-wick or partially formed candle "
-            "as a fresh post-isolation confirmation.",
-            "<b>Delivery:</b> Private Telegram only. No group signal alert or plan was sent.",
-        ])
-        results = send_isolation_notification_results(
-            group_message="",
-            private_message=message,
-            send_group=False,
-            send_private=True,
-        )
-        delivered = results.get("private") is True
-        logger.info(
-            "Ignored same-minute Supertrend signal | isolation=%s | interval=%s | "
-            "leg=%s | signal=%s | private_notification_delivered=%s",
-            isolation_id, interval, role, signal_name, delivered,
-        )
-        return delivered
-
     def _notify(self, document: dict) -> bool:
         """Send a concise signal alert to the group and full plan privately."""
         signal = document["first_signal"]
@@ -680,8 +635,18 @@ class SandboxSupertrendSignalService:
             *chart_section,
         ])
 
+        main_index_isolation = selection.get("isolation_trigger_type") == "main_index"
         eligibility = (
-            "The signal was confirmed in a candle minute strictly after the isolation-touch minute."
+            "For main-index-based isolation, the isolation-touch candle minute and later "
+            "minutes are eligible."
+            if main_index_isolation
+            else "For option-instrument-based isolation, only candle minutes strictly after "
+            "the isolation-touch minute are eligible."
+        )
+        ignored_period = (
+            "before the isolation-touch minute"
+            if main_index_isolation
+            else "from the isolation-touch minute or earlier"
         )
         nearest = calc.get("nearest_support")
         support_text = (
@@ -715,7 +680,7 @@ class SandboxSupertrendSignalService:
             f"<b>Isolated instrument:</b> <code>{html.escape(str(isolated.get('instrument_key') or '—'))}</code>",
             f"<b>Opposite instrument:</b> <code>{html.escape(str(opposite.get('instrument_key') or '—'))}</code>",
             f"<b>Why accepted:</b> {html.escape(eligibility)}",
-            f"<b>Other signals:</b> {other_count} other eligible signal(s) were checked; {ignored_count} signal(s) from the isolation minute or earlier were ignored.",
+            f"<b>Other signals:</b> {other_count} other eligible signal(s) were checked; {ignored_count} signal(s) {ignored_period} were ignored.",
             "",
             "<b>Why this instrument was selected</b>",
             html.escape(
@@ -743,8 +708,8 @@ class SandboxSupertrendSignalService:
             html.escape(target_explanation),
             "",
             "<b>In simple words</b>",
-            "We checked Supertrend signals from both option instruments, excluding the isolation candle "
-            "and all earlier candles. We kept the first eligible signal and used its direction to choose "
+            "We checked Supertrend signals from both option instruments using the applicable isolation boundary. "
+            "We kept the first eligible signal and used its direction to choose "
             "the target instrument. "
             "Entry uses the selected instrument's live market price.",
             "",
