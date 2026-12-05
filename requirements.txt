@@ -16,3 +16,6 @@ pyperclip
 # MEGA cloud upload (daily backups)
 # 0.1.1 is the fixed release — 0.1.0 shipped an empty wheel.
 mega-sdk>=0.1.1
+
+# Compatibility pin for FastAPI native telemetry with OpenTelemetry API
+opentelemetry-api==1.45.0
