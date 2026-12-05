@@ -605,7 +605,7 @@ class SandboxSupertrendSignalService:
         leg = self._legs(isolation_record).get(role) or {}
         symbol = leg.get("trading_symbol") or leg.get("instrument_key") or "—"
         trigger_source = isolation_record.get("trigger_source") or "main-index trigger"
-        message = "\\n".join([
+        message = "\n".join([
             "🚫 <b>SUPERTREND SIGNAL IGNORED</b>",
             "",
             "<b>Reason:</b> The signal belongs to the same 1-minute candle as the main-index isolation.",
