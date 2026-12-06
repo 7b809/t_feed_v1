@@ -102,40 +102,24 @@ def test_late_report_message_states_report_only_position_boundary():
     assert "does not confirm an order" in message
     assert "09:16 IST" in message
 
-
-def test_scheduler_runs_late_report_even_if_original_report_raises(monkeypatch):
+def test_original_scheduler_task_catches_its_failure_without_running_late_report(monkeypatch):
     from services import index_signal_auto_trade_scheduler as scheduler
-
     calls = []
-
     def fail_original():
         calls.append("original")
         raise RuntimeError("simulated primary workflow failure")
-
-    def run_late():
-        calls.append("late")
-        return {"status": "NO_TRADE", "trade_date": NOW.date().isoformat()}
-
     monkeypatch.setattr(scheduler, "run_daily_index_signal_auto_trade", fail_original)
-    monkeypatch.setattr(scheduler, "run_late_session_options_report", run_late)
+    monkeypatch.setattr(scheduler, "run_late_session_options_report", lambda: calls.append("late"))
     scheduler._run_scheduled_task()
-    assert calls == ["original", "late"]
+    assert calls == ["original"]
 
 
-def test_scheduler_runs_original_report_even_if_late_report_raises(monkeypatch):
+def test_late_scheduler_task_catches_its_failure_independently(monkeypatch):
     from services import index_signal_auto_trade_scheduler as scheduler
-
     calls = []
-
-    def run_original():
-        calls.append("original")
-        return {"task_status": "NO_TRADE", "trade_date": NOW.date().isoformat()}
-
     def fail_late():
         calls.append("late")
         raise RuntimeError("simulated late report failure")
-
-    monkeypatch.setattr(scheduler, "run_daily_index_signal_auto_trade", run_original)
     monkeypatch.setattr(scheduler, "run_late_session_options_report", fail_late)
-    scheduler._run_scheduled_task()
-    assert calls == ["original", "late"]
+    scheduler._run_late_session_report_task()
+    assert calls == ["late"]
