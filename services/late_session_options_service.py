@@ -301,7 +301,7 @@ def _telegram_message(now: datetime, result: dict[str, Any]) -> str:
         "",
         "ℹ️ This is a strategy evaluation report only. It does not confirm an order, fill, open position or exit.",
         "━━━━━━━━━━━━━━━━━━━━",
-        f"Environment: <b>{'SANDBOX' if UPSTOX_SANDBOX else 'LIVE'}</b>",
+        f"Environment: <b>{'SANDBOX' if UPSTOX_SANDBOX else 'LIVE'} · REPORT ONLY</b>",
     ])
     return "\n".join(lines)
 
