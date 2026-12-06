@@ -305,6 +305,8 @@ def _telegram_message(*, now: datetime, status: str, signals: dict[str, Any] | N
         signal_line("ATM PE", pe),
         "",
         "ℹ️ Each FRESH NIFTY, ATM CE and ATM PE signal casts one directional vote. PREVIOUS, NO SIGNAL, UNVERIFIED and UNAVAILABLE signals do not count.",
+        "⏱ Market timing: NIFTY spot reference session closes at 15:30 IST. NSE index options use expiry-aware derivatives cutoffs: 15:45 IST for non-expiring contracts and 15:30 IST for contracts expiring that day, effective 2026-12-07 (previous schedule: 15:40 IST).",
+        "ℹ️ The index and option signal windows shown below are evaluated separately; the spot index does not generate fresh candles after its session close.",
     ]
     if decision:
         windows = decision.get("signal_windows") or {}
