@@ -385,16 +385,19 @@ def run_late_session_options_report(
             )
 
         signal_confirmed_at = entry_after
-        within_market = (
+        signal_before_close = (
             signal_confirmed_at is not None
             and signal_confirmed_at.time().replace(tzinfo=None) <= close_time
-            and local_now.time().replace(tzinfo=None) <= close_time
         )
+        market_open_at_report = local_now.time().replace(tzinfo=None) <= close_time
         if side is None:
             entry_status = "NO_ENTRY_INCOMPLETE_OR_MISMATCHED_CONFIRMATION"
             status = "NO_TRADE"
-        elif not within_market:
+        elif not signal_before_close:
             entry_status = "SIGNAL_CONFIRMED_AFTER_CONTRACT_CLOSE"
+            status = "CONTRACT_CLOSED"
+        elif not market_open_at_report:
+            entry_status = "CONTRACT_CLOSED_AT_REPORT_TIME"
             status = "CONTRACT_CLOSED"
         else:
             entry_status = "ENTRY_CANDIDATE_CONFIRMED_REPORT_ONLY"
