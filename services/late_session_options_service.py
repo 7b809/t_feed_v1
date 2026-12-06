@@ -238,7 +238,10 @@ def _telegram_message(now: datetime, result: dict[str, Any]) -> str:
     targets = result.get("targets") or {}
     decision = result.get("decision") or {}
     snapshot = result.get("snapshot") or {}
+    latest_prices = result.get("latest_prices") or {}
     side = decision.get("side")
+    entry_signal = signals.get(side) if side in {"CE", "PE"} else {}
+    entry_signal = entry_signal if isinstance(entry_signal, dict) else {}
     lines = [
         "🧭 <b>LATE-SESSION OPTIONS STRATEGY REPORT</b>",
         "━━━━━━━━━━━━━━━━━━━━",
@@ -273,7 +276,8 @@ def _telegram_message(now: datetime, result: dict[str, Any]) -> str:
         if target.get("available"):
             lines.append(
                 f"{label}: {safe(target.get('date'))} | High {_format_price(target.get('high'), prefix)} | "
-                f"Low {_format_price(target.get('low'), prefix)} | Midpoint <b>{_format_price(target.get('midpoint'), prefix)}</b>"
+                f"Low {_format_price(target.get('low'), prefix)} | Midpoint <b>{_format_price(target.get('midpoint'), prefix)}</b> | "
+                f"Current {_format_price(latest_prices.get(key), prefix)}"
             )
         else:
             lines.append(f"{label}: TARGET UNAVAILABLE ({safe(target.get('reason'))})")
@@ -282,6 +286,9 @@ def _telegram_message(now: datetime, result: dict[str, Any]) -> str:
         "⚡ <b>ENTRY / TARGET STATUS</b>",
         f"Entry decision: <b>{safe(decision.get('entry_status'))}</b>",
         f"Candidate contract: <b>{safe(decision.get('contract_symbol'))}</b>",
+        f"Candidate entry premium: <b>{_format_price(entry_signal.get('price'), '₹')}</b>",
+        f"Triple-confirmation completed: <b>{safe(decision.get('entry_confirmation_time'))}</b>",
+        f"Signal windows: NIFTY {safe(LATE_SESSION_OPTIONS_INDEX_WINDOW_START)}–{safe(LATE_SESSION_OPTIONS_INDEX_WINDOW_END)} IST | CE/PE {safe(LATE_SESSION_OPTIONS_OPTION_WINDOW_START)}–{safe(LATE_SESSION_OPTIONS_OPTION_WINDOW_END)} IST",
         f"Target status: <b>{safe(decision.get('target_status'))}</b>",
         f"Target triggered by: <b>{safe(decision.get('target_trigger') or '—')}</b>",
         "",
@@ -310,8 +317,8 @@ def run_late_session_options_report(
 
     local_now = _local_now(now)
     trade_date = local_now.date()
-    target_collection = collection if collection is not None else get_late_session_options_collection()
     try:
+        target_collection = collection if collection is not None else get_late_session_options_collection()
         market_payload = payload or get_index_ce_pe_supertrend(
             INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY,
             now=local_now,
@@ -378,7 +385,11 @@ def run_late_session_options_report(
             )
 
         signal_confirmed_at = entry_after
-        within_market = signal_confirmed_at is not None and signal_confirmed_at.time().replace(tzinfo=None) <= close_time
+        within_market = (
+            signal_confirmed_at is not None
+            and signal_confirmed_at.time().replace(tzinfo=None) <= close_time
+            and local_now.time().replace(tzinfo=None) <= close_time
+        )
         if side is None:
             entry_status = "NO_ENTRY_INCOMPLETE_OR_MISMATCHED_CONFIRMATION"
             status = "NO_TRADE"
