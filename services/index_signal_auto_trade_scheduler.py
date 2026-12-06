@@ -17,12 +17,14 @@ from core.config import (
 from core.logger import get_logger
 from core.telegram_notifier import notify_event
 from services.index_signal_auto_trade_service import run_daily_index_signal_auto_trade
+from services.late_session_options_service import run_late_session_options_report
 
 logger = get_logger(__file__)
 _scheduler: BackgroundScheduler | None = None
 
 
 def _run_scheduled_task() -> None:
+    """Run both reports independently; neither report can suppress the other."""
     try:
         result = run_daily_index_signal_auto_trade()
         logger.info(
@@ -30,7 +32,18 @@ def _run_scheduled_task() -> None:
             result.get("task_status"), result.get("trade_date"),
         )
     except Exception:
+        # The second report must still run if the original workflow raises.
         logger.exception("Scheduled index Supertrend task raised unexpectedly")
+
+    try:
+        late_result = run_late_session_options_report()
+        logger.info(
+            "Scheduled late-session options report ended | status=%s | date=%s",
+            late_result.get("status"), late_result.get("trade_date"),
+        )
+    except Exception:
+        # Notification/evaluation failures are isolated from the original job.
+        logger.exception("Scheduled late-session options report raised unexpectedly")
 
 
 def start_index_signal_auto_trade_scheduler() -> BackgroundScheduler | None:
