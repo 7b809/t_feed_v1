@@ -416,6 +416,7 @@ def run_late_session_options_report(
             if target.get("available")
         )
         target_status = (
+            "NOT_APPLICABLE" if side is None else
             "TARGET_REACHED" if target_reached else
             "NOT_REACHED" if available_target_count == 2 else
             "NOT_REACHED_PARTIAL_DATA" if available_target_count == 1 else
