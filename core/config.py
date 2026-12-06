@@ -249,6 +249,9 @@ def get_daily_profit_guard_collection():
 # Before the effective date, the supplied previous schedule closes at 15:40.
 # ---------------------------------------------------------------------------
 LATE_SESSION_OPTIONS_REPORT_ENABLED = env_bool("LATE_SESSION_OPTIONS_REPORT_ENABLED", True)
+LATE_SESSION_OPTIONS_REPORT_HOUR = int(os.getenv("LATE_SESSION_OPTIONS_REPORT_HOUR", "15"))
+LATE_SESSION_OPTIONS_REPORT_MINUTE = int(os.getenv("LATE_SESSION_OPTIONS_REPORT_MINUTE", "40"))
+LATE_SESSION_OPTIONS_REPORT_SECOND = int(os.getenv("LATE_SESSION_OPTIONS_REPORT_SECOND", "10"))
 LATE_SESSION_OPTIONS_INDEX_WINDOW_START = os.getenv(
     "LATE_SESSION_OPTIONS_INDEX_WINDOW_START", "15:00:00"
 ).strip()
