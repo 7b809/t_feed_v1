@@ -187,22 +187,24 @@ def _target_reached(
     index_target: float | None,
     option_target: float | None,
 ) -> tuple[bool, str | None]:
-    if entry_after is None or index_target is None or option_target is None:
+    if entry_after is None:
         return False, None
-    for candle in index_candles:
-        stamp = _parse_dt(candle.get("timestamp"))
-        if not stamp or stamp < entry_after:
-            continue
-        if (side == "CE" and float(candle["high"]) >= index_target) or (
-            side == "PE" and float(candle["low"]) <= index_target
-        ):
-            return True, "NIFTY"
-    for candle in option_candles:
-        stamp = _parse_dt(candle.get("timestamp"))
-        if not stamp or stamp < entry_after:
-            continue
-        if float(candle["high"]) >= option_target:
-            return True, "ATM_" + side
+    if index_target is not None:
+        for candle in index_candles:
+            stamp = _parse_dt(candle.get("timestamp"))
+            if not stamp or stamp < entry_after:
+                continue
+            if (side == "CE" and float(candle["high"]) >= index_target) or (
+                side == "PE" and float(candle["low"]) <= index_target
+            ):
+                return True, "NIFTY"
+    if option_target is not None:
+        for candle in option_candles:
+            stamp = _parse_dt(candle.get("timestamp"))
+            if not stamp or stamp < entry_after:
+                continue
+            if float(candle["high"]) >= option_target:
+                return True, "ATM_" + side
     return False, None
 
 
@@ -337,10 +339,15 @@ def run_late_session_options_report(
         expiry = market_payload.get("expiry_used")
         close_time, close_rule = _market_close(expiry, trade_date)
 
+        def contract_key(option_side: str) -> str | None:
+            leg = contracts.get(option_side) if isinstance(contracts.get(option_side), dict) else {}
+            metadata = leg.get("contract") if isinstance(leg.get("contract"), dict) else {}
+            return metadata.get("instrument_key")
+
         keys = {
             "INDEX": underlying.get("instrument_key") or INDEX_SIGNAL_AUTO_TRADE_UNDERLYING_KEY,
-            "CE": (contracts.get("CE") or {}).get("contract", {}).get("instrument_key"),
-            "PE": (contracts.get("PE") or {}).get("contract", {}).get("instrument_key"),
+            "CE": contract_key("CE"),
+            "PE": contract_key("PE"),
         }
         candle_data: dict[str, dict[str, Any]] = {}
         candle_errors: dict[str, str] = {}
@@ -378,10 +385,12 @@ def run_late_session_options_report(
         target_trigger = None
         target_reached = False
         target_key = "CE" if side == "CE" else "PE" if side == "PE" else None
-        if side and targets["INDEX"].get("available") and targets[target_key].get("available"):
+        index_target = targets["INDEX"].get("midpoint") if targets["INDEX"].get("available") else None
+        option_target = targets[target_key].get("midpoint") if target_key and targets[target_key].get("available") else None
+        if side and (index_target is not None or option_target is not None):
             target_reached, target_trigger = _target_reached(
                 side, entry_after, candles.get("INDEX", []), candles.get(target_key, []),
-                targets["INDEX"].get("midpoint"), targets[target_key].get("midpoint"),
+                index_target, option_target,
             )
 
         signal_confirmed_at = entry_after
@@ -402,10 +411,15 @@ def run_late_session_options_report(
         else:
             entry_status = "ENTRY_CANDIDATE_CONFIRMED_REPORT_ONLY"
             status = f"{side}_SETUP_CONFIRMED"
+        available_target_count = sum(
+            1 for target in (targets["INDEX"], targets[target_key] if target_key else {})
+            if target.get("available")
+        )
         target_status = (
             "TARGET_REACHED" if target_reached else
-            "NOT_REACHED" if side and targets["INDEX"].get("available") and targets[target_key].get("available")
-            else "TARGET_DATA_UNAVAILABLE"
+            "NOT_REACHED" if available_target_count == 2 else
+            "NOT_REACHED_PARTIAL_DATA" if available_target_count == 1 else
+            "TARGET_DATA_UNAVAILABLE"
         )
         if target_reached:
             entry_status = "TARGET_ALREADY_REACHED_BEFORE_REPORT"
