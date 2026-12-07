@@ -1,6 +1,33 @@
 PROJECT MAJOR RESET / ROLLBACK POINT
 =====================================
 
+!!! MANDATORY PROJECT MAINTENANCE NOTE !!!
+-----------------------------------------
+DO NOT DELETE THIS FILE.
+
+This file is an important project recovery reference. Keep it in the
+repository so the team can identify the approved major rollback point
+during a critical failure or unrecoverable project issue.
+
+Review this file occasionally and update it whenever a new, verified
+stable reset point is intentionally established (for example, after a
+major release or a significant set of changes has been validated).
+
+When updating it:
+- Verify the new commit exists on the intended branch.
+- Confirm that the application and critical project workflows are stable
+  at that commit before recording it as a reset point.
+- Update the commit ID, commit message, branch, and rollback instructions
+  together so they all refer to the same baseline.
+- Do not replace the current reset point with an unverified or temporary
+  commit.
+
+IMPORTANT: The currently recorded reset-point commit predates the
+creation of this file. Therefore, rolling the branch back exactly to that
+commit will remove reset_point.txt from the checked-out project tree.
+Before performing that rollback, keep a separate copy of this file so
+that the recovery instructions can be restored afterward.
+
 Repository: 7b809/t_feed_v1
 Branch: market-engine-v5
 
@@ -19,7 +46,8 @@ major rollback is required, use this commit as the recovery baseline.
 Rollback instructions
 ---------------------
 1. Make sure any required local changes, configuration files, and runtime
-   data are backed up before resetting.
+   data are backed up. Also save a separate copy of this reset_point.txt
+   file because it does not exist in the target reset-point commit.
 2. Fetch the latest remote references:
    git fetch origin
 3. Check out the target branch:
@@ -29,11 +57,13 @@ Rollback instructions
 5. If the remote branch must also be moved back to this commit, and the
    rollback has been reviewed and approved, push using:
    git push --force-with-lease origin market-engine-v5
+6. Restore the saved copy of reset_point.txt to the repository and commit
+   it again if the project is intended to retain this recovery reference.
 
 IMPORTANT
 ---------
 - The reset-point commit above is the known baseline, not the commit that
-  adds this reset_point.txt file.
+  adds or updates this reset_point.txt file.
 - A hard reset discards uncommitted tracked-file changes. Back up any work
   that must be retained before running it.
 - A force push rewrites the remote branch history for commits after this
