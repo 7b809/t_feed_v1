@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
 APP_NAME="opc_option_chain_stream"
 PORT="${API_PORT:-8003}"
 HOST="${API_HOST:-0.0.0.0}"
