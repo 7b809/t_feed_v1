@@ -44,9 +44,8 @@ Use HTTPS/WSS in production. Uvicorn access logging is disabled by the startup s
 The service identity is \`opc_option_chain_stream\`, PID file \`opc_option_chain_stream.pid\`, and default port \`8003\`.
 
 \`\`\`bash
-chmod +x start.sh stop.sh
-./start.sh
-./stop.sh
+bash start.sh
+bash stop.sh
 \`\`\`
 
 The startup script creates \`myenv\` when absent and installs \`requirements.txt\`. Configure \`API_PORT\` and \`API_HOST\` in \`.env\` or the process environment. Health endpoint: \`GET /health\`.
@@ -59,14 +58,16 @@ Run the complete deployment workflow with one command from the project directory
 python3 update_project.py
 ```
 
-The updater checks the current branch, refuses to overwrite tracked local changes, archives existing logs without deleting them, stops only the process identified by this service's dedicated PID file and Uvicorn command, fetches and fast-forward-pulls the latest branch, creates `myenv` if needed, installs `requirements.txt`, starts the updated service, and waits for `/health` to return HTTP 200.
+The updater fetches the selected remote branch first, archives existing logs without deleting the originals, stops only the process identified by this service's dedicated PID file and Uvicorn command, then hard-resets tracked files to the exact fetched commit. This intentionally discards tracked local edits so deployment is not blocked by local changes such as script permission modes. It then creates `myenv` if needed, installs `requirements.txt`, starts the updated service, and waits for `/health` to return HTTP 200.
 
-If the Git update fails after stopping the service, the updater attempts to restart the existing revision. If a new commit was pulled but dependency installation, startup, or health verification fails, it attempts to reset tracked code to the previously deployed commit, reinstall its dependencies, and restart it. A failed deployment always exits with a non-zero status.
+If fetching fails after stopping the service, the updater attempts to restart the existing revision. If dependency installation, startup, or health verification fails after the reset, it attempts to reset tracked code to the previously deployed commit, reinstall its dependencies, and restart it. A failed deployment always exits with a non-zero status.
 
 Safety guarantees:
-- `.env`, MongoDB credentials, Upstox configuration, logs, and runtime data are retained.
-- No `git clean` is executed and untracked/ignored files are not removed.
-- Tracked local modifications cause the updater to abort before stopping the service.
+- `.env` is explicitly backed up and restored around the hard reset, even if it was accidentally committed/tracked.
+- No `git clean` is executed; untracked and ignored files are not removed.
+- Tracked local modifications are intentionally discarded by the hard reset. Do not keep runtime data or local-only configuration in tracked files; keep those files ignored or otherwise backed up.
+- Existing logs are archived under `meta_data/` and the original `logs/` directory is retained.
+- `start.sh` and `stop.sh` are run through `bash`, so the updater does not modify their executable permission bits.
 - Only this project's `opc_option_chain_stream.pid` process matching `uvicorn api:app` is stopped; ports 8001 and 8002 are not targeted.
 - No Telegram notifications are sent.
 
