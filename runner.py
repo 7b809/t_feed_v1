@@ -84,6 +84,56 @@ def run_once(force_agy: bool = False) -> dict:
     return record
 
 
+def run_agy_test() -> dict:
+    """Fetch current market data and invoke AGY once without watcher persistence."""
+    logger.info(
+        "Starting one-time AGY test: instrument=%s strike_range=%s",
+        settings.instrument_key,
+        settings.strike_range,
+    )
+
+    try:
+        raw = fetch_raw_chain()
+        snapshot = build_compact_snapshot(raw)
+    except Exception as exc:
+        logger.exception("One-time AGY test could not collect market data")
+        return {
+            "mode": "agy_test",
+            "status": "error",
+            "error": f"market_data_collection_failed: {type(exc).__name__}: {exc}",
+            "analysis": None,
+        }
+
+    if snapshot.get("status") != "ok":
+        logger.error("One-time AGY test stopped: market data unavailable")
+        return {
+            "mode": "agy_test",
+            "status": "error",
+            "snapshot": snapshot,
+            "analysis": {
+                "skipped": "data_unavailable",
+                "error": snapshot.get("error"),
+            },
+        }
+
+    logger.info(
+        "Current option-chain snapshot ready: spot=%s expiry=%s strikes=%s",
+        snapshot.get("spot"),
+        snapshot.get("expiry"),
+        snapshot.get("option_chain_count"),
+    )
+    analysis = analyze_with_agy(snapshot)
+    result = {
+        "mode": "agy_test",
+        "status": "ok" if not analysis.get("error") else "analysis_error",
+        "ts_ist": snapshot.get("ts_ist"),
+        "snapshot": snapshot,
+        "analysis": analysis,
+    }
+    logger.info("One-time AGY test completed with status=%s", result["status"])
+    return result
+
+
 def run_interval_loop() -> None:
     logger.info(
         "Starting watcher: interval=%ss strike_range=%s instrument=%s",
