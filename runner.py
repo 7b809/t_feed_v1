@@ -50,6 +50,8 @@ def run_once(
     """Collect and analyze one index, persisting its record independently."""
     index_name = index_name.strip().upper()
     instrument_key = instrument_key or (settings.index_instrument_keys or {}).get(index_name)
+    if not instrument_key and index_name == "NIFTY":
+        instrument_key = settings.instrument_key
     if not instrument_key:
         raise ValueError(f"No Upstox instrument key is configured for index {index_name}")
 
