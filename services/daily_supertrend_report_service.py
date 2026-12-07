@@ -16,6 +16,49 @@ def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def build_analysis_object(
+    *,
+    signals: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    """Build the compact analysis block using evaluated signals and contract metadata."""
+    underlying = _dict(snapshot.get("underlying"))
+    contracts = _dict(snapshot.get("contracts"))
+
+    def signal_values(key: str) -> tuple[Any, Any, Any]:
+        signal = _dict(signals.get(key))
+        return (
+            signal.get("signal_type"),
+            signal.get("price"),
+            signal.get("time") or signal.get("signal_time"),
+        )
+
+    def trading_symbol(side: str) -> str | None:
+        leg = _dict(contracts.get(side))
+        metadata = _dict(leg.get("contract"))
+        value = metadata.get("trading_symbol")
+        return str(value).strip() if value not in (None, "") else None
+
+    nifty_signal, nifty_price, nifty_time = signal_values("INDEX")
+    ce_signal, ce_price, ce_time = signal_values("CE")
+    pe_signal, pe_price, pe_time = signal_values("PE")
+
+    return {
+        "nifty_symbol": underlying.get("symbol") or "NIFTY",
+        "nifty_signal": nifty_signal,
+        "nifty_price": nifty_price,
+        "nifty_time": nifty_time,
+        "atm_ce_symbol": trading_symbol("CE"),
+        "atm_ce_signal": ce_signal,
+        "atm_ce_price": ce_price,
+        "atm_ce_time": ce_time,
+        "atm_pe_symbol": trading_symbol("PE"),
+        "atm_pe_signal": pe_signal,
+        "atm_pe_price": pe_price,
+        "atm_pe_time": pe_time,
+    }
+
+
 def build_daily_report_entity(
     *,
     trade_date: str,
@@ -81,6 +124,7 @@ def build_daily_report_entity(
     }
 
     return {
+        "analysis": build_analysis_object(signals=signals, snapshot=snapshot),
         "_id": trade_date,
         "report_type": "DAILY_SUPERTREND_SIGNAL_REPORT",
         "date": trade_date,
