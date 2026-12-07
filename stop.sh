@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 APP_NAME="opc_option_chain_stream"
-PID_FILE="\${APP_NAME}.pid"
+PID_FILE="${APP_NAME}.pid"
 
 echo "Stopping $APP_NAME..."
 if [[ ! -f "$PID_FILE" ]]; then
