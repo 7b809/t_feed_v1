@@ -63,3 +63,14 @@ python main.py
 - `logs/logs_text/`: per-module rotating logs.
 
 Runtime data and logs are excluded from Git.
+
+
+## One-time Antigravity test
+
+Run `python main.py --agy-test` to fetch the latest Upstox option-chain data, build a fresh compact snapshot, send it directly to Antigravity, and print the response. This mode always attempts AGY analysis when valid market data is available, even when the market is quiet. It does not start the interval watcher and does not read or update `data/latest_record.json` or the daily history JSONL file.
+
+Existing modes remain available:
+
+- `python main.py --once` — run one normal collection/analysis cycle and persist the record.
+- `python main.py --once --force-agy` — run one cycle and force AGY analysis even on a quiet tick.
+- `python main.py` — run the existing continuous watcher.
