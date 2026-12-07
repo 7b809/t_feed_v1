@@ -27,12 +27,13 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
         "tell the user to buy or sell. Clearly distinguish observed facts from possible scenarios. "
         "Use only support/resistance levels that exactly match strikes in the supplied snapshot. "
         "The application has already selected a CE/PE contract and calculated an indicative "
-        "option-premium estimate for each baseline scenario using current LTP and available Greeks. "
-        "The application attaches all scenario price and contract fields directly from the source. "
-        "Do not calculate, modify, repeat or invent premium values, contract identifiers or strikes "
-        "in your scenario note. Explain the market/OI context only. If projection_status is "
-        "unavailable, explain that the supplied estimate could not be calculated; never replace it. "
-        "The projection is an indicative Delta-Gamma approximation, not a full option-pricing model."
+        "option-premium estimate for each baseline scenario using current LTP, Delta and Gamma. "
+        "The application attaches all scenario price, confidence score and contract fields directly "
+        "from the source. Do not calculate, modify, repeat or invent premium values, scores, "
+        "confidence labels, contract identifiers or strikes in your scenario note. Explain the "
+        "market/OI context only. If projection_status is unavailable, explain that the supplied "
+        "estimate could not be calculated. The projection is an indicative Delta-Gamma approximation, "
+        "not a full option-pricing model; Theta is intentionally excluded."
     )
     if verbose:
         response_rules = (
@@ -47,9 +48,9 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
             "scenarios (array of objects with if_nifty_reaches and note only), risk_notes "
             "(array of strings), data_limitations (array of strings), final_view (short conclusion). "
             "For each scenario, use note only for the underlying-market/OI explanation. Do not "
-            "include option prices, strikes or instrument identifiers in note; the application "
-            "will append validated numerical details and projection assumptions separately. "
-            "Explain terms such as PCR, OI, IV, Gamma and Theta simply."
+            "include option prices, scores, confidence labels, strikes or instrument identifiers in "
+            "note; the application appends validated numerical details and projection quality separately. "
+            "Explain terms such as PCR, OI, IV and Greeks simply."
         )
     else:
         response_rules = (
@@ -60,11 +61,11 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
             "activity without dumping raw figures), scenarios (array of objects with "
             "if_nifty_reaches and note only), final_view (one or two short sentences). "
             "For each scenario, note only the relevant underlying-market/OI context. Do not include "
-            "option prices, strikes or instrument identifiers in note; the application attaches "
-            "validated scenario price details separately. If projection_status is unavailable, "
-            "say that the estimate is unavailable. Do not return the option chain, raw data, "
-            "instrument keys, internal reasoning, or lengthy technical explanations. Scenario "
-            "levels must match baseline_scenarios exactly. Use simple words for beginners."
+            "option prices, scores, confidence labels, strikes or instrument identifiers in note; "
+            "the application attaches validated scenario details separately. If projection_status "
+            "is unavailable, say that the estimate is unavailable. Do not return the option chain, "
+            "raw data, instrument keys, internal reasoning, or lengthy technical explanations. "
+            "Scenario levels must match baseline_scenarios exactly. Use simple words for beginners."
         )
     return f"{common_rules}\n{response_rules}\n\nSNAPSHOT:\n{json.dumps(snapshot, ensure_ascii=False)}"
 
@@ -125,7 +126,7 @@ def _supported_level(value, snapshot: dict):
 
 
 def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
-    """Attach scenario prices only from the application-generated snapshot."""
+    """Attach scenario prices and confidence only from application-generated data."""
     source_items = {}
     for source_item in snapshot.get("baseline_scenarios") or []:
         if not isinstance(source_item, dict):
@@ -146,6 +147,12 @@ def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
 
     result = []
     for level, source in source_items.items():
+        score = source.get("projection_confidence_points")
+        if isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 6:
+            score = 0
+        confidence = source.get("projection_confidence")
+        if confidence not in {"low", "medium", "high"}:
+            confidence = "low"
         row = {
             "if_nifty_reaches": source.get("if_nifty_reaches"),
             "option_type": source.get("option_type"),
@@ -156,6 +163,11 @@ def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
             "premium_change": _safe_number(source.get("premium_change")),
             "premium_change_pct": _safe_number(source.get("premium_change_pct")),
             "projection_status": source.get("projection_status", "unavailable"),
+            "projection_score": f"{score}/6",
+            "projection_confidence": confidence,
+            "projection_limitations": _safe_string_list(
+                source.get("projection_limitations"), max_items=8
+            ),
             "note": generated_notes.get(level) or _safe_text(source.get("note"), 700)
                 or "Option-premium projection is unavailable.",
         }
@@ -171,6 +183,9 @@ def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
                 "theta": _safe_number(source.get("theta")),
                 "vega": _safe_number(source.get("vega")),
                 "projection_method": _safe_text(source.get("projection_method"), 80),
+                "projection_score_details": _safe_string_list(
+                    source.get("projection_score_details"), max_items=8
+                ),
                 "projection_assumptions": _safe_string_list(
                     source.get("projection_assumptions"), max_items=10
                 ),
@@ -221,7 +236,7 @@ def sanitize_analysis(analysis: dict, snapshot: dict, verbose: bool = False) -> 
 
 
 def analyze_with_agy(snapshot: dict, verbose: bool = False) -> dict:
-    """Invoke AGY and return a validated concise or detailed analysis."""
+    """Invoke Antigravity analysis and return a validated concise or detailed analysis."""
     prompt = _build_prompt(snapshot, verbose)
     try:
         with _AGY_LOCK:
