@@ -1,137 +1,100 @@
-# OPC Watcher
+# OPC Option Chain Streaming Service
 
-A native NIFTY option-chain watcher. The project collects Upstox market data,
-builds a compact snapshot, detects quiet/changed market ticks, and optionally
-runs the Antigravity CLI for analysis.
+Multi-index option-chain collection and analysis with a continuously running background engine and authenticated JSON-only WebSocket feeds.
 
 ## Architecture
 
-- services/option_chain_service.py: all Upstox HTTP/SDK operations (LTP,
-  contract expiries, option chain and strike filtering).
-- core/token_service.py: reads the current access token from MongoDB on each
-  collection cycle; it does not cache a token at module import time.
-- core/mongo_client.py: shared MongoDB client lifecycle.
-- core/logger.py: console logging, a combined rotating log, and per-module
-  rotating text logs.
-- adapter.py: converts the raw API response into a compact analysis snapshot,
-  selects scenario contracts and builds premium estimates from current Greeks.
-- option_pricing.py: application-side indicative Delta-Gamma premium projection
-  with source-data validation and a six-point confidence score.
-- runner.py: interval scheduling, persistence and analysis orchestration.
-- agy_analyzer.py: invokes the external agy executable and validates its
-  concise or detailed response.
+- \`services/option_chain_service.py\`: Upstox expiries, LTP and option-chain calls.
+- \`core/token_service.py\`: reads the current Upstox token from MongoDB on each collection cycle.
+- \`core/mongo_client.py\`: shared MongoDB client.
+- \`adapter.py\`: index-aware OI snapshot and Delta-Gamma premium estimates.
+- \`option_pricing.py\`: indicative premium projection and input-quality checks.
+- \`runner.py\`: per-index processing and isolated persistence.
+- \`background_engine.py\`: sequentially processes configured indices without requiring WebSocket clients.
+- \`streaming.py\`: per-index latest-batch cache and subscriber fanout.
+- \`api.py\`: FastAPI health and WebSocket endpoints.
+- \`agy_analyzer.py\`: AGY analysis and response validation.
+- \`core/logger.py\`: console, per-module and combined rotating logs.
 
-The watcher no longer imports or changes directory into an external
-instrument-isolation project.
+The WebSocket application must run with one Uvicorn worker because stream state is in-process. Use a shared broker before deploying multiple workers or API instances.
 
 ## Configuration
 
-1. Create a local .env from .env.example.
-2. Populate all five required MongoDB/token settings in .env. The project
-   intentionally does not embed the database name, collection name, document
-   identifier, token-field name, MongoDB URI or access token in Python source.
-3. Ensure the configured MongoDB document contains a non-empty access-token
-   field.
-4. Install dependencies with pip install -r requirements.txt.
-5. Ensure the agy command is installed and available on PATH if AI analysis
-   is required.
+Copy \`.env.example\` to \`.env\` and populate \`MONGO_URI\`, \`MONGO_DATABASE\`, \`APP_TOKENS_COLLECTION\`, \`TOKEN_DOC_ID\`, and \`TOKEN_FIELD\`.
 
-Do not commit .env, MongoDB credentials or Upstox tokens.
+Configure index-to-Upstox instrument mappings using a JSON object:
 
-## Run
+\`\`\`env
+INDEX_INSTRUMENT_KEYS={"NIFTY":"NSE_INDEX|Nifty 50","SENSEX":"BSE_INDEX|SENSEX"}
+\`\`\`
 
-Run one collection/analysis cycle:
+This is an example only. Add the exact instrument keys supported by the connected Upstox account. The project does not hardcode an index catalogue.
 
-    python main.py --once
+Set a dedicated long random \`WS_API_TOKEN\`. Never use the Upstox access token as the client-facing WebSocket key. Upstox credentials remain server-side and are retrieved through the existing MongoDB token service.
 
-Force Antigravity analysis even when the market tick is quiet:
+- \`OPTION_CHAIN_BACKGROUND_ENABLED=true\`
+- \`OPTION_CHAIN_INTERVAL_SECONDS=30\`
+- \`WS_HEARTBEAT_INTERVAL_SECONDS=15\`
+- \`WS_CLIENT_TIMEOUT_SECONDS=60\` (maximum permitted WebSocket send duration)
 
-    python main.py --once --force-agy
+Use HTTPS/WSS in production. Uvicorn access logging is disabled by the startup script to avoid logging query-string API keys. Configure reverse-proxy access logs to use the URI path rather than the full request line.
 
-Run continuously during the configured market window:
+## Ubuntu startup
 
-    python main.py
+The service identity is \`opc_option_chain_stream\`, PID file \`opc_option_chain_stream.pid\`, and default port \`8003\`.
 
-Run one direct AGY test with a concise final analysis:
+\`\`\`bash
+chmod +x start.sh stop.sh
+./start.sh
+./stop.sh
+\`\`\`
 
-    python main.py --agy-test
+The startup script creates \`myenv\` when absent and installs \`requirements.txt\`. Configure \`API_PORT\` and \`API_HOST\` in \`.env\` or the process environment. Health endpoint: \`GET /health\`.
 
-Run one direct AGY test with the full analysis and supporting option-chain data:
+## WebSocket
 
-    python main.py --agy-test --verbose
+Connect to:
 
-Add --verbose to --once or the continuous watcher to request detailed AGY
-analysis. Verbose mode always requests a fresh analysis, even when the current
-market tick would otherwise reuse the previous result.
+\`\`\`
+wss://YOUR_HOST/ws/option-chain/NIFTY?api_key=YOUR_WS_API_TOKEN
+\`\`\`
 
-## Response modes
+Use any configured index name in the path, such as \`SENSEX\`. Each connection receives only that index.
 
-- Default: quick-read final analysis in simple English, including scenario
-  contract side, strike, expiry, actual current option LTP, indicative
-  projected LTP, premium change, confidence score (for example 5/6) and
-  confidence label.
-- Verbose: detailed analysis, supporting observations, available OI/IV/Greek
-  context, score criteria, scenario calculation components and the complete
-  source snapshot.
-- Both modes use the same source-generated scenario calculations. AGY supplies
-  the market/OI explanation; the application attaches the numerical option
-  prices and confidence score from the snapshot, so AGY cannot invent or alter
-  them.
-- Scenario contracts are selected from the collected chain: PE for downside
-  NIFTY scenarios and CE for upside scenarios, using the strike nearest to the
-  scenario's NIFTY level.
-- Premium estimate uses current LTP + Delta × underlying move + 0.5 × Gamma ×
-  underlying move squared. Theta is deliberately excluded because the
-  Upstox option-chain API documentation describes what Theta measures but does
-  not specify its time unit. Do not apply a daily or per-minute Theta factor
-  until Upstox confirms that convention.
-- Upstox documents Delta as option-premium sensitivity to underlying movement
-  and Gamma as the rate of change of Delta. Its public option-chain schema
-  does not explicitly state numerical unit conventions for the Greeks. The
-  application therefore validates basic numeric ranges and applies a
-  conservative sanity score; this does not prove the vendor's calculation
-  conventions or guarantee projection accuracy.
-- IV is used as a confidence/data-quality input only, not to reprice the
-  option. No volatility shock is modeled.
-- The confidence score is out of 6:
-  1. valid positive current option LTP;
-  2. Delta within -1 to +1;
-  3. Gamma within the configured sanity range 0 to 0.1;
-  4. valid IV present in the expected decimal range (0, 5];
-  5. valid two-sided bid/ask quote with spread no wider than 10% of mid;
-  6. projected change within +/-50% and Gamma contribution not larger than
-     both current LTP and Delta contribution.
-- Confidence labels: 0-2/6 Low, 3-4/6 Medium, 5-6/6 High. The score measures
-  input and model sanity only; it is not a statistical probability of profit
-  or a backtested accuracy rating.
-- If required LTP/Delta/Gamma inputs are missing or invalid, or the calculated
-  premium is not positive, the projection is marked unavailable. Unavailable
-  projections receive 0/6 and Low confidence.
-- Limitations reported with each scenario include constant IV/Greeks, no
-  volatility shock, excluded Theta, no execution-cost model and no guarantee
-  that the estimate can be traded at the displayed value.
-- Both modes use the same market-data collection and snapshot-building flow.
-  No Upstox API integration or MongoDB token retrieval behavior is changed.
+All server-originated WebSocket frames are JSON:
+- \`connection\`: authenticated subscription established.
+- \`option_chain_update\`: completed batch with spot, expiry, full compact market snapshot and validated analysis.
+- \`heartbeat\`: server liveness message at the configured interval.
+- \`error\`: authentication, unsupported-index or processing failure.
 
-## Runtime output
+Each update includes \`batch_id\`, per-index \`sequence\`, \`timestamp\`, \`index\`, and \`status\`. The latest cached batch is queued immediately after subscription, followed by future batches. Bounded queues prevent slow clients from blocking the background processor; old queued updates are dropped when necessary. Clients do not need to send application messages. Disconnected and stalled clients are cleaned up.
 
-- data/latest_record.json: latest watcher record.
-- data/history_YYYY-MM-DD.jsonl: append-only daily history.
-- logs/opc_watcher.log: combined rotating log.
-- logs/logs_text/: per-module rotating text logs.
+## Background behavior
 
-Runtime data and logs are excluded from Git.
+The background engine starts with the API and runs independently of connected clients. It processes configured indices sequentially to avoid overlapping cycles and to respect serialized AGY invocation. If a cycle takes longer than the configured interval, the next cycle begins after it finishes. The market-hours gate pauses collection outside the session, while WebSocket heartbeats continue.
 
-## Command reference
+A failure for one index is logged and published as a JSON error event; it does not stop other indices or disconnect healthy clients.
 
-- python main.py — run the existing continuous watcher.
-- python main.py --verbose — run the continuous watcher with detailed AGY
-  analysis.
-- python main.py --once — run one normal collection/analysis cycle and save
-  the watcher record.
-- python main.py --once --force-agy — force AGY analysis even on a quiet tick.
-- python main.py --once --verbose — run one cycle with detailed analysis.
-- python main.py --agy-test — run AGY once and print concise analysis with
-  application-generated scenario premium details; do not save watcher history.
-- python main.py --agy-test --verbose — print the complete analysis and
-  source snapshot; do not save watcher history.
+## Existing CLI commands
+
+Existing one-shot and legacy NIFTY commands remain:
+\`\`\`bash
+python main.py --once
+python main.py --once --force-agy
+python main.py --agy-test
+python main.py --agy-test --verbose
+python main.py
+\`\`\`
+
+Use \`./start.sh\` for the new multi-index streaming service.
+
+## Logs and runtime data
+
+- \`logs/opc_watcher.log\`: combined rotating project log.
+- \`logs/<module>.log\`: per-module rotating logs.
+- \`logs_text/opc_watcher.txt\` and \`logs_text/<module>.txt\`: text mirrors.
+- \`data/latest_record.json\`: existing NIFTY latest record.
+- \`data/latest_record_<index>.json\`: other index latest records.
+- \`data/history_*.jsonl\`: per-index daily history.
+
+Do not commit \`.env\`, logs, PID files or runtime data.
