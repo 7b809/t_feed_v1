@@ -60,6 +60,20 @@ async def _send_error(websocket: WebSocket, code: str, message: str):
     })
 
 
+async def _send_with_timeout(websocket: WebSocket, payload: dict):
+    await asyncio.wait_for(
+        websocket.send_json(payload),
+        timeout=settings.ws_client_timeout_seconds,
+    )
+
+
+def _heartbeat(index: str) -> dict:
+    return {
+        "type": "heartbeat", "status": "alive", "index": index,
+        "timestamp": datetime.now(IST).isoformat(timespec="seconds"),
+    }
+
+
 async def _sender(websocket: WebSocket, queue: asyncio.Queue, index: str):
     loop = asyncio.get_running_loop()
     next_heartbeat = loop.time() + settings.ws_heartbeat_interval_seconds
@@ -68,15 +82,12 @@ async def _sender(websocket: WebSocket, queue: asyncio.Queue, index: str):
         try:
             payload = await asyncio.wait_for(queue.get(), timeout=remaining)
         except asyncio.TimeoutError:
-            payload = {
-                "type": "heartbeat", "status": "alive", "index": index,
-                "timestamp": datetime.now(IST).isoformat(timespec="seconds"),
-            }
+            payload = _heartbeat(index)
             next_heartbeat = loop.time() + settings.ws_heartbeat_interval_seconds
-        await asyncio.wait_for(
-            websocket.send_json(payload),
-            timeout=settings.ws_client_timeout_seconds,
-        )
+        await _send_with_timeout(websocket, payload)
+        if loop.time() >= next_heartbeat:
+            await _send_with_timeout(websocket, _heartbeat(index))
+            next_heartbeat = loop.time() + settings.ws_heartbeat_interval_seconds
 
 
 async def _receiver(websocket: WebSocket, index: str):
