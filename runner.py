@@ -30,7 +30,7 @@ def _history_path(now_ist: datetime) -> Path:
     return DATA_DIR / f"history_{now_ist.strftime('%Y-%m-%d')}.jsonl"
 
 
-def run_once(force_agy: bool = False) -> dict:
+def run_once(force_agy: bool = False, verbose: bool = False) -> dict:
     now_ist = datetime.now(IST)
     previous_record = None
     if LATEST_FILE.exists():
@@ -48,7 +48,7 @@ def run_once(force_agy: bool = False) -> dict:
 
     if snapshot.get("status") != "ok":
         analysis = {"skipped": "data_unavailable", "error": snapshot.get("error")}
-    elif quiet and not force_agy and previous_record and previous_record.get("analysis"):
+    elif quiet and not force_agy and not verbose and previous_record and previous_record.get("analysis"):
         analysis = {
             "skipped": "quiet_tick",
             "reused_from_ts": previous_record.get("snapshot", {}).get("ts_ist"),
@@ -56,7 +56,9 @@ def run_once(force_agy: bool = False) -> dict:
         }
         logger.debug("Quiet market tick; reusing the previous analysis")
     else:
-        analysis = analyze_with_agy(snapshot)
+        # Verbose mode always requests a fresh detailed AGY response rather than
+        # reusing an earlier concise analysis from a quiet market tick.
+        analysis = analyze_with_agy(snapshot, verbose=verbose)
 
     record = {
         "ts_ist": snapshot["ts_ist"],
@@ -84,12 +86,13 @@ def run_once(force_agy: bool = False) -> dict:
     return record
 
 
-def run_agy_test() -> dict:
+def run_agy_test(verbose: bool = False) -> dict:
     """Fetch current market data and invoke AGY once without watcher persistence."""
     logger.info(
-        "Starting one-time AGY test: instrument=%s strike_range=%s",
+        "Starting one-time AGY test: instrument=%s strike_range=%s verbose=%s",
         settings.instrument_key,
         settings.strike_range,
+        verbose,
     )
 
     try:
@@ -122,7 +125,7 @@ def run_agy_test() -> dict:
         snapshot.get("expiry"),
         snapshot.get("option_chain_count"),
     )
-    analysis = analyze_with_agy(snapshot)
+    analysis = analyze_with_agy(snapshot, verbose=verbose)
     result = {
         "mode": "agy_test",
         "status": "ok" if not analysis.get("error") else "analysis_error",
@@ -134,18 +137,19 @@ def run_agy_test() -> dict:
     return result
 
 
-def run_interval_loop() -> None:
+def run_interval_loop(verbose: bool = False) -> None:
     logger.info(
-        "Starting watcher: interval=%ss strike_range=%s instrument=%s",
+        "Starting watcher: interval=%ss strike_range=%s instrument=%s verbose=%s",
         settings.interval_seconds,
         settings.strike_range,
         settings.instrument_key,
+        verbose,
     )
     while True:
         now_ist = datetime.now(IST)
         if _is_market_open(now_ist):
             try:
-                run_once(force_agy=False)
+                run_once(force_agy=False, verbose=verbose)
             except Exception:
                 logger.exception("Watcher cycle failed")
         else:
