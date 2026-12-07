@@ -70,10 +70,13 @@ def run_once(
     if snapshot.get("status") != "ok":
         analysis = {"skipped": "data_unavailable", "error": snapshot.get("error")}
     elif quiet and not force_agy and not verbose and previous_record and previous_record.get("analysis"):
+        previous_analysis = previous_record.get("analysis")
+        if isinstance(previous_analysis, dict) and previous_analysis.get("skipped") == "quiet_tick":
+            previous_analysis = previous_analysis.get("previous_analysis") or {}
         analysis = {
             "skipped": "quiet_tick",
             "reused_from_ts": previous_record.get("snapshot", {}).get("ts_ist"),
-            "previous_analysis": sanitize_analysis(previous_record.get("analysis"), snapshot, verbose=False),
+            "previous_analysis": sanitize_analysis(previous_analysis, snapshot, verbose=False),
         }
         logger.debug("[%s] Quiet tick; reusing previous sanitized analysis", index_name)
     else:
