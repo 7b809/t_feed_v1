@@ -2,13 +2,13 @@
 set -Eeuo pipefail
 
 APP_NAME="opc_option_chain_stream"
-PORT="\${API_PORT:-8003}"
-HOST="\${API_HOST:-0.0.0.0}"
-PID_FILE="\${APP_NAME}.pid"
+PORT="${API_PORT:-8003}"
+HOST="${API_HOST:-0.0.0.0}"
+PID_FILE="${APP_NAME}.pid"
 LOG_DIR="logs"
-STARTUP_LOG="\${LOG_DIR}/\${APP_NAME}_startup.log"
+STARTUP_LOG="${LOG_DIR}/${APP_NAME}_startup.log"
 VENV_DIR="myenv"
-PYTHON="\${VENV_DIR}/bin/python"
+PYTHON="${VENV_DIR}/bin/python"
 
 echo "=========================================="
 echo "  OPC Option Chain Streaming Service"
@@ -28,16 +28,30 @@ if [[ -f "$PID_FILE" ]]; then
     rm -f "$PID_FILE"
 fi
 
+if [[ ! -d "$VENV_DIR" ]]; then
+    echo "Creating virtual environment: $VENV_DIR"
+    python3 -m venv "$VENV_DIR"
+fi
 if [[ ! -x "$PYTHON" ]]; then
-    echo "Virtual environment not found: $PYTHON"
-    echo "Create it with: python3 -m venv $VENV_DIR"
+    echo "Virtual environment Python is missing: $PYTHON"
     exit 1
 fi
 
+# Read only the service bind settings from .env without sourcing arbitrary shell content.
+if [[ -z "${API_PORT:-}" && -f ".env" ]]; then
+    ENV_PORT="$(grep -E '^API_PORT=' .env | tail -n 1 | cut -d '=' -f 2- | tr -d '"\047' || true)"
+    [[ -n "$ENV_PORT" ]] && PORT="$ENV_PORT"
+fi
+if [[ -z "${API_HOST:-}" && -f ".env" ]]; then
+    ENV_HOST="$(grep -E '^API_HOST=' .env | tail -n 1 | cut -d '=' -f 2- | tr -d '"\047' || true)"
+    [[ -n "$ENV_HOST" ]] && HOST="$ENV_HOST"
+fi
+
+"$PYTHON" -m pip install --upgrade pip
 "$PYTHON" -m pip install -r requirements.txt
 "$PYTHON" -c "import fastapi, uvicorn, upstox_client, pymongo"
 
-nohup "$PYTHON" -m uvicorn api:app --host "$HOST" --port "$PORT" --workers 1 \
+nohup "$PYTHON" -m uvicorn api:app --host "$HOST" --port "$PORT" --workers 1 --no-access-log \
     >"$STARTUP_LOG" 2>&1 &
 PID=$!
 echo "$PID" > "$PID_FILE"
