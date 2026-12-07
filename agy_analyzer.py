@@ -1,4 +1,4 @@
-"""Invoke the configured Antigravity CLI with a compact market snapshot."""
+"""Run Antigravity analysis and enforce a safe, readable response schema."""
 import json
 import subprocess
 import threading
@@ -9,21 +9,175 @@ from core.logger import get_logger
 _AGY_LOCK = threading.Lock()
 logger = get_logger(__name__)
 
+_DEFAULT_TEXT_FIELDS = ("market_summary", "oi_buildup_takeaway", "final_view")
+_VERBOSE_TEXT_FIELDS = (
+    "market_summary", "oi_buildup_takeaway", "oi_analysis", "volatility_notes",
+    "expiry_context", "detailed_reasoning", "final_view",
+)
+_VERBOSE_LIST_FIELDS = ("key_observations", "risk_notes", "data_limitations")
 
-def analyze_with_agy(snapshot: dict) -> dict:
-    prompt = (
-        "You are an intraday NIFTY options chain analyst. Analyze ONLY the JSON snapshot below. "
-        "Return ONLY valid JSON (no markdown fences) with keys:\n"
-        "- market_bias: 'BULLISH' | 'BEARISH' | 'RANGE'\n"
-        "- support_level: number or null\n"
-        "- resistance_level: number or null\n"
-        "- oi_buildup_takeaway: short string\n"
-        "- scenarios: array of {if_nifty_reaches, contract, current_ltp, projected_ltp_range, note}\n"
-        "Use baseline_scenarios as underlying-level scenarios. Do not invent option-premium projections "
-        "when projected_ltp_range is null. Mention IV/Gamma/Theta caveats.\n\n"
-        f"SNAPSHOT:\n{json.dumps(snapshot, ensure_ascii=False)}"
+
+def _build_prompt(snapshot: dict, verbose: bool) -> str:
+    common_rules = (
+        "You are an intraday NIFTY options analyst. Analyze ONLY the supplied JSON snapshot. "
+        "Do not use outside/live data, make assumptions about missing values, or invent facts. "
+        "Use clear, simple everyday English. Explain technical terms in plain words or avoid them. "
+        "Be professional, neutral, concise, and specific. Do not give guaranteed predictions or "
+        "tell the user to buy or sell. Clearly distinguish observed facts from possible scenarios. "
+        "Use only support/resistance levels supported by the supplied snapshot. "
+        "The baseline_scenarios are underlying NIFTY price levels only. Their projected_ltp_range "
+        "is null, so never calculate or invent an option-premium projection."
     )
+    if verbose:
+        response_rules = (
+            "Return ONLY one valid JSON object, without markdown fences, using exactly these keys: "
+            "market_bias ('BULLISH'|'BEARISH'|'RANGE'), support_level (number or null), "
+            "resistance_level (number or null), market_summary (plain-English overview), "
+            "oi_buildup_takeaway (explain what buyers/sellers appear to be doing), "
+            "key_observations (array of concise strings), oi_analysis (detailed explanation of "
+            "available Call/Put open-interest and changes), volatility_notes (explain available IV "
+            "and Greeks only when present), expiry_context (explain expiry-related risk only when "
+            "supported), detailed_reasoning (how the conclusion follows from the data), "
+            "scenarios (array of objects with if_nifty_reaches, contract, current_ltp, "
+            "projected_ltp_range, note), risk_notes (array of strings), data_limitations "
+            "(array of strings), final_view (short conclusion). "
+            "For each scenario, use only a level from baseline_scenarios and copy its contract, "
+            "current_ltp and projected_ltp_range values exactly. Never fill a null value. "
+            "If a detail is unavailable, say it is unavailable instead of guessing. "
+            "Explain terms such as PCR, OI, IV, Gamma and Theta in simple words."
+        )
+    else:
+        response_rules = (
+            "Return ONLY one valid JSON object, without markdown fences, using exactly these keys: "
+            "market_bias ('BULLISH'|'BEARISH'|'RANGE'), support_level (number or null), "
+            "resistance_level (number or null), market_summary (one or two short plain-English "
+            "sentences), oi_buildup_takeaway (one or two short sentences explaining buyer/seller "
+            "activity without dumping raw figures), scenarios (array of objects with "
+            "if_nifty_reaches and note only), final_view (one or two short sentences). "
+            "Keep this as a quick-read final analysis. Do NOT return the option chain, raw data, "
+            "instrument keys, contract identifiers, LTP tables, calculations, internal reasoning, "
+            "or lengthy technical explanations. Scenario levels must match baseline_scenarios "
+            "exactly. Use simple words that a beginner can understand."
+        )
+    return f"{common_rules}\n{response_rules}\n\nSNAPSHOT:\n{json.dumps(snapshot, ensure_ascii=False)}"
 
+
+def _parse_response(raw_output: str) -> dict:
+    cleaned = (raw_output or "").strip()
+    fence = chr(96) * 3
+    if cleaned.startswith(fence):
+        cleaned = "\n".join(
+            line for line in cleaned.splitlines()
+            if not line.strip().startswith(fence)
+        ).strip()
+    start = cleaned.find("{")
+    if start < 0:
+        raise ValueError("No JSON object found in AGY response")
+    parsed, _ = json.JSONDecoder().raw_decode(cleaned[start:])
+    if not isinstance(parsed, dict):
+        raise ValueError("Expected a JSON object")
+    return parsed
+
+
+def _safe_text(value, max_length: int = 1600) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = " ".join(value.split()).strip()
+    return value[:max_length] if value else None
+
+
+def _safe_string_list(value, max_items: int = 12) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result = []
+    for item in value[:max_items]:
+        cleaned = _safe_text(item, 700)
+        if cleaned:
+            result.append(cleaned)
+    return result
+
+
+def _safe_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
+    """Keep only scenario levels and contract facts present in the source snapshot."""
+    if not isinstance(value, list):
+        return []
+    source = {}
+    for item in snapshot.get("baseline_scenarios") or []:
+        if not isinstance(item, dict):
+            continue
+        level = _safe_number(item.get("if_nifty_reaches"))
+        if level is not None:
+            source[round(float(level), 2)] = item
+    result = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        level = _safe_number(item.get("if_nifty_reaches"))
+        if level is None:
+            continue
+        source_item = source.get(round(float(level), 2))
+        if source_item is None:
+            continue
+        note = _safe_text(item.get("note"), 500)
+        row = {
+            "if_nifty_reaches": source_item["if_nifty_reaches"],
+            "note": note or source_item.get("note", "Underlying price scenario only."),
+        }
+        if verbose:
+            row.update({
+                "underlying_move_points": source_item.get("underlying_move_points"),
+                "contract": source_item.get("contract"),
+                "current_ltp": source_item.get("current_ltp"),
+                "projected_ltp_range": source_item.get("projected_ltp_range"),
+            })
+        result.append(row)
+    return result
+
+
+def sanitize_analysis(analysis: dict, snapshot: dict, verbose: bool = False) -> dict:
+    """Allowlist response fields and validate values before returning them."""
+    if not isinstance(analysis, dict):
+        return {"error": "invalid_agy_response"}
+    if analysis.get("error"):
+        result = {"error": _safe_text(analysis.get("error"), 200) or "agy_failed"}
+        if isinstance(analysis.get("timeout_seconds"), (int, float)):
+            result["timeout_seconds"] = analysis["timeout_seconds"]
+        if isinstance(analysis.get("returncode"), int):
+            result["returncode"] = analysis["returncode"]
+        return result
+
+    allowed_text = _VERBOSE_TEXT_FIELDS if verbose else _DEFAULT_TEXT_FIELDS
+    result = {}
+    bias = analysis.get("market_bias")
+    if isinstance(bias, str) and bias.upper() in {"BULLISH", "BEARISH", "RANGE"}:
+        result["market_bias"] = bias.upper()
+    for key in ("support_level", "resistance_level"):
+        if key in analysis:
+            result[key] = _safe_number(analysis.get(key))
+    for key in allowed_text:
+        cleaned = _safe_text(analysis.get(key))
+        if cleaned:
+            result[key] = cleaned
+    result["scenarios"] = _safe_scenarios(analysis.get("scenarios"), snapshot, verbose)
+    if verbose:
+        for key in _VERBOSE_LIST_FIELDS:
+            values = _safe_string_list(analysis.get(key))
+            if values:
+                result[key] = values
+    if not result:
+        return {"error": "empty_agy_analysis"}
+    return result
+
+
+def analyze_with_agy(snapshot: dict, verbose: bool = False) -> dict:
+    """Invoke AGY and return a validated concise or detailed analysis."""
+    prompt = _build_prompt(snapshot, verbose)
     try:
         with _AGY_LOCK:
             process = subprocess.run(
@@ -39,28 +193,12 @@ def analyze_with_agy(snapshot: dict) -> dict:
     except FileNotFoundError:
         logger.error("Antigravity CLI executable 'agy' was not found")
         return {"error": "agy_not_installed"}
-
     if process.returncode != 0:
         logger.error("Antigravity CLI failed with return code %s", process.returncode)
-        return {
-            "error": "agy_failed",
-            "returncode": process.returncode,
-            "stderr": (process.stderr or "").strip()[:500],
-        }
-
-    raw_output = (process.stdout or "").strip()
-    cleaned = raw_output
-    if cleaned.startswith("```"):
-        cleaned = "\n".join(
-            line for line in cleaned.splitlines()
-            if not line.strip().startswith("```")
-        ).strip()
-
+        return {"error": "agy_failed", "returncode": process.returncode}
     try:
-        parsed = json.loads(cleaned)
-        if not isinstance(parsed, dict):
-            raise ValueError("Expected a JSON object")
-        return parsed
+        parsed = _parse_response(process.stdout)
     except (json.JSONDecodeError, ValueError):
-        logger.warning("Antigravity returned output that was not a JSON object")
-        return {"raw_text": raw_output}
+        logger.warning("Antigravity returned output that was not a valid JSON object")
+        return {"error": "invalid_agy_response"}
+    return sanitize_analysis(parsed, snapshot, verbose=verbose)
