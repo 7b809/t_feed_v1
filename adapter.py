@@ -88,7 +88,7 @@ def _build_scenario(
         **projection,
         "note": (
             f"{option_type} selected at the strike nearest to the scenario NIFTY level. "
-            "Premium estimate is indicative and uses the current option Greeks."
+            "Premium estimate is indicative and uses the current Delta and Gamma."
             if projection.get("projection_status") == "estimated"
             else projection.get("projection_reason")
         ),
