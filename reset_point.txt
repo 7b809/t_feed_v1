@@ -1,0 +1,45 @@
+PROJECT MAJOR RESET / ROLLBACK POINT
+=====================================
+
+Repository: 7b809/t_feed_v1
+Branch: market-engine-v5
+
+Verified stable reset-point commit:
+64f40bfd43e425d7ab27bfaf892943222c9f525f
+
+Commit message:
+feat(chart): add Day H/L/AVG indicator to expired chart
+
+Purpose
+-------
+This commit is recorded as the project's major reset point. If a major
+crash, critical regression, or unrecoverable project issue occurs and a
+major rollback is required, use this commit as the recovery baseline.
+
+Rollback instructions
+---------------------
+1. Make sure any required local changes, configuration files, and runtime
+   data are backed up before resetting.
+2. Fetch the latest remote references:
+   git fetch origin
+3. Check out the target branch:
+   git checkout market-engine-v5
+4. Reset the branch to the recorded reset-point commit:
+   git reset --hard 64f40bfd43e425d7ab27bfaf892943222c9f525f
+5. If the remote branch must also be moved back to this commit, and the
+   rollback has been reviewed and approved, push using:
+   git push --force-with-lease origin market-engine-v5
+
+IMPORTANT
+---------
+- The reset-point commit above is the known baseline, not the commit that
+  adds this reset_point.txt file.
+- A hard reset discards uncommitted tracked-file changes. Back up any work
+  that must be retained before running it.
+- A force push rewrites the remote branch history for commits after this
+  point. Confirm with the team and verify the target branch before doing so.
+- This source-code rollback does not restore MongoDB data, environment
+  variables, secrets, external services, or deployment configuration.
+  Back those up separately and restore them only when required.
+
+Use this reset point only when a major recovery is necessary.
