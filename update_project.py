@@ -3,8 +3,9 @@
 
 Run: python3 update_project.py
 
-Never rewrites .env, never runs git clean, and preserves untracked/ignored
-runtime data. Tracked local modifications cause a safe abort. A failed
+Fetches the selected branch and hard-resets tracked files to that fetched
+revision. It never runs git clean, so untracked/ignored runtime data remains.
+The existing .env is preserved even if accidentally tracked. A failed
 post-update install/start/health check triggers a best-effort rollback.
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from urllib.error import URLError
@@ -163,14 +165,20 @@ def install_dependencies() -> None:
     )
 
 
-def require_clean_tracked_files() -> None:
-    # Untracked and ignored files are deliberately retained and never cleaned.
-    changes = git_output("status", "--porcelain", "--untracked-files=no")
-    if changes:
-        raise RuntimeError(
-            "Tracked local modifications detected. Commit or stash them before "
-            "updating. No files have been reset or deleted:\n" + changes
-        )
+def hard_reset_to_fetched_revision(commit: str) -> None:
+    """Reset tracked files to the fetched commit while preserving local .env."""
+    env_file = ROOT / ".env"
+    backup_path: str | None = None
+    if env_file.is_file():
+        fd, backup_path = tempfile.mkstemp(prefix="opc-update-env-")
+        os.close(fd)
+        shutil.copy2(env_file, backup_path)
+    try:
+        run(["git", "reset", "--hard", commit], "Reset tracked files to fetched revision")
+    finally:
+        if backup_path:
+            shutil.copy2(backup_path, env_file)
+            os.unlink(backup_path)
 
 
 def stop_service() -> None:
@@ -184,7 +192,8 @@ def stop_service() -> None:
 def start_service() -> None:
     if not START_SCRIPT.is_file():
         raise RuntimeError("start.sh is missing")
-    run(["chmod", "+x", str(START_SCRIPT), str(STOP_SCRIPT)], "Set script permissions")
+    # Scripts are invoked with `bash`, so executable bits are unnecessary.
+    # Avoid chmod here: it would dirty tracked file modes on some deployments.
     env = os.environ.copy()
     env["SKIP_DEPENDENCY_INSTALL"] = "true"
     result = subprocess.run(
@@ -250,20 +259,25 @@ def main() -> int:
         previous_commit = git_output("rev-parse", "HEAD")
         logger.info("Deploying %s/%s from %s", remote, branch, previous_commit[:12])
 
-        require_clean_tracked_files()
+        # Fetch first so the exact remote revision is known before stopping.
+        run(["git", "fetch", remote, branch], "Fetch latest GitHub code")
+        fetched_commit = git_output("rev-parse", "FETCH_HEAD")
+        logger.info("Fetched target revision: %s", fetched_commit[:12])
+
         backup_logs()
         stop_service()
         service_stopped = True
 
-        run(["git", "fetch", remote, branch], "Fetch latest GitHub code")
-        run(["git", "pull", "--ff-only", remote, branch], "Fast-forward Git update")
+        # This intentionally discards tracked local edits, matching the reset-
+        # based deployment flow. No `git clean` is used: untracked and ignored
+        # files (including runtime data and .env) are retained.
+        hard_reset_to_fetched_revision(fetched_commit)
         current_commit = git_output("rev-parse", "HEAD")
         update_applied = current_commit != previous_commit
         logger.info("Code revision: %s -> %s", previous_commit[:12], current_commit[:12])
 
         ensure_virtualenv()
         install_dependencies()
-        run(["chmod", "+x", str(START_SCRIPT), str(STOP_SCRIPT)], "Set script permissions")
         start_service()
         wait_for_health()
         service_stopped = False
