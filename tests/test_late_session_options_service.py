@@ -11,6 +11,34 @@ def sig(kind, stamp):
     return {"signal_type": kind, "price": 100.0, "time": stamp}
 
 
+def test_analysis_object_uses_full_contract_trading_symbols_from_metadata():
+    signals = {
+        "INDEX": {"signal_type": "BULLISH", "price": 25759.05, "time": "2026-12-07T14:46:00+05:30"},
+        "CE": {"signal_type": "BULLISH", "price": 41.55, "time": "2026-12-07T14:44:00+05:30"},
+        "PE": {"signal_type": "BEARISH", "price": 162.25, "time": "2026-12-07T14:45:00+05:30"},
+    }
+    underlying = {"symbol": "NIFTY"}
+    contracts = {
+        "CE": {"contract": {"trading_symbol": "NIFTY 25800 CE 10 DEC 26"}},
+        "PE": {"contract": {"trading_symbol": "NIFTY 25800 PE 10 DEC 26"}},
+    }
+
+    assert service._build_analysis_object(signals, underlying, contracts) == {
+        "nifty_symbol": "NIFTY",
+        "nifty_signal": "BULLISH",
+        "nifty_price": 25759.05,
+        "nifty_time": "2026-12-07T14:46:00+05:30",
+        "atm_ce_symbol": "NIFTY 25800 CE 10 DEC 26",
+        "atm_ce_signal": "BULLISH",
+        "atm_ce_price": 41.55,
+        "atm_ce_time": "2026-12-07T14:44:00+05:30",
+        "atm_pe_symbol": "NIFTY 25800 PE 10 DEC 26",
+        "atm_pe_signal": "BEARISH",
+        "atm_pe_price": 162.25,
+        "atm_pe_time": "2026-12-07T14:45:00+05:30",
+    }
+
+
 def test_strict_ce_and_pe_setups_require_all_three_confirmations():
     ce = {
         "INDEX": {"eligible": True, "signal_type": "BULLISH"},
