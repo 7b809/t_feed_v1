@@ -1,7 +1,7 @@
 # services/option_contracts_service.py
 """Upstox option-contracts fetcher — cached, filtered wrapper.
 
-Wraps Upstox's ``GET /v2/option/contract`` endpoint.
+Fetches Upstox option contracts and enriches them with the SDK option-chain API.
 
 Reference:
     https://upstox.com/developer/api-documentation/option-contracts
@@ -85,6 +85,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import requests
+import upstox_client
+from upstox_client.rest import ApiException
 
 from core import config
 from core.logger import get_logger
@@ -177,6 +179,35 @@ def _safe_float(v: Any) -> float | None:
         return f if f == f else None  # NaN guard
     except Exception:
         return None
+
+
+def _to_plain_data(value: Any) -> Any:
+    """Convert Upstox SDK models recursively into ordinary Python data."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _to_plain_data(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_plain_data(item) for item in value]
+
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        try:
+            converted = to_dict()
+            if isinstance(converted, dict):
+                return _to_plain_data(converted)
+        except Exception:
+            pass
+
+    model_data = getattr(value, "__dict__", None)
+    if isinstance(model_data, dict):
+        return {
+            str(k): _to_plain_data(v)
+            for k, v in model_data.items()
+            if not str(k).startswith("_")
+        }
+
+    return value
 
 
 # --------------------------------------------------------------------------- #
@@ -480,6 +511,104 @@ class OptionContractsService:
         return expiries[0] if expiries else None
 
     # ------------------------------------------------------------------ #
+    # Option-chain enrichment                                             #
+    # ------------------------------------------------------------------ #
+    def _fetch_option_chain_index(
+        self, underlying_key: str, expiry_date: str,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch one option chain and index CE/PE quote data by instrument key.
+
+        A single chain response contains both call_options and put_options
+        for every strike. Indexing by instrument_key makes enrichment
+        independent of strike ordering and avoids a request per contract.
+        Failures are logged and return an empty index so contract metadata
+        remains available to the caller.
+        """
+        try:
+            token = _resolve_access_token()
+            configuration = upstox_client.Configuration()
+            configuration.access_token = token
+
+            api_client = upstox_client.ApiClient(configuration)
+            options_api = upstox_client.OptionsApi(api_client)
+            response = options_api.get_put_call_option_chain(
+                underlying_key, expiry_date
+            )
+            payload = _to_plain_data(response)
+
+            if not isinstance(payload, dict):
+                raise OptionContractsServiceError(
+                    "Upstox option-chain SDK returned an invalid response"
+                )
+
+            status = str(payload.get("status") or "").lower()
+            if status and status != "success":
+                raise OptionContractsServiceError(
+                    "Upstox option-chain status="
+                    f"{payload.get('status')!r}"
+                )
+
+            rows = payload.get("data")
+            if not isinstance(rows, list):
+                raise OptionContractsServiceError(
+                    "Upstox option-chain response is missing the data list"
+                )
+
+            indexed: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+
+                for side_name in ("call_options", "put_options"):
+                    side = row.get(side_name)
+                    if not isinstance(side, dict):
+                        continue
+
+                    instrument_key = str(
+                        side.get("instrument_key") or ""
+                    ).strip()
+                    if not instrument_key:
+                        continue
+
+                    market_data = side.get("market_data")
+                    option_greeks = side.get("option_greeks")
+                    indexed[instrument_key] = {
+                        "market_data": (
+                            market_data if isinstance(market_data, dict) else {}
+                        ),
+                        "option_greeks": (
+                            option_greeks
+                            if isinstance(option_greeks, dict) else {}
+                        ),
+                    }
+
+            logger.info(
+                "[option-contracts] option chain indexed %d option sides "
+                "for %s expiry=%s",
+                len(indexed), underlying_key, expiry_date,
+            )
+            return indexed
+
+        except ApiException as exc:
+            body = getattr(exc, "body", None)
+            logger.warning(
+                "[option-contracts] option-chain API failed for %s expiry=%s: "
+                "%s%s",
+                underlying_key,
+                expiry_date,
+                exc,
+                f" body={body}" if body else "",
+            )
+        except Exception as exc:
+            logger.warning(
+                "[option-contracts] option-chain enrichment unavailable for "
+                "%s expiry=%s: %s: %s",
+                underlying_key, expiry_date, type(exc).__name__, exc,
+            )
+
+        return {}
+
+    # ------------------------------------------------------------------ #
     # Public: filtered fetch                                              #
     # ------------------------------------------------------------------ #
     def fetch(
@@ -503,9 +632,10 @@ class OptionContractsService:
                                      (falls back to ``current_week``)
             * ``instrument_type``  — ``None`` (both CE and PE)
 
-        Returned ``contracts`` are raw Upstox dicts. ``nearest_expiry`` is
-        computed from the fetched set as an aid; ``available_expiries``
-        lists every expiry present in the fetched set.
+        Returned contracts retain the option-contract metadata and are enriched
+        with ``market_data`` and ``option_greeks`` from the matching
+        put/call option-chain side. The chain is fetched once per distinct
+        expiry represented in the filtered contracts.
         """
         underlying = (underlying_key or self._cfg_default_underlying()).strip()
 
@@ -545,6 +675,41 @@ class OptionContractsService:
             concrete_expiry=normalized_expiry,
         )
 
+        # Enrich the filtered contracts using one option-chain request for
+        # each distinct expiry. Work on copies so cached contract metadata
+        # remains untouched by the additional fields.
+        enriched = [dict(contract) for contract in filtered]
+        chain_indexes: dict[str, dict[str, dict[str, Any]]] = {}
+
+        for contract in enriched:
+            expiry = str(contract.get("expiry") or "").strip()[:10]
+            instrument_key = str(contract.get("instrument_key") or "").strip()
+            instrument_type_value = str(
+                contract.get("instrument_type") or ""
+            ).strip().upper()
+
+            if expiry and expiry not in chain_indexes:
+                chain_indexes[expiry] = self._fetch_option_chain_index(
+                    underlying, expiry
+                )
+
+            side_data = (
+                chain_indexes.get(expiry, {}).get(instrument_key, {})
+                if expiry and instrument_key
+                else {}
+            )
+
+            # Empty objects preserve a consistent response shape when the
+            # option chain has no matching side or Upstox has no quote data.
+            contract["market_data"] = (
+                side_data.get("market_data") or {}
+                if instrument_type_value in ("CE", "PE") else {}
+            )
+            contract["option_greeks"] = (
+                side_data.get("option_greeks") or {}
+                if instrument_type_value in ("CE", "PE") else {}
+            )
+
         today = datetime.now(_market_tz()).date()
         all_expiries = self._collect_expiries(raw["contracts"])
         nearest = self._nearest_expiry(raw["contracts"], today)
@@ -569,7 +734,7 @@ class OptionContractsService:
                 (instrument_type or "").strip().upper() or None
             ),
             "count": len(filtered),
-            "contracts": filtered,
+            "contracts": enriched,
             "nearest_expiry": nearest,
             "available_expiries": all_expiries,
             "cache": raw["cache"],
