@@ -52,7 +52,11 @@ class ProjectPathRedactionFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg = safe_log_text(record.getMessage())
         record.args = ()
-        if record.exc_text:
+        if record.exc_info:
+            formatter = logging.Formatter()
+            record.exc_text = safe_log_text(formatter.formatException(record.exc_info))
+            record.exc_info = None
+        elif record.exc_text:
             record.exc_text = safe_log_text(record.exc_text)
         return True
 
