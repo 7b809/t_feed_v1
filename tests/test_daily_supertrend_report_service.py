@@ -120,6 +120,20 @@ def test_build_report_entity_preserves_report_and_structured_signal_data():
     assert entity["environment"] == "LIVE"
     assert entity["report_text"] == "🧭 DAILY SUPERTREND SIGNAL REPORT"
     assert entity["created_at"] == evaluated_at
+    assert entity["analysis"] == {
+        "nifty_symbol": "NIFTY",
+        "nifty_signal": "BULLISH",
+        "nifty_price": None,
+        "nifty_time": None,
+        "atm_ce_symbol": "NIFTY 25650 CE",
+        "atm_ce_signal": "BULLISH",
+        "atm_ce_price": 188.3,
+        "atm_ce_time": "2026-12-03T15:06:00+05:30",
+        "atm_pe_symbol": "NIFTY 25650 PE",
+        "atm_pe_signal": "BULLISH",
+        "atm_pe_price": 153.25,
+        "atm_pe_time": "2026-12-03T15:29:00+05:30",
+    }
 
 
 def test_daily_report_is_insert_only_and_never_overwrites_same_date():
