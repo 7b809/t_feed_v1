@@ -1,5 +1,6 @@
 """Run Antigravity analysis and enforce a safe, readable response schema."""
 import json
+import math
 import subprocess
 import threading
 
@@ -24,7 +25,7 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
         "Use clear, simple everyday English. Explain technical terms in plain words or avoid them. "
         "Be professional, neutral, concise, and specific. Do not give guaranteed predictions or "
         "tell the user to buy or sell. Clearly distinguish observed facts from possible scenarios. "
-        "Use only support/resistance levels supported by the supplied snapshot. "
+        "Use only support/resistance levels that exactly match strikes in the supplied snapshot. "
         "The baseline_scenarios are underlying NIFTY price levels only. Their projected_ltp_range "
         "is null, so never calculate or invent an option-premium projection."
     )
@@ -100,7 +101,21 @@ def _safe_string_list(value, max_items: int = 12) -> list[str]:
 def _safe_number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
+    if not math.isfinite(float(value)):
+        return None
     return value
+
+
+def _supported_level(value, snapshot: dict):
+    number = _safe_number(value)
+    if number is None:
+        return None
+    strikes = {
+        round(float(row["strike"]), 2)
+        for row in (snapshot.get("option_chain") or [])
+        if isinstance(row, dict) and _safe_number(row.get("strike")) is not None
+    }
+    return number if round(float(number), 2) in strikes else None
 
 
 def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
@@ -159,7 +174,7 @@ def sanitize_analysis(analysis: dict, snapshot: dict, verbose: bool = False) -> 
         result["market_bias"] = bias.upper()
     for key in ("support_level", "resistance_level"):
         if key in analysis:
-            result[key] = _safe_number(analysis.get(key))
+            result[key] = _supported_level(analysis.get(key), snapshot)
     for key in allowed_text:
         cleaned = _safe_text(analysis.get(key))
         if cleaned:
