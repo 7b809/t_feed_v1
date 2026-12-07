@@ -1,22 +1,7 @@
-.env
-.env.*
-venv/
-__pycache__/
-*.py[cod]
-*.log
-myenv
-.myenv
-temp
-output
-test
-tests
-
-
-# Secrets & environment variables
+# Environment & secrets
 .env
 .env.*
 !.env.example
-config.json
 
 # Python bytecode & build artifacts
 __pycache__/
@@ -25,19 +10,23 @@ __pycache__/
 *.egg-info/
 dist/
 build/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+
+# Local runtime data & logs (adjust if you want sample/schema files tracked)
+data/
+*.log
+*.sqlite
+*.sqlite3
+*.db
 
 # Virtual environments
 venv/
 .venv/
-myenv/
 env/
 
-# OS & editor files
-.DS_Store
-Thumbs.db
+# Editors & OS files
 .vscode/
 .idea/
-*.log
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
