@@ -4,6 +4,7 @@ Database/token identifiers are intentionally not hardcoded. Configure them only
 through the deployment environment or an untracked local .env file.
 """
 import os
+import json
 from dataclasses import dataclass
 from dotenv import load_dotenv
 
@@ -47,6 +48,15 @@ class Settings:
     enable_market_hours_gate: bool = _env_bool("ENABLE_MARKET_HOURS_GATE", True)
     upstox_api_version: str = os.getenv("UPSTOX_API_VERSION", "2.0")
 
+    ws_api_token: str = os.getenv("WS_API_TOKEN", "").strip()
+    option_chain_background_enabled: bool = _env_bool("OPTION_CHAIN_BACKGROUND_ENABLED", True)
+    option_chain_interval_seconds: int = int(os.getenv("OPTION_CHAIN_INTERVAL_SECONDS", str(int(os.getenv("INTERVAL_SECONDS", "60")))))
+    ws_heartbeat_interval_seconds: int = int(os.getenv("WS_HEARTBEAT_INTERVAL_SECONDS", "15"))
+    ws_client_timeout_seconds: int = int(os.getenv("WS_CLIENT_TIMEOUT_SECONDS", "60"))
+    api_host: str = os.getenv("API_HOST", "0.0.0.0")
+    api_port: int = int(os.getenv("API_PORT", "8003"))
+    index_instrument_keys: dict[str, str] | None = None
+
     # Required deployment configuration: deliberately no embedded defaults.
     mongo_uri: str = os.getenv("MONGO_URI", "").strip()
     mongo_database: str = os.getenv("MONGO_DATABASE", "").strip()
@@ -69,6 +79,27 @@ class Settings:
             raise ValueError("INTERVAL_SECONDS must be greater than zero")
         if self.strike_range <= 0:
             raise ValueError("STRIKE_RANGE must be greater than zero")
+        if self.option_chain_interval_seconds <= 0:
+            raise ValueError("OPTION_CHAIN_INTERVAL_SECONDS must be greater than zero")
+        if self.ws_heartbeat_interval_seconds <= 0 or self.ws_client_timeout_seconds <= 0:
+            raise ValueError("WebSocket heartbeat and timeout settings must be greater than zero")
+        raw_indexes = os.getenv("INDEX_INSTRUMENT_KEYS", "").strip()
+        if raw_indexes:
+            try:
+                parsed = json.loads(raw_indexes)
+            except json.JSONDecodeError as exc:
+                raise ValueError("INDEX_INSTRUMENT_KEYS must be a JSON object") from exc
+            if not isinstance(parsed, dict) or not parsed:
+                raise ValueError("INDEX_INSTRUMENT_KEYS must contain at least one index mapping")
+            normalized = {}
+            for name, instrument in parsed.items():
+                key, value = str(name).strip().upper(), str(instrument).strip()
+                if not key or not value:
+                    raise ValueError("Index names and instrument keys cannot be empty")
+                normalized[key] = value
+            object.__setattr__(self, "index_instrument_keys", normalized)
+        else:
+            object.__setattr__(self, "index_instrument_keys", {"NIFTY": self.instrument_key})
 
 
 settings = Settings()
