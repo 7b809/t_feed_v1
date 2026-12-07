@@ -1,3 +1,4 @@
+"""Interval orchestration for option-chain collection and analysis."""
 import json
 import time
 from datetime import datetime
@@ -7,10 +8,13 @@ from zoneinfo import ZoneInfo
 from adapter import build_compact_snapshot, fetch_raw_chain, is_quiet_tick
 from agy_analyzer import analyze_with_agy
 from config import settings
+from core.logger import get_logger
 
 IST = ZoneInfo("Asia/Kolkata")
-DATA_DIR = Path(__file__).resolve().parent / "data"
+ROOT_DIR = Path(__file__).resolve().parent
+DATA_DIR = ROOT_DIR / "data"
 LATEST_FILE = DATA_DIR / "latest_record.json"
+logger = get_logger(__name__)
 
 
 def _is_market_open(now_ist: datetime) -> bool:
@@ -18,8 +22,8 @@ def _is_market_open(now_ist: datetime) -> bool:
         return True
     if now_ist.weekday() >= 5:
         return False
-    cur = (now_ist.hour, now_ist.minute)
-    return settings.market_open <= cur <= settings.market_close
+    current = (now_ist.hour, now_ist.minute)
+    return settings.market_open <= current <= settings.market_close
 
 
 def _history_path(now_ist: datetime) -> Path:
@@ -28,63 +32,72 @@ def _history_path(now_ist: datetime) -> Path:
 
 def run_once(force_agy: bool = False) -> dict:
     now_ist = datetime.now(IST)
-    prev_record = None
+    previous_record = None
     if LATEST_FILE.exists():
         try:
-            prev_record = json.loads(LATEST_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            prev_record = None
+            previous_record = json.loads(LATEST_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            logger.warning("Previous latest-record file could not be read; treating this as the first tick")
 
     raw = fetch_raw_chain()
-    snap = build_compact_snapshot(raw)
+    snapshot = build_compact_snapshot(raw)
+    previous_snapshot = (
+        previous_record.get("snapshot") if isinstance(previous_record, dict) else None
+    )
+    quiet = is_quiet_tick(previous_snapshot, snapshot)
 
-    prev_snap = prev_record.get("snapshot") if isinstance(prev_record, dict) else None
-    quiet = is_quiet_tick(prev_snap, snap)
-
-    if snap.get("status") != "ok":
-        analysis = {"skipped": "no_spot"}
-    elif quiet and not force_agy and prev_record and prev_record.get("analysis"):
+    if snapshot.get("status") != "ok":
+        analysis = {"skipped": "data_unavailable", "error": snapshot.get("error")}
+    elif quiet and not force_agy and previous_record and previous_record.get("analysis"):
         analysis = {
             "skipped": "quiet_tick",
-            "reused_from_ts": prev_record.get("snapshot", {}).get("ts_ist"),
-            "previous_analysis": prev_record.get("analysis"),
+            "reused_from_ts": previous_record.get("snapshot", {}).get("ts_ist"),
+            "previous_analysis": previous_record.get("analysis"),
         }
+        logger.debug("Quiet market tick; reusing the previous analysis")
     else:
-        analysis = analyze_with_agy(snap)
+        analysis = analyze_with_agy(snapshot)
 
     record = {
-        "ts_ist": snap["ts_ist"],
+        "ts_ist": snapshot["ts_ist"],
         "quiet_tick": quiet,
-        "snapshot": snap,
+        "snapshot": snapshot,
         "analysis": analysis,
     }
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    LATEST_FILE.write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
-    with _history_path(now_ist).open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, default=str) + "\n")
+    temporary_file = LATEST_FILE.with_suffix(".json.tmp")
+    temporary_file.write_text(
+        json.dumps(record, indent=2, ensure_ascii=False, default=str),
+        encoding="utf-8",
+    )
+    temporary_file.replace(LATEST_FILE)
+    with _history_path(now_ist).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
 
+    logger.info(
+        "Cycle completed: spot=%s status=%s quiet_tick=%s",
+        snapshot.get("spot"),
+        analysis.get("market_bias") or analysis.get("skipped") or analysis.get("error") or "analyzed",
+        quiet,
+    )
     return record
 
 
 def run_interval_loop() -> None:
-    print(
-        f"[chain_watcher] Starting interval={settings.interval_seconds}s "
-        f"strike_range={settings.strike_range} instrument={settings.instrument_key}"
+    logger.info(
+        "Starting watcher: interval=%ss strike_range=%s instrument=%s",
+        settings.interval_seconds,
+        settings.strike_range,
+        settings.instrument_key,
     )
     while True:
         now_ist = datetime.now(IST)
         if _is_market_open(now_ist):
             try:
-                rec = run_once(force_agy=False)
-                spot = rec.get("snapshot", {}).get("spot")
-                bias = rec.get("analysis", {}).get("market_bias") or (
-                    "QUIET_SKIP" if rec.get("analysis", {}).get("skipped") == "quiet_tick" else "ANALYZED"
-                )
-                print(f"[{rec['ts_ist']}] spot={spot} status={bias}")
-            except Exception as exc:
-                print(f"[{now_ist.isoformat()}] ERROR: {exc}")
+                run_once(force_agy=False)
+            except Exception:
+                logger.exception("Watcher cycle failed")
         else:
-            print(f"[{now_ist.isoformat()}] Outside market hours gate; sleeping...")
-
+            logger.debug("Outside configured market-hours gate; waiting")
         time.sleep(settings.interval_seconds)
