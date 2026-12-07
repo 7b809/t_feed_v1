@@ -1,7 +1,29 @@
 import argparse
 import json
+import logging
+from contextlib import contextmanager
 
 from runner import run_agy_test, run_interval_loop, run_once
+
+
+@contextmanager
+def _quiet_agy_console_logs():
+    """Hide routine collection logs from the concise AGY-test console response."""
+    changed_handlers = []
+    for candidate in logging.root.manager.loggerDict.values():
+        if not isinstance(candidate, logging.Logger):
+            continue
+        if not candidate.name.startswith("opc_watcher."):
+            continue
+        for handler in candidate.handlers:
+            if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+                changed_handlers.append((handler, handler.level))
+                handler.setLevel(logging.WARNING)
+    try:
+        yield
+    finally:
+        for handler, original_level in changed_handlers:
+            handler.setLevel(original_level)
 
 
 def _print_json(value) -> None:
@@ -56,11 +78,16 @@ def main() -> None:
         parser.error("--force-agy can only be used with --once")
 
     if args.agy_test:
-        record = run_agy_test(verbose=args.verbose)
+        if args.verbose:
+            record = run_agy_test(verbose=True)
+        else:
+            # Routine INFO logs are still written to log files, but the default
+            # terminal response contains only the final analysis.
+            with _quiet_agy_console_logs():
+                record = run_agy_test(verbose=False)
         if args.verbose:
             _print_json(record)
         elif record.get("status") == "ok":
-            # Default AGY test output is analysis only; no snapshot or option-chain data.
             _print_json(record.get("analysis") or {})
         else:
             _print_json({
