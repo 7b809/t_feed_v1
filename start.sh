@@ -50,8 +50,12 @@ if [[ -z "${API_HOST:-}" && -f ".env" ]]; then
     [[ -n "$ENV_HOST" ]] && HOST="$ENV_HOST"
 fi
 
-"$PYTHON" -m pip install --upgrade pip
-"$PYTHON" -m pip install -r requirements.txt
+if [[ "${SKIP_DEPENDENCY_INSTALL:-false}" != "true" ]]; then
+    "$PYTHON" -m pip install --upgrade pip
+    "$PYTHON" -m pip install -r requirements.txt
+else
+    echo "Dependency installation already completed by update_project.py."
+fi
 "$PYTHON" -c "import fastapi, uvicorn, upstox_client, pymongo"
 
 nohup "$PYTHON" -m uvicorn api:app --host "$HOST" --port "$PORT" --workers 1 --no-access-log \
