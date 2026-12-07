@@ -13,8 +13,9 @@ runs the Antigravity CLI for analysis.
 - core/mongo_client.py: shared MongoDB client lifecycle.
 - core/logger.py: console logging, a combined rotating log, and per-module
   rotating text logs.
-- adapter.py: converts the raw API response into a compact analysis snapshot
-  and detects market changes. It contains no Upstox API calls.
+- adapter.py: converts the raw API response into a compact analysis snapshot,
+  selects scenario contracts and builds premium estimates from current Greeks.
+- option_pricing.py: application-side indicative Delta-Gamma premium projection.
 - runner.py: interval scheduling, persistence and analysis orchestration.
 - agy_analyzer.py: invokes the external agy executable and validates its
   concise or detailed response.
@@ -64,25 +65,36 @@ market tick would otherwise reuse the previous result.
 
 ## Response modes
 
-- Default: quick-read final analysis in simple English. The direct
-  --agy-test command prints only the analysis, without the option chain,
-  instrument identifiers, raw calculations or internal prompt details.
+- Default: quick-read final analysis in simple English, including scenario
+  contract side, strike, expiry, actual current option LTP, indicative
+  projected LTP and estimated premium change when the required inputs exist.
 - Verbose: detailed analysis, supporting observations, available OI/IV/Greek
-  context, scenarios and the complete source snapshot. Missing values remain
-  missing; option-premium projections are never invented.
-- The application allowlists response fields, validates scenario levels against
-  the source snapshot and copies scenario contract/LTP values from that snapshot.
-  This keeps AGY from adding unsupported scenario levels or premium estimates.
+  context, scenario calculation components and the complete source snapshot.
+- Both modes use the same source-generated scenario calculations. AGY supplies
+  the market/OI explanation; the application attaches the numerical option
+  prices and contract details from the snapshot, so AGY cannot invent or alter
+  them.
+- Scenario contracts are selected from the collected chain: PE for downside
+  NIFTY scenarios and CE for upside scenarios, using the strike nearest to the
+  scenario's NIFTY level.
+- The premium estimate uses current LTP + Delta × underlying move + 0.5 ×
+  Gamma × underlying move squared, plus a pro-rata Theta adjustment over
+  HORIZON_MINUTES when Theta is available. IV is held constant.
+- This is an indicative Delta-Gamma approximation, not a full option-pricing
+  model. It excludes volatility shocks, bid-ask spread, slippage, fees and
+  market impact. It is not a live quote or guaranteed execution price.
+- If current LTP, Delta or Gamma is missing/invalid, or the calculation produces
+  an invalid premium, the projection is marked unavailable instead of being
+  guessed. Theta adjustment is omitted when Theta is unavailable.
 - Both modes use the same market-data collection and snapshot-building flow.
-  The verbosity option changes the analysis instructions and displayed detail,
-  not the Upstox collection logic.
+  No Upstox API integration or MongoDB token retrieval behavior is changed.
 
 ## Runtime output
 
 - data/latest_record.json: latest watcher record.
 - data/history_YYYY-MM-DD.jsonl: append-only daily history.
 - logs/opc_watcher.log: combined rotating log.
-- logs/logs_text/: per-module rotating logs.
+- logs/logs_text/: per-module rotating text logs.
 
 Runtime data and logs are excluded from Git.
 
@@ -95,7 +107,7 @@ Runtime data and logs are excluded from Git.
   the watcher record.
 - python main.py --once --force-agy — force AGY analysis even on a quiet tick.
 - python main.py --once --verbose — run one cycle with detailed analysis.
-- python main.py --agy-test — run AGY once and print only the concise final
-  analysis; do not read or update watcher history.
+- python main.py --agy-test — run AGY once and print concise analysis with
+  application-generated scenario premium details; do not save watcher history.
 - python main.py --agy-test --verbose — print the complete analysis and
-  source snapshot; do not read or update watcher history.
+  source snapshot; do not save watcher history.
