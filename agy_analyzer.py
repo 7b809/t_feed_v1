@@ -16,12 +16,6 @@ _VERBOSE_TEXT_FIELDS = (
     "expiry_context", "detailed_reasoning", "final_view",
 )
 _VERBOSE_LIST_FIELDS = ("key_observations", "risk_notes", "data_limitations")
-_SCENARIO_NUMBER_FIELDS = (
-    "strike", "current_ltp", "projected_ltp", "premium_change", "premium_change_pct",
-)
-_VERBOSE_SCENARIO_NUMBER_FIELDS = (
-    "underlying_move_points", "iv", "delta", "gamma", "theta", "vega",
-)
 
 
 def _build_prompt(snapshot: dict, verbose: bool) -> str:
@@ -34,10 +28,11 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
         "Use only support/resistance levels that exactly match strikes in the supplied snapshot. "
         "The application has already selected a CE/PE contract and calculated an indicative "
         "option-premium estimate for each baseline scenario using current LTP and available Greeks. "
-        "You MUST copy those scenario price fields exactly; never recalculate, modify, round, or "
-        "invent current or projected option prices. If projection_status is unavailable, explain "
-        "the supplied projection_reason and do not create a replacement estimate. The projection "
-        "is an indicative Delta-Gamma approximation, not a full option-pricing model."
+        "The application attaches all scenario price and contract fields directly from the source. "
+        "Do not calculate, modify, repeat or invent premium values, contract identifiers or strikes "
+        "in your scenario note. Explain the market/OI context only. If projection_status is "
+        "unavailable, explain that the supplied estimate could not be calculated; never replace it. "
+        "The projection is an indicative Delta-Gamma approximation, not a full option-pricing model."
     )
     if verbose:
         response_rules = (
@@ -51,10 +46,10 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
             "supported), detailed_reasoning (how the conclusion follows from the data), "
             "scenarios (array of objects with if_nifty_reaches and note only), risk_notes "
             "(array of strings), data_limitations (array of strings), final_view (short conclusion). "
-            "Include a scenario note explaining the selected option side/strike, current premium, "
-            "application-calculated projected premium and likely premium change when available. "
-            "Do not repeat or alter the numeric fields; the application attaches those directly "
-            "from the source snapshot. Explain terms such as PCR, OI, IV, Gamma and Theta simply."
+            "For each scenario, use note only for the underlying-market/OI explanation. Do not "
+            "include option prices, strikes or instrument identifiers in note; the application "
+            "will append validated numerical details and projection assumptions separately. "
+            "Explain terms such as PCR, OI, IV, Gamma and Theta simply."
         )
     else:
         response_rules = (
@@ -64,11 +59,12 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
             "sentences), oi_buildup_takeaway (one or two short sentences explaining buyer/seller "
             "activity without dumping raw figures), scenarios (array of objects with "
             "if_nifty_reaches and note only), final_view (one or two short sentences). "
-            "For each scenario, briefly explain the selected CE/PE contract and the supplied "
-            "current/projected premium and premium change if available. If unavailable, say so. "
-            "Do not return the option chain, raw data, instrument keys, internal reasoning, or "
-            "lengthy technical explanations. Scenario levels must match baseline_scenarios exactly. "
-            "Use simple words that a beginner can understand."
+            "For each scenario, note only the relevant underlying-market/OI context. Do not include "
+            "option prices, strikes or instrument identifiers in note; the application attaches "
+            "validated scenario price details separately. If projection_status is unavailable, "
+            "say that the estimate is unavailable. Do not return the option chain, raw data, "
+            "instrument keys, internal reasoning, or lengthy technical explanations. Scenario "
+            "levels must match baseline_scenarios exactly. Use simple words for beginners."
         )
     return f"{common_rules}\n{response_rules}\n\nSNAPSHOT:\n{json.dumps(snapshot, ensure_ascii=False)}"
 
