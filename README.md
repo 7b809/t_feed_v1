@@ -51,6 +51,34 @@ chmod +x start.sh stop.sh
 
 The startup script creates \`myenv\` when absent and installs \`requirements.txt\`. Configure \`API_PORT\` and \`API_HOST\` in \`.env\` or the process environment. Health endpoint: \`GET /health\`.
 
+## Automated update and deployment
+
+Run the complete deployment workflow with one command from the project directory:
+
+```bash
+python3 update_project.py
+```
+
+The updater checks the current branch, refuses to overwrite tracked local changes, archives existing logs without deleting them, stops only the process identified by this service's dedicated PID file and Uvicorn command, fetches and fast-forward-pulls the latest branch, creates `myenv` if needed, installs `requirements.txt`, starts the updated service, and waits for `/health` to return HTTP 200.
+
+If the Git update fails after stopping the service, the updater attempts to restart the existing revision. If a new commit was pulled but dependency installation, startup, or health verification fails, it attempts to reset tracked code to the previously deployed commit, reinstall its dependencies, and restart it. A failed deployment always exits with a non-zero status.
+
+Safety guarantees:
+- `.env`, MongoDB credentials, Upstox configuration, logs, and runtime data are retained.
+- No `git clean` is executed and untracked/ignored files are not removed.
+- Tracked local modifications cause the updater to abort before stopping the service.
+- Only this project's `opc_option_chain_stream.pid` process matching `uvicorn api:app` is stopped; ports 8001 and 8002 are not targeted.
+- No Telegram notifications are sent.
+
+Optional overrides:
+
+```bash
+GIT_REMOTE=origin GIT_BRANCH=opc_watcher_v1 python3 update_project.py
+UPDATE_HEALTH_ATTEMPTS=40 UPDATE_HEALTH_INTERVAL_SECONDS=1 python3 update_project.py
+```
+
+The current checked-out branch is used by default. Set `GIT_BRANCH` when the deployment branch should be explicitly fixed.
+
 ## WebSocket
 
 Connect to:
