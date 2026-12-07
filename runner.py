@@ -6,7 +6,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from adapter import build_compact_snapshot, fetch_raw_chain, is_quiet_tick
-from agy_analyzer import analyze_with_agy
+from agy_analyzer import analyze_with_agy, sanitize_analysis
 from config import settings
 from core.logger import get_logger
 
@@ -52,9 +52,11 @@ def run_once(force_agy: bool = False, verbose: bool = False) -> dict:
         analysis = {
             "skipped": "quiet_tick",
             "reused_from_ts": previous_record.get("snapshot", {}).get("ts_ist"),
-            "previous_analysis": previous_record.get("analysis"),
+            "previous_analysis": sanitize_analysis(
+                previous_record.get("analysis"), snapshot, verbose=False
+            ),
         }
-        logger.debug("Quiet market tick; reusing the previous analysis")
+        logger.debug("Quiet market tick; reusing the previous sanitized analysis")
     else:
         # Verbose mode always requests a fresh detailed AGY response rather than
         # reusing an earlier concise analysis from a quiet market tick.
