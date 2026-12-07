@@ -228,8 +228,8 @@ def main() -> int:
         install_dependencies()
         run(["chmod", "+x", str(START_SCRIPT), str(STOP_SCRIPT)], "Set script permissions")
         start_service()
-        service_stopped = False
         wait_for_health()
+        service_stopped = False
 
         logger.info("============================================================")
         logger.info("DEPLOYMENT SUCCESSFUL | commit=%s", current_commit)
@@ -246,6 +246,7 @@ def main() -> int:
         elif service_stopped:
             logger.warning("Update did not complete; attempting to restart the existing revision.")
             try:
+                stop_service()
                 start_service()
                 wait_for_health()
                 logger.info("Existing revision restarted successfully.")
