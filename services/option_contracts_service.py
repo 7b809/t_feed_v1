@@ -21,7 +21,7 @@ prices in the closed interval **``[21000, 25000]``**:
         "strike_max": 25000.0,
         "instrument_type": null,       # null == both CE + PE
         "count": 42,
-        "contracts": [ ...raw Upstox dicts... ],
+        "contracts": [ ...contract metadata + market_data + option_greeks... ],
         "nearest_expiry": "2026-11-12",
         "available_expiries": ["2026-11-12", "2026-11-19", ...],
         "cache": {"hit": false, "ttl_seconds": 300, "age_seconds": 0},
