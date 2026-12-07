@@ -202,6 +202,7 @@ def main() -> int:
     logger.info("============================================================")
     previous_commit = ""
     update_applied = False
+    service_stopped = False
     try:
         if not (ROOT / ".git").exists():
             raise RuntimeError("Project directory is not a Git working tree")
@@ -215,6 +216,7 @@ def main() -> int:
         require_clean_tracked_files()
         backup_logs()
         stop_service()
+        service_stopped = True
 
         run(["git", "fetch", remote, branch], "Fetch latest GitHub code")
         run(["git", "pull", "--ff-only", remote, branch], "Fast-forward Git update")
@@ -226,6 +228,7 @@ def main() -> int:
         install_dependencies()
         run(["chmod", "+x", str(START_SCRIPT), str(STOP_SCRIPT)], "Set script permissions")
         start_service()
+        service_stopped = False
         wait_for_health()
 
         logger.info("============================================================")
@@ -240,8 +243,16 @@ def main() -> int:
         if update_applied and previous_commit:
             if not rollback(previous_commit):
                 logger.error("Previous version could not be restored automatically.")
+        elif service_stopped:
+            logger.warning("Update did not complete; attempting to restart the existing revision.")
+            try:
+                start_service()
+                wait_for_health()
+                logger.info("Existing revision restarted successfully.")
+            except Exception:
+                logger.exception("Could not restart the existing revision; manual recovery is required.")
         else:
-            logger.error("No new revision was applied; no Git rollback was required.")
+            logger.error("No new revision was applied and the service was not stopped.")
         return 1
 
 
