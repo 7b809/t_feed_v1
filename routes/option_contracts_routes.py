@@ -145,7 +145,13 @@ def fetch_option_contracts(
         description="Bypass the TTL cache",
     ),
 ) -> dict[str, Any]:
-    """Fetch option contracts filtered by strike range + type + expiry."""
+    """Fetch filtered contracts enriched with option-chain market data and Greeks.
+
+    Each returned contract retains its option-contract metadata and includes
+    ``market_data`` and ``option_greeks`` from the matching CE/PE option-chain
+    side. If Upstox does not return a matching quote, these fields are empty
+    objects and the original contract is still returned.
+    """
     itype = _validate_instrument_type(instrument_type)
     _validate_strike_range(strike_min, strike_max)
 
