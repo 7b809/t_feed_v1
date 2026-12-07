@@ -1,13 +1,14 @@
 """Convert raw Upstox option-chain data into watcher snapshots.
 
-This module owns market-change detection. Actual Upstox HTTP/SDK operations
-live exclusively in services.option_chain_service.
+This module owns market-change detection and scenario construction. Actual
+Upstox HTTP/SDK operations live exclusively in services.option_chain_service.
 """
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from config import settings
 from core.logger import get_logger
+from option_pricing import project_option_premium
 from services.option_chain_service import get_filtered_option_chain
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -24,7 +25,8 @@ def fetch_raw_chain() -> dict:
 
 def _number(value):
     try:
-        return float(value) if value is not None else None
+        number = float(value) if value is not None else None
+        return number if number is not None and number == number and abs(number) != float("inf") else None
     except (TypeError, ValueError):
         return None
 
@@ -49,8 +51,52 @@ def _side_metrics(row: dict, side_name: str) -> dict:
     }
 
 
+def _build_scenario(
+    chain: list[dict],
+    spot: float,
+    move: float,
+    expiry: str | None,
+) -> dict:
+    """Select the option nearest the scenario level and calculate its premium estimate."""
+    target = round(spot + move, 2)
+    option_type = "CE" if move >= 0 else "PE"
+    side_name = "call" if option_type == "CE" else "put"
+    candidates = [
+        row for row in chain
+        if _number(row.get("strike")) is not None and isinstance(row.get(side_name), dict)
+    ]
+    selected = min(candidates, key=lambda row: abs(row["strike"] - target)) if candidates else None
+    option = (selected or {}).get(side_name) or {}
+    projection = project_option_premium(
+        option=option,
+        underlying_move=move,
+        horizon_minutes=settings.horizon_minutes,
+    )
+    return {
+        "if_nifty_reaches": target,
+        "underlying_move_points": move,
+        "option_type": option_type,
+        "strike": selected.get("strike") if selected else None,
+        "expiry": expiry,
+        "contract": option.get("instrument_key"),
+        "current_ltp": option.get("ltp"),
+        "iv": option.get("iv"),
+        "delta": option.get("delta"),
+        "gamma": option.get("gamma"),
+        "theta": option.get("theta"),
+        "vega": option.get("vega"),
+        **projection,
+        "note": (
+            f"{option_type} selected at the strike nearest to the scenario NIFTY level. "
+            "Premium estimate is indicative and uses the current option Greeks."
+            if projection.get("projection_status") == "estimated"
+            else projection.get("projection_reason")
+        ),
+    }
+
+
 def build_compact_snapshot(raw: dict) -> dict:
-    """Build a stable, compact analysis snapshot from the raw service result."""
+    """Build a stable analysis snapshot and calculate source-backed scenarios."""
     now = datetime.now(IST)
     spot = _number(raw.get("last_price"))
     rows = raw.get("option_chain") or []
@@ -94,19 +140,11 @@ def build_compact_snapshot(raw: dict) -> dict:
         })
 
     atm = min(chain, key=lambda item: abs(item["strike"] - spot)) if chain else None
-    baseline_scenarios = []
-    if atm:
-        for move in settings.spot_moves or []:
-            side = "call" if move >= 0 else "put"
-            option = atm[side]
-            baseline_scenarios.append({
-                "if_nifty_reaches": round(spot + move, 2),
-                "underlying_move_points": move,
-                "contract": option.get("instrument_key"),
-                "current_ltp": option.get("ltp"),
-                "projected_ltp_range": None,
-                "note": "Underlying level scenario only; option premium projection is not calculated.",
-            })
+    baseline_scenarios = [
+        _build_scenario(chain, spot, move, raw.get("nearest_expiry"))
+        for move in (settings.spot_moves or [])
+        if _number(move) is not None and float(move) != 0
+    ]
 
     return {
         "status": "ok",
@@ -125,6 +163,7 @@ def build_compact_snapshot(raw: dict) -> dict:
         "put_prev_oi": put_prev_oi,
         "pcr_oi": round(put_oi / call_oi, 4) if call_oi else None,
         "atm_strike": atm["strike"] if atm else None,
+        "projection_horizon_minutes": settings.horizon_minutes,
         "option_chain": chain,
         "baseline_scenarios": baseline_scenarios,
     }
