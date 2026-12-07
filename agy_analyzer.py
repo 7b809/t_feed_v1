@@ -20,7 +20,7 @@ _VERBOSE_LIST_FIELDS = ("key_observations", "risk_notes", "data_limitations")
 
 def _build_prompt(snapshot: dict, verbose: bool) -> str:
     common_rules = (
-        "You are an intraday NIFTY options analyst. Analyze ONLY the supplied JSON snapshot. "
+        f"You are an intraday {snapshot.get('index', 'NIFTY')} options analyst. Analyze ONLY the supplied JSON snapshot. "
         "Do not use outside/live data, make assumptions about missing values, or invent facts. "
         "Use clear, simple everyday English. Explain technical terms in plain words or avoid them. "
         "Be professional, neutral, concise, and specific. Do not give guaranteed predictions or "
@@ -45,7 +45,7 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
             "available Call/Put open-interest and changes), volatility_notes (explain available IV "
             "and Greeks only when present), expiry_context (explain expiry-related risk only when "
             "supported), detailed_reasoning (how the conclusion follows from the data), "
-            "scenarios (array of objects with if_nifty_reaches and note only), risk_notes "
+            "scenarios (array of objects with if_index_reaches and note only), risk_notes "
             "(array of strings), data_limitations (array of strings), final_view (short conclusion). "
             "For each scenario, use note only for the underlying-market/OI explanation. Do not "
             "include option prices, scores, confidence labels, strikes or instrument identifiers in "
@@ -59,7 +59,7 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
             "resistance_level (number or null), market_summary (one or two short plain-English "
             "sentences), oi_buildup_takeaway (one or two short sentences explaining buyer/seller "
             "activity without dumping raw figures), scenarios (array of objects with "
-            "if_nifty_reaches and note only), final_view (one or two short sentences). "
+            "if_index_reaches and note only), final_view (one or two short sentences). "
             "For each scenario, note only the relevant underlying-market/OI context. Do not include "
             "option prices, scores, confidence labels, strikes or instrument identifiers in note; "
             "the application attaches validated scenario details separately. If projection_status "
@@ -131,7 +131,7 @@ def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
     for source_item in snapshot.get("baseline_scenarios") or []:
         if not isinstance(source_item, dict):
             continue
-        level = _safe_number(source_item.get("if_nifty_reaches"))
+        level = _safe_number(source_item.get("if_index_reaches", source_item.get("if_nifty_reaches")))
         if level is not None:
             source_items[round(float(level), 2)] = source_item
 
@@ -140,7 +140,7 @@ def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
         for item in value:
             if not isinstance(item, dict):
                 continue
-            level = _safe_number(item.get("if_nifty_reaches"))
+            level = _safe_number(item.get("if_index_reaches", item.get("if_nifty_reaches")))
             note = _safe_text(item.get("note"), 700)
             if level is not None and note:
                 generated_notes[round(float(level), 2)] = note
@@ -154,7 +154,8 @@ def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
         if confidence not in {"low", "medium", "high"}:
             confidence = "low"
         row = {
-            "if_nifty_reaches": source.get("if_nifty_reaches"),
+            "if_index_reaches": source.get("if_index_reaches", source.get("if_nifty_reaches")),
+            "if_nifty_reaches": source.get("if_index_reaches", source.get("if_nifty_reaches")),
             "option_type": source.get("option_type"),
             "strike": _safe_number(source.get("strike")),
             "expiry": _safe_text(source.get("expiry"), 40),
