@@ -123,8 +123,8 @@ def test_build_report_entity_preserves_report_and_structured_signal_data():
     assert entity["analysis"] == {
         "nifty_symbol": "NIFTY",
         "nifty_signal": "BULLISH",
-        "nifty_price": None,
-        "nifty_time": None,
+        "nifty_price": 25605.35,
+        "nifty_time": "2026-12-03T15:07:00+05:30",
         "atm_ce_symbol": "NIFTY 25650 CE",
         "atm_ce_signal": "BULLISH",
         "atm_ce_price": 188.3,
