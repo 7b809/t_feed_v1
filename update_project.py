@@ -32,12 +32,40 @@ TIMEZONE = ZoneInfo("Asia/Kolkata")
 HEALTH_ATTEMPTS = int(os.getenv("UPDATE_HEALTH_ATTEMPTS", "25"))
 HEALTH_INTERVAL = float(os.getenv("UPDATE_HEALTH_INTERVAL_SECONDS", "1"))
 
+
+def safe_log_text(value: object) -> str:
+    """Replace this project's absolute root with a project-relative label."""
+    text = str(value)
+    root_text = str(ROOT)
+    root_prefix = root_text + os.sep
+
+    # Keep paths below the project root relative (for example: meta_data/file.zip).
+    text = text.replace(root_prefix, "")
+    # If the project root itself is printed, show only its directory name.
+    text = text.replace(root_text, ROOT.name)
+    return text
+
+
+class ProjectPathRedactionFilter(logging.Filter):
+    """Prevent absolute project paths from appearing in normal log messages."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = safe_log_text(record.getMessage())
+        record.args = ()
+        if record.exc_text:
+            record.exc_text = safe_log_text(record.exc_text)
+        return True
+
+
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s [%(levelname)s] [project_update] %(message)s",
     handlers=[logging.StreamHandler(sys.stdout)],
 )
 logger = logging.getLogger("project_update")
+_path_filter = ProjectPathRedactionFilter()
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(_path_filter)
 
 
 def run(command: list[str], label: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -48,7 +76,7 @@ def run(command: list[str], label: str, *, check: bool = True) -> subprocess.Com
     )
     if result.stdout:
         for line in result.stdout.rstrip().splitlines():
-            logger.info("[%s] %s", label, line)
+            logger.info("[%s] %s", label, safe_log_text(line))
     if check and result.returncode:
         raise RuntimeError(f"{label} failed with exit code {result.returncode}")
     if result.returncode == 0:
@@ -81,7 +109,7 @@ def config_value(name: str, default: str) -> str:
             continue
         key, value = line.split("=", 1)
         if key.strip() == name:
-            return value.strip().strip("\"'") or default
+            return value.strip().strip("\\"'") or default
     return default
 
 
@@ -104,15 +132,20 @@ def backup_logs() -> None:
         str(BACKUP_DIR / f"logs_{stamp}"), "zip",
         root_dir=ROOT, base_dir="logs",
     )
-    logger.info("Logs backup created; original logs retained: %s", archive)
+    logger.info(
+        "Logs backup created; original logs retained: %s",
+        Path(archive).relative_to(ROOT),
+    )
 
 
 def ensure_virtualenv() -> None:
     if not PYTHON.is_file():
-        logger.info("Creating virtual environment: %s", VENV_DIR)
+        logger.info("Creating virtual environment: %s", VENV_DIR.relative_to(ROOT))
         run(["python3", "-m", "venv", str(VENV_DIR)], "Create virtual environment")
     if not PYTHON.is_file():
-        raise RuntimeError(f"Virtual environment Python not found: {PYTHON}")
+        raise RuntimeError(
+            f"Virtual environment Python not found: {PYTHON.relative_to(ROOT)}"
+        )
 
 
 def install_dependencies() -> None:
@@ -156,7 +189,7 @@ def start_service() -> None:
     )
     if result.stdout:
         for line in result.stdout.rstrip().splitlines():
-            logger.info("[Start service] %s", line)
+            logger.info("[Start service] %s", safe_log_text(line))
     if result.returncode:
         raise RuntimeError(f"start.sh failed with exit code {result.returncode}")
 
@@ -173,7 +206,7 @@ def wait_for_health() -> None:
                     return
                 last_error = f"HTTP {response.status}"
         except (URLError, TimeoutError, OSError) as exc:
-            last_error = str(exc)
+            last_error = safe_log_text(exc)
         logger.info("Health check %s/%s: %s", attempt, HEALTH_ATTEMPTS, last_error)
         time.sleep(HEALTH_INTERVAL)
     raise RuntimeError(f"Application health check failed: {last_error}")
@@ -198,7 +231,7 @@ def rollback(previous_commit: str) -> bool:
 def main() -> int:
     logger.info("============================================================")
     logger.info("OPC Option Chain Streaming - project update")
-    logger.info("Project directory: %s", ROOT)
+    logger.info("Project: %s", ROOT.name)
     logger.info("============================================================")
     previous_commit = ""
     update_applied = False
