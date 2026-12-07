@@ -30,3 +30,8 @@ env/
 *.swo
 .DS_Store
 Thumbs.db
+
+# Streaming runtime
+*.pid
+logs_text/
+meta_data/
