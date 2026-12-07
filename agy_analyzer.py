@@ -16,6 +16,12 @@ _VERBOSE_TEXT_FIELDS = (
     "expiry_context", "detailed_reasoning", "final_view",
 )
 _VERBOSE_LIST_FIELDS = ("key_observations", "risk_notes", "data_limitations")
+_SCENARIO_NUMBER_FIELDS = (
+    "strike", "current_ltp", "projected_ltp", "premium_change", "premium_change_pct",
+)
+_VERBOSE_SCENARIO_NUMBER_FIELDS = (
+    "underlying_move_points", "iv", "delta", "gamma", "theta", "vega",
+)
 
 
 def _build_prompt(snapshot: dict, verbose: bool) -> str:
@@ -26,8 +32,12 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
         "Be professional, neutral, concise, and specific. Do not give guaranteed predictions or "
         "tell the user to buy or sell. Clearly distinguish observed facts from possible scenarios. "
         "Use only support/resistance levels that exactly match strikes in the supplied snapshot. "
-        "The baseline_scenarios are underlying NIFTY price levels only. Their projected_ltp_range "
-        "is null, so never calculate or invent an option-premium projection."
+        "The application has already selected a CE/PE contract and calculated an indicative "
+        "option-premium estimate for each baseline scenario using current LTP and available Greeks. "
+        "You MUST copy those scenario price fields exactly; never recalculate, modify, round, or "
+        "invent current or projected option prices. If projection_status is unavailable, explain "
+        "the supplied projection_reason and do not create a replacement estimate. The projection "
+        "is an indicative Delta-Gamma approximation, not a full option-pricing model."
     )
     if verbose:
         response_rules = (
@@ -39,13 +49,12 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
             "available Call/Put open-interest and changes), volatility_notes (explain available IV "
             "and Greeks only when present), expiry_context (explain expiry-related risk only when "
             "supported), detailed_reasoning (how the conclusion follows from the data), "
-            "scenarios (array of objects with if_nifty_reaches, contract, current_ltp, "
-            "projected_ltp_range, note), risk_notes (array of strings), data_limitations "
-            "(array of strings), final_view (short conclusion). "
-            "For each scenario, use only a level from baseline_scenarios and copy its contract, "
-            "current_ltp and projected_ltp_range values exactly. Never fill a null value. "
-            "If a detail is unavailable, say it is unavailable instead of guessing. "
-            "Explain terms such as PCR, OI, IV, Gamma and Theta in simple words."
+            "scenarios (array of objects with if_nifty_reaches and note only), risk_notes "
+            "(array of strings), data_limitations (array of strings), final_view (short conclusion). "
+            "Include a scenario note explaining the selected option side/strike, current premium, "
+            "application-calculated projected premium and likely premium change when available. "
+            "Do not repeat or alter the numeric fields; the application attaches those directly "
+            "from the source snapshot. Explain terms such as PCR, OI, IV, Gamma and Theta simply."
         )
     else:
         response_rules = (
@@ -55,10 +64,11 @@ def _build_prompt(snapshot: dict, verbose: bool) -> str:
             "sentences), oi_buildup_takeaway (one or two short sentences explaining buyer/seller "
             "activity without dumping raw figures), scenarios (array of objects with "
             "if_nifty_reaches and note only), final_view (one or two short sentences). "
-            "Keep this as a quick-read final analysis. Do NOT return the option chain, raw data, "
-            "instrument keys, contract identifiers, LTP tables, calculations, internal reasoning, "
-            "or lengthy technical explanations. Scenario levels must match baseline_scenarios "
-            "exactly. Use simple words that a beginner can understand."
+            "For each scenario, briefly explain the selected CE/PE contract and the supplied "
+            "current/projected premium and premium change if available. If unavailable, say so. "
+            "Do not return the option chain, raw data, instrument keys, internal reasoning, or "
+            "lengthy technical explanations. Scenario levels must match baseline_scenarios exactly. "
+            "Use simple words that a beginner can understand."
         )
     return f"{common_rules}\n{response_rules}\n\nSNAPSHOT:\n{json.dumps(snapshot, ensure_ascii=False)}"
 
@@ -119,37 +129,61 @@ def _supported_level(value, snapshot: dict):
 
 
 def _safe_scenarios(value, snapshot: dict, verbose: bool) -> list[dict]:
-    """Keep only scenario levels and contract facts present in the source snapshot."""
-    if not isinstance(value, list):
-        return []
-    source = {}
-    for item in snapshot.get("baseline_scenarios") or []:
-        if not isinstance(item, dict):
+    """Attach scenario prices only from the application-generated snapshot."""
+    source_items = {}
+    for source_item in snapshot.get("baseline_scenarios") or []:
+        if not isinstance(source_item, dict):
             continue
-        level = _safe_number(item.get("if_nifty_reaches"))
+        level = _safe_number(source_item.get("if_nifty_reaches"))
         if level is not None:
-            source[round(float(level), 2)] = item
+            source_items[round(float(level), 2)] = source_item
+
+    generated_notes = {}
+    if isinstance(value, list):
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            level = _safe_number(item.get("if_nifty_reaches"))
+            note = _safe_text(item.get("note"), 700)
+            if level is not None and note:
+                generated_notes[round(float(level), 2)] = note
+
     result = []
-    for item in value:
-        if not isinstance(item, dict):
-            continue
-        level = _safe_number(item.get("if_nifty_reaches"))
-        if level is None:
-            continue
-        source_item = source.get(round(float(level), 2))
-        if source_item is None:
-            continue
-        note = _safe_text(item.get("note"), 500)
+    for level, source in source_items.items():
         row = {
-            "if_nifty_reaches": source_item["if_nifty_reaches"],
-            "note": note or source_item.get("note", "Underlying price scenario only."),
+            "if_nifty_reaches": source.get("if_nifty_reaches"),
+            "option_type": source.get("option_type"),
+            "strike": _safe_number(source.get("strike")),
+            "expiry": _safe_text(source.get("expiry"), 40),
+            "current_ltp": _safe_number(source.get("current_ltp")),
+            "projected_ltp": _safe_number(source.get("projected_ltp")),
+            "premium_change": _safe_number(source.get("premium_change")),
+            "premium_change_pct": _safe_number(source.get("premium_change_pct")),
+            "projection_status": source.get("projection_status", "unavailable"),
+            "note": generated_notes.get(level) or _safe_text(source.get("note"), 700)
+                or "Option-premium projection is unavailable.",
         }
+        if source.get("projection_status") == "unavailable":
+            row["projection_reason"] = _safe_text(source.get("projection_reason"), 500)
         if verbose:
             row.update({
-                "underlying_move_points": source_item.get("underlying_move_points"),
-                "contract": source_item.get("contract"),
-                "current_ltp": source_item.get("current_ltp"),
-                "projected_ltp_range": source_item.get("projected_ltp_range"),
+                "underlying_move_points": _safe_number(source.get("underlying_move_points")),
+                "contract": _safe_text(source.get("contract"), 160),
+                "iv": _safe_number(source.get("iv")),
+                "delta": _safe_number(source.get("delta")),
+                "gamma": _safe_number(source.get("gamma")),
+                "theta": _safe_number(source.get("theta")),
+                "vega": _safe_number(source.get("vega")),
+                "projection_method": _safe_text(source.get("projection_method"), 80),
+                "projection_assumptions": _safe_string_list(
+                    source.get("projection_assumptions"), max_items=10
+                ),
+                "projection_components": {
+                    key: _safe_number(val)
+                    for key, val in (source.get("projection_components") or {}).items()
+                    if key in {"delta_effect", "gamma_effect", "theta_effect", "horizon_minutes"}
+                    and _safe_number(val) is not None
+                },
             })
         result.append(row)
     return result
