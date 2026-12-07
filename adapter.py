@@ -15,10 +15,10 @@ IST = ZoneInfo("Asia/Kolkata")
 logger = get_logger(__name__)
 
 
-def fetch_raw_chain() -> dict:
-    """Fetch a fresh option-chain payload using the local native service."""
+def fetch_raw_chain(instrument_key: str | None = None) -> dict:
+    """Fetch a fresh option-chain payload for the requested index."""
     return get_filtered_option_chain(
-        instrument_key=settings.instrument_key,
+        instrument_key=instrument_key or settings.instrument_key,
         strike_range=settings.strike_range,
     )
 
@@ -56,6 +56,7 @@ def _build_scenario(
     spot: float,
     move: float,
     expiry: str | None,
+    index_name: str,
 ) -> dict:
     """Select the option nearest the scenario level and calculate its premium estimate."""
     target = round(spot + move, 2)
@@ -73,7 +74,9 @@ def _build_scenario(
         horizon_minutes=settings.horizon_minutes,
     )
     return {
-        "if_nifty_reaches": target,
+        "index": index_name,
+        "if_index_reaches": target,
+        "if_nifty_reaches": target,  # Legacy response field retained for existing NIFTY clients.
         "underlying_move_points": move,
         "option_type": option_type,
         "strike": selected.get("strike") if selected else None,
@@ -87,7 +90,7 @@ def _build_scenario(
         "vega": option.get("vega"),
         **projection,
         "note": (
-            f"{option_type} selected at the strike nearest to the scenario NIFTY level. "
+            f"{option_type} selected at the strike nearest to the {index_name} scenario level. "
             "Premium estimate is indicative and uses the current Delta and Gamma."
             if projection.get("projection_status") == "estimated"
             else projection.get("projection_reason")
@@ -95,7 +98,7 @@ def _build_scenario(
     }
 
 
-def build_compact_snapshot(raw: dict) -> dict:
+def build_compact_snapshot(raw: dict, index_name: str = "NIFTY") -> dict:
     """Build a stable analysis snapshot and calculate source-backed scenarios."""
     now = datetime.now(IST)
     spot = _number(raw.get("last_price"))
@@ -104,6 +107,7 @@ def build_compact_snapshot(raw: dict) -> dict:
         return {
             "status": "error",
             "ts_ist": now.isoformat(timespec="seconds"),
+            "index": index_name,
             "instrument_key": raw.get("instrument_key", settings.instrument_key),
             "spot": spot,
             "expiry": raw.get("nearest_expiry"),
@@ -141,13 +145,14 @@ def build_compact_snapshot(raw: dict) -> dict:
 
     atm = min(chain, key=lambda item: abs(item["strike"] - spot)) if chain else None
     baseline_scenarios = [
-        _build_scenario(chain, spot, move, raw.get("nearest_expiry"))
+        _build_scenario(chain, spot, move, raw.get("nearest_expiry"), index_name)
         for move in (settings.spot_moves or [])
         if _number(move) is not None and float(move) != 0
     ]
 
     return {
         "status": "ok",
+        "index": index_name,
         "ts_ist": now.isoformat(timespec="seconds"),
         "instrument_key": raw.get("instrument_key", settings.instrument_key),
         "spot": spot,
