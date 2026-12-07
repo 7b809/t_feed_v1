@@ -144,6 +144,43 @@ def _collect_signals(payload: dict[str, Any], now: datetime) -> dict[str, dict[s
     return result
 
 
+def _build_analysis_object(
+    signals: dict[str, Any],
+    underlying: dict[str, Any],
+    contracts: dict[str, Any],
+) -> dict[str, Any]:
+    """Build analysis using actual ATM contract trading symbols from metadata."""
+    def signal_value(key: str) -> dict[str, Any]:
+        value = signals.get(key)
+        return value if isinstance(value, dict) else {}
+
+    def contract_symbol(side: str) -> str | None:
+        leg = contracts.get(side)
+        leg = leg if isinstance(leg, dict) else {}
+        metadata = leg.get("contract")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        symbol = metadata.get("trading_symbol")
+        return str(symbol).strip() if symbol not in (None, "") else None
+
+    nifty = signal_value("INDEX")
+    ce = signal_value("CE")
+    pe = signal_value("PE")
+    return {
+        "nifty_symbol": underlying.get("symbol") or "NIFTY",
+        "nifty_signal": nifty.get("signal_type"),
+        "nifty_price": nifty.get("price"),
+        "nifty_time": nifty.get("time"),
+        "atm_ce_symbol": contract_symbol("CE"),
+        "atm_ce_signal": ce.get("signal_type"),
+        "atm_ce_price": ce.get("price"),
+        "atm_ce_time": ce.get("time"),
+        "atm_pe_symbol": contract_symbol("PE"),
+        "atm_pe_signal": pe.get("signal_type"),
+        "atm_pe_price": pe.get("price"),
+        "atm_pe_time": pe.get("time"),
+    }
+
+
 def _strict_setup(signals: dict[str, dict[str, Any]]) -> tuple[str | None, str]:
     """Require all three exact directional conditions; no 2-of-3 majority."""
     index, ce, pe = (signals.get(k) or {} for k in ("INDEX", "CE", "PE"))
@@ -333,6 +370,7 @@ def run_late_session_options_report(
         side, rule = _strict_setup(signals)
         underlying = market_payload.get("underlying") or {}
         contracts = market_payload.get("contracts") or {}
+        analysis = _build_analysis_object(signals, underlying, contracts)
         selected_leg = contracts.get(side) if side else {}
         selected_leg = selected_leg if isinstance(selected_leg, dict) else {}
         contract = selected_leg.get("contract") if isinstance(selected_leg.get("contract"), dict) else {}
@@ -458,6 +496,7 @@ def run_late_session_options_report(
             target_collection.insert_one({
                 "_id": trade_date.isoformat(),
                 "report_type": "LATE_SESSION_OPTIONS_STRATEGY_REPORT",
+                "analysis": analysis,
                 "created_at": local_now,
                 "result": result,
             })
