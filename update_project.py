@@ -113,7 +113,7 @@ def config_value(name: str, default: str) -> str:
             continue
         key, value = line.split("=", 1)
         if key.strip() == name:
-            return value.strip().strip("\\"'") or default
+            return value.strip().strip(chr(34) + chr(39)) or default
     return default
 
 
