@@ -15,7 +15,8 @@ runs the Antigravity CLI for analysis.
   rotating text logs.
 - adapter.py: converts the raw API response into a compact analysis snapshot,
   selects scenario contracts and builds premium estimates from current Greeks.
-- option_pricing.py: application-side indicative Delta-Gamma premium projection.
+- option_pricing.py: application-side indicative Delta-Gamma premium projection
+  with source-data validation and a six-point confidence score.
 - runner.py: interval scheduling, persistence and analysis orchestration.
 - agy_analyzer.py: invokes the external agy executable and validates its
   concise or detailed response.
@@ -67,25 +68,48 @@ market tick would otherwise reuse the previous result.
 
 - Default: quick-read final analysis in simple English, including scenario
   contract side, strike, expiry, actual current option LTP, indicative
-  projected LTP and estimated premium change when the required inputs exist.
+  projected LTP, premium change, confidence score (for example 5/6) and
+  confidence label.
 - Verbose: detailed analysis, supporting observations, available OI/IV/Greek
-  context, scenario calculation components and the complete source snapshot.
+  context, score criteria, scenario calculation components and the complete
+  source snapshot.
 - Both modes use the same source-generated scenario calculations. AGY supplies
   the market/OI explanation; the application attaches the numerical option
-  prices and contract details from the snapshot, so AGY cannot invent or alter
+  prices and confidence score from the snapshot, so AGY cannot invent or alter
   them.
 - Scenario contracts are selected from the collected chain: PE for downside
   NIFTY scenarios and CE for upside scenarios, using the strike nearest to the
   scenario's NIFTY level.
-- The premium estimate uses current LTP + Delta × underlying move + 0.5 ×
-  Gamma × underlying move squared, plus a pro-rata Theta adjustment over
-  HORIZON_MINUTES when Theta is available. IV is held constant.
-- This is an indicative Delta-Gamma approximation, not a full option-pricing
-  model. It excludes volatility shocks, bid-ask spread, slippage, fees and
-  market impact. It is not a live quote or guaranteed execution price.
-- If current LTP, Delta or Gamma is missing/invalid, or the calculation produces
-  an invalid premium, the projection is marked unavailable instead of being
-  guessed. Theta adjustment is omitted when Theta is unavailable.
+- Premium estimate uses current LTP + Delta × underlying move + 0.5 × Gamma ×
+  underlying move squared. Theta is deliberately excluded because the
+  Upstox option-chain API documentation describes what Theta measures but does
+  not specify its time unit. Do not apply a daily or per-minute Theta factor
+  until Upstox confirms that convention.
+- Upstox documents Delta as option-premium sensitivity to underlying movement
+  and Gamma as the rate of change of Delta. Its public option-chain schema
+  does not explicitly state numerical unit conventions for the Greeks. The
+  application therefore validates basic numeric ranges and applies a
+  conservative sanity score; this does not prove the vendor's calculation
+  conventions or guarantee projection accuracy.
+- IV is used as a confidence/data-quality input only, not to reprice the
+  option. No volatility shock is modeled.
+- The confidence score is out of 6:
+  1. valid positive current option LTP;
+  2. Delta within -1 to +1;
+  3. Gamma within the configured sanity range 0 to 0.1;
+  4. valid IV present in the expected decimal range (0, 5];
+  5. valid two-sided bid/ask quote with spread no wider than 10% of mid;
+  6. projected change within +/-50% and Gamma contribution not larger than
+     both current LTP and Delta contribution.
+- Confidence labels: 0-2/6 Low, 3-4/6 Medium, 5-6/6 High. The score measures
+  input and model sanity only; it is not a statistical probability of profit
+  or a backtested accuracy rating.
+- If required LTP/Delta/Gamma inputs are missing or invalid, or the calculated
+  premium is not positive, the projection is marked unavailable. Unavailable
+  projections receive 0/6 and Low confidence.
+- Limitations reported with each scenario include constant IV/Greeks, no
+  volatility shock, excluded Theta, no execution-cost model and no guarantee
+  that the estimate can be traded at the displayed value.
 - Both modes use the same market-data collection and snapshot-building flow.
   No Upstox API integration or MongoDB token retrieval behavior is changed.
 
