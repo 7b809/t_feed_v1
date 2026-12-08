@@ -20,7 +20,8 @@ from models.order_models import ExitAllRequest, OrderIdsRequest, PlaceOrderReque
 from sandbox_services.gtt_modify_service import modify_gtt_order
 from sandbox_services.place_dual_gtt_service import place_dual_gtt_orders   # NEW
 from services.daily_profit_guard_service import DailyProfitGuardError, get_today_pnl_status
-from services.gtt_service import GTTServiceError, cancel_gtt_order, cancel_gtt_orders, place_gtt_order
+from services.gtt_service import GTTServiceError, place_gtt_order
+from services.gtt_cancellation_service import cancel_gtt_order, cancel_gtt_orders
 from services.orderflow_cleanup_service import OrderflowCleanupError, OrderflowCleanupService
 from services.upstox_order_api import UpstoxOrderAPIError, get_order_book
 
