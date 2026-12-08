@@ -67,6 +67,7 @@ from core.config import (
 from core.logger import get_logger
 from core.token_service import fetch_access_token
 from core.upstox_errors import log_api_exception, parse_api_exception
+from services.post_placement_details_service import fetch_order_details
 
 # Shared resolver — Tier 1 (master) → Tier 2 (symbol) → Tier 3 (exchange)
 from sandbox_services.lot_size_resolver import (
@@ -602,6 +603,26 @@ def place_order(
         logger.exception("Unexpected order placement failure")
         _safe_persist(clean_token, serialized_request, err, "FAILED")
         return _error_result(STEP_ORDER, err, context=base_context)
+
+    # Fetch broker-side order details immediately after Upstox accepts the
+    # placement. A lookup failure is recorded but does not undo the accepted order.
+    response_data = serialized_response.get("data") if isinstance(serialized_response, dict) else None
+    response_data = response_data if isinstance(response_data, dict) else {}
+    placed_order_ids = response_data.get("order_ids") or []
+    if not placed_order_ids and response_data.get("order_id"):
+        placed_order_ids = [response_data["order_id"]]
+    placed_order_ids = [str(value) for value in placed_order_ids if value]
+    base_context["order_ids"] = placed_order_ids
+    base_context["order_details"] = [
+        fetch_order_details(order_id) for order_id in placed_order_ids
+    ]
+    base_context["order_details_status"] = (
+        "FETCHED" if base_context["order_details"] and all(
+            item.get("status") == "FETCHED" for item in base_context["order_details"]
+        ) else "PARTIAL" if any(
+            item.get("status") == "FETCHED" for item in base_context["order_details"]
+        ) else "UNAVAILABLE"
+    )
 
     # ------------------------------------------------------------------
     # STEP 8 — PERSISTENCE
