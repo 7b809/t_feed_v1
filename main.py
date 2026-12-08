@@ -86,10 +86,18 @@ async def sanitize_external_api_responses(request: Request, call_next):
     if "application/json" not in content_type.lower():
         return response
 
-    body = b"".join(
-        chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8")
-        async for chunk in response.body_iterator
-    )
+    # Starlette response.body_iterator is an async iterator. Collect its
+    # chunks explicitly before joining; bytes.join() cannot consume an
+    # asynchronous generator expression.
+    body_chunks: list[bytes] = []
+    async for chunk in response.body_iterator:
+        if isinstance(chunk, bytes):
+            body_chunks.append(chunk)
+        elif isinstance(chunk, str):
+            body_chunks.append(chunk.encode("utf-8"))
+        else:
+            body_chunks.append(bytes(chunk))
+    body = b"".join(body_chunks)
     try:
         payload = json.loads(body) if body else None
     except (TypeError, ValueError):
