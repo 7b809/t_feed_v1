@@ -36,12 +36,6 @@ from core.config import (
     DAILY_DATA_BACKUP_DAYS, DAILY_DATA_BACKUP_COLLECTION,
     DAILY_DATA_BACKUP_CLEANUP_ENABLED,
     MEGA_ENABLED, MEGA_EMAIL, MEGA_PASSWORD, MEGA_BACKUP_ROOT,
-    TIME_WINDOW_SUPERTREND_ENABLED,
-    TIME_WINDOW_SUPERTREND_START_HOUR,
-    TIME_WINDOW_SUPERTREND_START_MINUTE,
-    TIME_WINDOW_SUPERTREND_END_HOUR,
-    TIME_WINDOW_SUPERTREND_END_MINUTE,
-    TIME_WINDOW_SUPERTREND_SCAN_SECOND,
     OPTION_CHAIN_ANALYSIS_ENABLED,
     OPTION_CHAIN_ANALYSIS_INTERVAL_SECONDS,
     OPTION_CHAIN_ANALYSIS_STRIKE_RANGE,
@@ -54,7 +48,6 @@ from jobs.daily_refresh import (
 )
 from jobs.deferred_startup import run_deferred_startup_sequence
 from jobs.isolation_scan import run_isolation_scan
-from jobs.time_window_supertrend import run_time_window_supertrend_scan
 from services.daily_data_backup_service import DailyDataBackupService
 from services.option_chain_analysis_service import run_option_chain_analysis
 from core.mongo_client import get_mongo_db
@@ -158,41 +151,6 @@ def start_scheduler(deferred_until=None) -> BackgroundScheduler:
         max_instances=1,
         coalesce=True,
     )
-
-    # Daily completed 1-minute Supertrend scan. The service enforces the
-    # exact 15:00–15:38 window, finalizes at 15:38:10, and uses later ticks
-    # only for bounded Telegram notification retries.
-    if TIME_WINDOW_SUPERTREND_ENABLED:
-        scheduler.add_job(
-            run_time_window_supertrend_scan,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour=(
-                    TIME_WINDOW_SUPERTREND_START_HOUR
-                    if TIME_WINDOW_SUPERTREND_START_HOUR == TIME_WINDOW_SUPERTREND_END_HOUR
-                    else f"{TIME_WINDOW_SUPERTREND_START_HOUR}-{TIME_WINDOW_SUPERTREND_END_HOUR}"
-                ),
-                minute="*",
-                second=TIME_WINDOW_SUPERTREND_SCAN_SECOND,
-                timezone=TIMEZONE,
-            ),
-            id="time_window_supertrend",
-            name="Daily Time-Window Supertrend Scan",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=20,
-        )
-        logger.info(
-            "Time-window Supertrend scheduled @ %02d:%02d:%02d through %02d:%02d:%02d IST (final report at end tick)",
-            TIME_WINDOW_SUPERTREND_START_HOUR,
-            TIME_WINDOW_SUPERTREND_START_MINUTE,
-            TIME_WINDOW_SUPERTREND_SCAN_SECOND,
-            TIME_WINDOW_SUPERTREND_END_HOUR,
-            TIME_WINDOW_SUPERTREND_END_MINUTE,
-            TIME_WINDOW_SUPERTREND_SCAN_SECOND,
-        )
-
 
     # Per-underlying option-chain analysis. The job also applies a strict
     # 09:00-15:40 IST weekday guard before any Upstox request is made.
