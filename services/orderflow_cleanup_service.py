@@ -11,7 +11,8 @@ from typing import Any
 
 from core.config import ORDERFLOW_CLEANUP_ENABLED
 from repositories.order_repository import OrderRepository, now_iso
-from services.gtt_service import GTTServiceError, cancel_gtt_order, get_gtt_order_details
+from services.gtt_service import GTTServiceError, get_gtt_order_details
+from services.gtt_cancellation_service import cancel_gtt_order
 from services.order_service import OrderService, OrderServiceError
 
 _TERMINAL = {"complete", "rejected", "cancelled", "cancelled_partially", "failed", "failed_partially", "expired"}
