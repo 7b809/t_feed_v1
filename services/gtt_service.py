@@ -9,7 +9,7 @@ from typing import Any
 
 import requests
 
-from core.config import GTT_ENABLED, GTT_CANCEL_ENABLED, ORDERFLOW_CLEANUP_ENABLED, UPSTOX_SANDBOX, UPSTOX_HTTP_TIMEOUT_SECONDS
+from core.config import GTT_ENABLED, UPSTOX_SANDBOX, UPSTOX_HTTP_TIMEOUT_SECONDS
 from core.logger import get_logger
 from core.token_service import fetch_access_token
 from repositories.order_repository import OrderRepository, now_iso
@@ -18,7 +18,6 @@ from services.daily_profit_guard_service import assert_new_entries_allowed
 logger = get_logger(__file__)
 GTT_PLACE_URL = "https://api.upstox.com/v3/order/gtt/place"
 GTT_DETAILS_URL = "https://api.upstox.com/v3/order/gtt"
-GTT_CANCEL_URL = "https://api.upstox.com/v3/order/gtt/cancel"
 LTP_URL = "https://api.upstox.com/v2/market-quote/ltp"
 
 # Current lot-size fallbacks for commonly used index option families.
@@ -330,101 +329,3 @@ def get_gtt_order_details(gtt_order_id: str) -> dict[str, Any]:
             payload={"gtt_order_id": gtt_order_id, "upstox_response": payload},
         )
     return payload
-
-
-def cancel_gtt_order(gtt_order_id: str, *, cleanup: bool = False) -> dict[str, Any]:
-    """Cancel one untriggered GTT. Never infer success from a transport timeout."""
-    if cleanup and not ORDERFLOW_CLEANUP_ENABLED:
-        raise GTTServiceError("Orderflow GTT cleanup is disabled. Set ORDERFLOW_CLEANUP_ENABLED=true.",
-                              status_code=403)
-    if not cleanup and not GTT_CANCEL_ENABLED:
-        raise GTTServiceError("GTT cancellation is disabled. Set GTT_CANCEL_ENABLED=true.",
-                              status_code=403)
-    if UPSTOX_SANDBOX:
-        raise GTTServiceError("GTT cancellation requires the live Upstox account.", status_code=409)
-    if not str(gtt_order_id).startswith("GTT-"):
-        raise GTTServiceError("Invalid GTT order ID.", status_code=400)
-    token = fetch_access_token()
-    try:
-        response = requests.delete(
-            GTT_CANCEL_URL,
-            headers=_headers(token),
-            json={"gtt_order_id": gtt_order_id},
-            timeout=UPSTOX_HTTP_TIMEOUT_SECONDS,
-        )
-    except requests.RequestException:
-        logger.exception("Upstox GTT cancellation transport outcome unknown for %s", gtt_order_id)
-        raise GTTServiceError("GTT cancellation outcome is unknown; reconcile before replacement.",
-                              status_code=502) from None
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = {"raw": response.text[:1000]}
-    if not response.ok or str(payload.get("status") or "").lower() == "error":
-        raise GTTServiceError(
-            "Upstox rejected or could not confirm GTT cancellation.",
-            status_code=502 if response.status_code >= 500 else 409,
-            payload={"http_status": response.status_code, "upstox_response": payload},
-        )
-    audit_warning = None
-    try:
-        repository = OrderRepository()
-        entry = repository.find_order(gtt_order_id)
-        if entry:
-            events = list(entry.get("events") or [])
-            events.append({"event_type": "GTT_CANCEL_SUBMITTED", "event_time": now_iso(),
-                           "broker_response": payload})
-            repository.update_entry(entry["local_id"], {
-                "status": "CANCEL_SUBMITTED",
-                "last_gtt_cancel_response": payload,
-                "events": events,
-                "last_modified_time": now_iso(),
-            }, require_mongo=True)
-    except Exception as exc:
-        logger.exception("GTT %s cancellation was accepted but audit update failed", gtt_order_id)
-        audit_warning = f"Cancellation accepted but audit update failed: {type(exc).__name__}"
-    return {"success": True, "gtt_order_id": gtt_order_id, "status": "CANCEL_SUBMITTED",
-            "broker_response": payload, "audit_warning": audit_warning}
-
-
-
-def cancel_gtt_orders(gtt_order_ids: list[str]) -> dict[str, Any]:
-    """Cancel multiple GTTs through the official one-ID-per-request REST endpoint."""
-    ids = list(dict.fromkeys(str(value).strip() for value in gtt_order_ids if str(value).strip()))
-    if not ids or len(ids) > 20:
-        raise GTTServiceError("Provide between 1 and 20 GTT order IDs.", status_code=400)
-    if not GTT_CANCEL_ENABLED:
-        raise GTTServiceError("GTT cancellation is disabled. Set GTT_CANCEL_ENABLED=true.", status_code=403)
-    if UPSTOX_SANDBOX:
-        raise GTTServiceError("GTT cancellation requires the live Upstox account.", status_code=409)
-
-    results: list[dict[str, Any]] = []
-    for gtt_order_id in ids:
-        try:
-            results.append(cancel_gtt_order(gtt_order_id))
-        except GTTServiceError as exc:
-            results.append({
-                "success": False,
-                "gtt_order_id": gtt_order_id,
-                "status": "ERROR",
-                "error": str(exc),
-                "broker_error": exc.payload or None,
-            })
-        except Exception as exc:
-            logger.exception("Unexpected GTT cancellation failure for %s", gtt_order_id)
-            results.append({
-                "success": False,
-                "gtt_order_id": gtt_order_id,
-                "status": "ERROR",
-                "error": f"Unexpected cancellation error: {type(exc).__name__}",
-            })
-
-    cancelled = sum(1 for item in results if item.get("success"))
-    failed = len(results) - cancelled
-    return {
-        "success": failed == 0,
-        "requested": len(ids),
-        "cancelled": cancelled,
-        "failed": failed,
-        "results": results,
-    }
