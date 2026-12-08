@@ -176,6 +176,8 @@ class IsolatedFeedManager:
 
     def _attach_market_tick_listener(self, record: dict, isolation_id: str):
         """Monitor the actual Upstox feed messages, not Supertrend candle frames."""
+        if self._market_listener_isolation_id != isolation_id:
+            self._detach_market_tick_listener()
         try:
             from jobs.daily_refresh import get_feed_service
             feed = get_feed_service()
