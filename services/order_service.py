@@ -28,6 +28,7 @@ from models.order_models import PlaceOrderRequest
 from repositories.order_repository import OrderRepository, now_iso
 from services.daily_profit_guard_service import DailyProfitGuardError, assert_new_entries_allowed
 from services.upstox_order_api import UpstoxOrderAPIError, submit_exit_positions
+from services.post_placement_details_service import fetch_order_details
 
 logger = get_logger(__file__)
 
@@ -850,6 +851,16 @@ class OrderService:
                 "persistence": persistence,
                 "sandbox": UPSTOX_SANDBOX,
             }
+            # Always make one immediate broker-side details lookup after a
+            # successful placement. This is best-effort and never changes the
+            # accepted placement result if Upstox details are temporarily unavailable.
+            order_details = [fetch_order_details(oid) for oid in ids]
+            result["order_details"] = order_details
+            result["order_details_status"] = (
+                "FETCHED" if all(item.get("status") == "FETCHED" for item in order_details)
+                else "PARTIAL" if any(item.get("status") == "FETCHED" for item in order_details)
+                else "UNAVAILABLE"
+            )
             if synced_orders:
                 result["order_statuses"] = synced_orders
             if rejected_orders:
