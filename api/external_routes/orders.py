@@ -174,6 +174,20 @@ def _compact_to_lowest_match(result: dict) -> dict:
     }
     if "note" in result:
         compact["note"] = result["note"]
+
+    # Keep execution evidence in the default compact response. In particular,
+    # frontend callers must not lose broker order IDs or fetched order details.
+    for key in (
+        "mode",
+        "execution_settings",
+        "selected_contracts_count",
+        "selected_instrument_key",
+        "placement_results",
+        "successful_orders",
+        "failed_orders",
+    ):
+        if key in result:
+            compact[key] = result[key]
     return compact
 
 
