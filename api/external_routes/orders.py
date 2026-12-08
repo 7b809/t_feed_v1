@@ -30,12 +30,13 @@ from api.external_routes._common import (
 from api.external_routes.options import BudgetOptionOrdersRequest
 from api.routes.orders import _raise_http, _service
 from core.logger import get_logger
-from models.order_models import ExitAllRequest, OrderIdsRequest, PlaceOrderRequest
+from models.order_models import ExitAllRequest, OrderIdsRequest, PartialExitRequest, PlaceOrderRequest
 from sandbox_services.place_order_service import place_order as place_order_service
 from sandbox_services.budget_option_order_service import (
     place_option_orders_by_budget,
 )
 from services.upstox_order_api import UpstoxOrderAPIError, get_order_book
+from services.partial_exit_service import PartialExitError, execute_partial_exit
 
 logger = get_logger(__file__)
 
@@ -348,6 +349,18 @@ def external_cancel_orders(body: OrderIdsRequest):
         return {"results": _service.cancel_orders(body.order_ids)}
     except Exception as exc:
         _raise_http(exc, action="cancel")
+
+
+@router.post("/partial-exit")
+def external_partial_exit_by_order_id(body: PartialExitRequest):
+    """Exit a requested number of lots using the original Upstox order ID only."""
+    try:
+        return execute_partial_exit(body)
+    except PartialExitError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": str(exc)}) from exc
+    except Exception as exc:
+        logger.exception("External lot-based partial exit failed")
+        raise HTTPException(status_code=502, detail={"error": "Partial exit failed safely; check broker and execution records before retrying."}) from exc
 
 
 @router.post("/exit-by-ids")
