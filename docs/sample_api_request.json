@@ -1,0 +1,14 @@
+{
+  "nifty_symbol": "NIFTY",
+  "nifty_signal": "BULLISH",
+  "nifty_price": 25125.5,
+  "nifty_time": "2026-01-15 14:35:00",
+  "atm_ce_symbol": "NIFTY_SAMPLE_CE",
+  "atm_ce_signal": "BEARISH",
+  "atm_ce_price": 185.25,
+  "atm_ce_time": "2026-01-15 14:48:00",
+  "atm_pe_symbol": "NIFTY_SAMPLE_PE",
+  "atm_pe_signal": "BULLISH",
+  "atm_pe_price": 162.75,
+  "atm_pe_time": "2026-01-15 14:48:00"
+}

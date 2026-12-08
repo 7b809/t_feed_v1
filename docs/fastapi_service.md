@@ -26,7 +26,7 @@ The Antigravity CLI can take an unpredictable amount of time. The HTTP submissio
 
 ### Submit
 
-Send the same 12 input fields documented in the root runner's data contract to `POST /api/v1/analysis`. Unknown fields are rejected. Signal values must be `BULLISH`, `BEARISH`, or null.
+Send the same 12 input fields documented in the root runner's data contract to `POST /api/v1/analysis`. `docs/sample_api_request.json` is a ready-to-submit synthetic example; unlike `sample_input.json`, it omits the documentation-only `_sample_notice` key. Unknown fields are rejected. Signal values must be `BULLISH`, `BEARISH`, or null.
 
 The response contains `job_id`, `status_url`, and `websocket_url`. The API returns immediately with status `ACCEPTED`; the job may be QUEUED or PROCESSING by the time it is checked.
 
