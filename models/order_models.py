@@ -28,6 +28,7 @@ class PlaceOrderRequest(BaseModel):
     is_amo: bool = False
     slice: bool = False
     tag: str | None = Field(default=None, max_length=40)
+    verbose: bool = Field(default=False, description="Return the full legacy placement response when true; otherwise return a compact execution summary.")
 
     @model_validator(mode="after")
     def validate_order_prices(self):
