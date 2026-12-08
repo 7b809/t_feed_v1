@@ -876,6 +876,10 @@ class OrderService:
                 "broker_response": formatted_resp,
                 "persistence": persistence,
                 "sandbox": UPSTOX_SANDBOX,
+                "quantity_mode": "LOTS" if request.lot is not None else "QUANTITY",
+                "requested_lots": request.lot,
+                "resolved_lot_size": resolved_lot_size,
+                "quantity": order_quantity,
             }
             # Always make one immediate broker-side details lookup after a
             # successful placement. This is best-effort and never changes the
