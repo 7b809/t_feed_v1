@@ -54,6 +54,7 @@ def test_preview_defaults_to_nifty_and_filters_inclusive_premium(monkeypatch):
         budget_min=100,
         budget_max=150,
         option_type="CE",
+        verbose=True,
     )
 
     assert result["status"] == "PREVIEW"
