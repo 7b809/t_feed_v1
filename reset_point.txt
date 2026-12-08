@@ -1,1 +1,3 @@
 Reset Point 1 (Nov 30, 2026): Roll back to this state if clarification is needed or a major error occurs.
+
+Reset Point 2 (Dec 8, 2026): d2d21cfc599a35e1b1ae675a2ce580fa2e725ebf — Latest verified follow-up baseline after removing the Late Session Options Strategy Report implementation and resolving the remaining Daily Supertrend backfill references. Full test suite: 113 passed.
