@@ -253,8 +253,9 @@ class IsolatedFeedManager:
                                     "received_at": instrument.get("last_recv"),
                                 }
 
-                            outcome = process_supertrend_signal_update(
-                                isolation_record, interval, _live_quote
+                            outcome = await asyncio.to_thread(
+                                process_supertrend_signal_update,
+                                isolation_record, interval, _live_quote,
                             )
                             if outcome.get("state") not in {
                                 "waiting_for_snapshot", "waiting_for_first_signal",
@@ -269,6 +270,21 @@ class IsolatedFeedManager:
                                 "Sandbox Supertrend signal evaluation failed | key=%s interval=%s",
                                 key, interval,
                             )
+                        # Tick-driven proxy exit monitor. Only a fresh 1m feed quote
+                        # for the signal-source instrument can trigger an exit.
+                        if interval == "1m":
+                            try:
+                                from sandbox_services.sandbox_order_execution_service import monitor_sandbox_order_tick
+                                quote = _live_quote(key)
+                                await asyncio.to_thread(
+                                    monitor_sandbox_order_tick, isolation_record, key, quote
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "Sandbox live exit monitor failed | key=%s | interval=%s",
+                                    key, interval,
+                                )
+
                         row = {
                             "received_at_ist": received_at,
                             "indicator": "supertrend",

@@ -347,6 +347,16 @@ DISCONNECT_MINUTE = int(os.getenv("DISCONNECT_MINUTE", "45"))
 API_HOST = os.getenv("API_HOST", "0.0.0.0")
 API_PORT = int(os.getenv("API_PORT", "8001"))
 
+# Sandbox option order execution
+SANDBOX_BASE_URL = os.getenv("SANDBOX_BASE_URL", "").strip().rstrip("/")
+SANDBOX_API_KEY = os.getenv("SANDBOX_API_KEY", "").strip()
+SANDBOX_ORDERS_ENABLED = os.getenv("SANDBOX_ORDERS_ENABLED", "false").strip().lower() == "true"
+SANDBOX_UNDERLYING_KEY = os.getenv("SANDBOX_UNDERLYING_KEY", "NSE_INDEX|Nifty 50").strip() or "NSE_INDEX|Nifty 50"
+SANDBOX_BUDGET_MIN = float(os.getenv("SANDBOX_BUDGET_MIN", "30"))
+SANDBOX_BUDGET_MAX = float(os.getenv("SANDBOX_BUDGET_MAX", "60"))
+SANDBOX_LOT = max(1, int(os.getenv("SANDBOX_LOT", "1")))
+SANDBOX_HTTP_TIMEOUT_SECONDS = max(3, int(os.getenv("SANDBOX_HTTP_TIMEOUT_SECONDS", "20")))
+
 # ---------------------------------------------------------------------------
 # Daily MEGA data backup
 # ---------------------------------------------------------------------------

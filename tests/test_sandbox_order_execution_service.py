@@ -1,0 +1,101 @@
+from __future__ import annotations
+import json
+from types import SimpleNamespace
+from sandbox_services import sandbox_order_execution_service as module
+from sandbox_services.sandbox_order_execution_service import SandboxOrderExecutionService, monitor_sandbox_order_tick
+
+def _plan():
+    return {
+        "trade_date_ist":"2026-12-08","isolation_id":"2026-12-08__NSE_FO|42760","interval":"1m",
+        "first_signal":{"signal":"buy","confirmed_time":"2026-12-08T09:31:00+05:30"},
+        "signal_source":{"instrument_key":"NSE_FO|42760"},
+        "target":{"instrument_key":"NSE_FO|42760","trading_symbol":"NIFTY26D0827800CE","option_type":"CE"},
+        "calculation":{"stop_loss":39.55,"target_price":96.50},
+        "execution":{"mode":"sandbox_only","order_placed":False},
+    }
+
+def _response(body,status=200):
+    return SimpleNamespace(status_code=status,json=lambda:body,text=json.dumps(body))
+
+def _config(monkeypatch,enabled=True):
+    values={"SANDBOX_BASE_URL":"https://sandbox.example","SANDBOX_API_KEY":"secret",
+    "SANDBOX_ORDERS_ENABLED":enabled,"SANDBOX_UNDERLYING_KEY":"NSE_INDEX|Nifty 50",
+    "SANDBOX_BUDGET_MIN":30,"SANDBOX_BUDGET_MAX":60,"SANDBOX_LOT":1,
+    "SANDBOX_HTTP_TIMEOUT_SECONDS":5}
+    for key,value in values.items(): monkeypatch.setattr(module,key,value)
+
+def test_accepts_order_without_execution_status(tmp_path,monkeypatch):
+    _config(monkeypatch); seen={}
+    monkeypatch.setattr(module.requests,"post",lambda url,**kw: seen.update(url=url,payload=kw["json"]) or _response(
+        {"order_id":"261208000495400","status":"placed","placement_status":"ACCEPTED"}))
+    path=tmp_path/"plan.json"; result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),path)
+    assert result["order_placed"] is True and result["order_id"]=="261208000495400"
+    assert result["placement_state"]=="accepted"
+    assert seen["url"].endswith("/api/external/v1/options/place-by-budget")
+    assert seen["payload"]["option_type"]=="CE" and seen["payload"]["execute"] is True
+    assert seen["payload"]["budget_min"]==30 and seen["payload"]["budget_max"]==60
+    assert seen["payload"]["lot"]==1 and seen["payload"]["api_token"]=="secret"
+    assert json.loads(path.read_text())["execution"]["order_id"]=="261208000495400"
+
+def test_requires_exact_placement_contract(tmp_path,monkeypatch):
+    _config(monkeypatch)
+    monkeypatch.setattr(module.requests,"post",lambda *a,**k:_response(
+        {"status":"SUCCESS","order_ids":["123"],"placement_status":"ACCEPTED"}))
+    result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),tmp_path/"p.json")
+    assert result["order_placed"] is False and result["placement_state"]=="rejected_or_unconfirmed"
+
+def test_invalid_option_type_fails_closed(tmp_path,monkeypatch):
+    _config(monkeypatch); calls=[]
+    monkeypatch.setattr(module.requests,"post",lambda *a,**k:calls.append(1))
+    plan=_plan(); plan["target"]["option_type"]="?"; plan["target"]["trading_symbol"]="NIFTY"
+    result=SandboxOrderExecutionService(tmp_path).place_for_plan(plan,tmp_path/"p.json")
+    assert result["placement_state"]=="invalid_option_type" and calls==[]
+
+def test_placement_attempt_is_not_retried(tmp_path,monkeypatch):
+    _config(monkeypatch); calls=[]
+    monkeypatch.setattr(module.requests,"post",lambda *a,**k:calls.append(1) or _response(
+        {"order_id":"123","status":"placed","placement_status":"ACCEPTED"}))
+    path=tmp_path/"p.json"; service=SandboxOrderExecutionService(tmp_path)
+    service.place_for_plan(_plan(),path)
+    service.place_for_plan(json.loads(path.read_text()),path)
+    assert len(calls)==1
+
+def _write_open_plan(tmp_path):
+    path=tmp_path/"sandbox_services"/"20261208"/"2026-12-08__NSE_FO_42760_1m.json"
+    path.parent.mkdir(parents=True); plan=_plan()
+    plan["execution"].update({"order_placed":True,"order_id":"261208000495400"})
+    path.write_text(json.dumps(plan)); return path
+
+def test_stop_loss_exit_is_duplicate_proof_and_archived(tmp_path,monkeypatch):
+    _config(monkeypatch); monkeypatch.setenv("ISOLATED_DATA_DIR",str(tmp_path))
+    path=_write_open_plan(tmp_path); calls=[]; notices=[]
+    monkeypatch.setattr(module.requests,"post",lambda url,**kw:calls.append((url,kw["json"])) or _response({"message":"accepted"}))
+    monkeypatch.setattr(module,"send_private_isolation_html",lambda msg:notices.append(msg) or True)
+    record={"trade_date_ist":"2026-12-08","isolation_id":"2026-12-08__NSE_FO|42760"}
+    first=monitor_sandbox_order_tick(record,"NSE_FO|42760",{"ltp":39.5,"stale":False})
+    second=monitor_sandbox_order_tick(record,"NSE_FO|42760",{"ltp":39.0,"stale":False})
+    assert first["state"]=="exit_response_recorded" and second["state"]=="exit_already_attempted"
+    assert len(calls)==1 and calls[0][0].endswith("/api/v1/orders/exit-by-ids")
+    assert calls[0][1]["order_ids"]==["261208000495400"]
+    saved=json.loads(path.read_text())
+    assert saved["execution"]["exit_reason"]=="STOP_LOSS"
+    assert saved["execution"]["exit_response"]["message"]=="accepted" and len(notices)==1
+
+def test_target_exit_and_wrong_or_stale_ticks(tmp_path,monkeypatch):
+    _config(monkeypatch); monkeypatch.setenv("ISOLATED_DATA_DIR",str(tmp_path))
+    path=_write_open_plan(tmp_path); calls=[]
+    monkeypatch.setattr(module.requests,"post",lambda *a,**k:calls.append(1) or _response({},204))
+    monkeypatch.setattr(module,"send_private_isolation_html",lambda msg:True)
+    record={"trade_date_ist":"2026-12-08","isolation_id":"2026-12-08__NSE_FO|42760"}
+    assert monitor_sandbox_order_tick(record,"NSE_FO|42761",{"ltp":100,"stale":False})["state"]=="not_signal_source"
+    assert monitor_sandbox_order_tick(record,"NSE_FO|42760",{"ltp":100,"stale":True})["state"]=="stale_quote"
+    assert monitor_sandbox_order_tick(record,"NSE_FO|42760",{"ltp":96.5,"stale":False})["state"]=="exit_response_recorded"
+    assert len(calls)==1 and json.loads(path.read_text())["execution"]["exit_reason"]=="TARGET"
+
+def test_execute_false_is_preview_only(tmp_path,monkeypatch):
+    _config(monkeypatch,enabled=False)
+    monkeypatch.setattr(module.requests,"post",lambda *a,**k:_response(
+        {"order_id":"preview","status":"placed","placement_status":"ACCEPTED"}))
+    result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),tmp_path/"p.json")
+    assert result["execute"] is False and result["order_placed"] is False
+    assert result["placement_state"]=="preview_only"

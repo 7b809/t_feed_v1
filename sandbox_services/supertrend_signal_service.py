@@ -426,6 +426,23 @@ class SandboxSupertrendSignalService:
                 pending_path.unlink(missing_ok=True)
             except OSError:
                 logger.exception("Could not remove pending signal lock file: %s", pending_path)
+            # Only the first eligible 1-minute BUY signal may initiate a sandbox order.
+            # All other intervals and SELL signals retain plan-only behaviour.
+            if interval == "1m" and str(first_signal.get("signal") or "").lower() == "buy":
+                try:
+                    from sandbox_services.sandbox_order_execution_service import SandboxOrderExecutionService
+                    SandboxOrderExecutionService(root=self.root).place_for_plan(document, output_path)
+                except Exception:
+                    logger.exception(
+                        "Sandbox order placement workflow failed | isolation=%s | interval=%s",
+                        isolation_id, interval,
+                    )
+                    document.setdefault("execution", {}).update({
+                        "mode": "sandbox_only", "order_placed": False,
+                        "placement_state": "internal_error",
+                    })
+                    self._atomic_write(output_path, document)
+
             notification_sent = self._notify(document)
             document["notification"] = {
                 "attempted": True,
@@ -713,7 +730,7 @@ class SandboxSupertrendSignalService:
             "the target instrument. "
             "Entry uses the selected instrument's live market price.",
             "",
-            "<i>This is a saved calculation and notification only. No order was placed.</i>",
+            "<i>This is the signal plan. Sandbox placement status is notified separately in the private chat.</i>",
             *chart_section,
         ])
         return send_isolation_notifications(group_message, private_message)

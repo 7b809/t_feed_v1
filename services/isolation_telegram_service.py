@@ -134,6 +134,14 @@ def send_isolation_notifications(group_message: str, private_message: str) -> bo
     return delivered
 
 
+def send_private_isolation_html(message: str) -> bool:
+    """Send sandbox order lifecycle details to the configured private chat only."""
+    if not (TELEGRAM_ENABLED and TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        logger.info("Private sandbox Telegram notification skipped: private chat disabled or unconfigured")
+        return False
+    return _post_html(TELEGRAM_CHAT_ID, message, "sandbox-private")
+
+
 def _plain_text_from_html(message: str) -> str:
     """Strip markup for a safe retry when Telegram rejects HTML entities."""
     return html.unescape(re.sub(r"<[^>]*>", "", str(message or "")))
