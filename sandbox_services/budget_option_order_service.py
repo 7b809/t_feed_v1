@@ -311,16 +311,43 @@ def _compact_budget_option_response(
         raw_order = item.get("order_response")
         if isinstance(raw_order, dict):
             if str(raw_order.get("status") or "").upper() == "SUCCESS":
-                context = raw_order.get("context")
-                context = context if isinstance(context, dict) else {}
+                # place_order_service returns its execution context at the
+                # top level (lot_size, quantity, order_ids, order_details).
+                # Accept the older nested context shape as well so alternate
+                # callers and test doubles remain compatible.
+                nested_context = raw_order.get("context")
+                context = nested_context if isinstance(nested_context, dict) else raw_order
+
+                broker_response = raw_order.get("response")
+                response_data = (
+                    broker_response.get("data")
+                    if isinstance(broker_response, dict)
+                    and isinstance(broker_response.get("data"), dict)
+                    else {}
+                )
+                order_ids = (
+                    context.get("order_ids")
+                    or raw_order.get("order_ids")
+                    or response_data.get("order_ids")
+                    or ([response_data["order_id"]] if response_data.get("order_id") else [])
+                )
                 normalized = {
-                    "order_ids": context.get("order_ids") or [],
-                    "order_details": context.get("order_details") or [],
+                    "order_ids": order_ids,
+                    "order_details": (
+                        context.get("order_details")
+                        or raw_order.get("order_details")
+                        or []
+                    ),
                     "quantity_mode": "LOTS",
                     "requested_lots": requested_lots,
-                    "resolved_lot_size": context.get("lot_size"),
-                    "quantity": context.get("quantity"),
+                    "resolved_lot_size": (
+                        context.get("lot_size") or raw_order.get("lot_size")
+                    ),
+                    "quantity": context.get("quantity") or raw_order.get("quantity"),
                 }
+                for optional_key in ("sandbox", "persistence"):
+                    if optional_key in raw_order:
+                        normalized[optional_key] = raw_order[optional_key]
                 compact_order = _compact_place_order_response(normalized)
                 if raw_order.get("persistence_warning"):
                     compact_order["persistence_warning"] = raw_order["persistence_warning"]
