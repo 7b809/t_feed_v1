@@ -1,4 +1,4 @@
-"""Backfill the top-level analysis object in existing report documents.
+"""Backfill the top-level analysis object in existing Daily Supertrend report documents.
 
 Run from the repository root:
     python scripts/backfill_report_analysis.py
@@ -7,9 +7,7 @@ Run from the repository root:
 
 The script uses the existing .env/MongoDB configuration and collection names.
 It never replaces a report document: only the top-level analysis field is
-updated. Missing historical option symbols remain null unless reliable full
-trading-symbol metadata is available in that document or its same-date daily
-Supertrend report.
+updated. Option symbols are read from the report's own market snapshot metadata.
 """
 from __future__ import annotations
 
@@ -25,7 +23,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core.config import (  # noqa: E402
     get_daily_supertrend_signal_report_collection,
-    get_late_session_options_collection,
 )
 
 
@@ -83,131 +80,29 @@ def build_daily_analysis(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _same_contract_metadata(late_snapshot: dict[str, Any], daily_snapshot: dict[str, Any]) -> bool:
-    """Only reuse daily symbols when both strike and expiry match the late report."""
-    late_strike = late_snapshot.get("atm_strike")
-    daily_contracts = _dict(daily_snapshot.get("contracts"))
-    metadata_rows = [
-        _dict(_dict(daily_contracts.get(side)).get("contract"))
-        for side in ("CE", "PE")
-    ]
-    late_expiry = str(late_snapshot.get("expiry") or "")[:10]
-    if late_strike is None or not late_expiry:
-        return False
-    try:
-        expected_strike = float(late_strike)
-    except (TypeError, ValueError):
-        return False
-    for metadata in metadata_rows:
-        try:
-            strike_matches = float(metadata.get("strike_price")) == expected_strike
-        except (TypeError, ValueError):
-            strike_matches = False
-        expiry_matches = str(metadata.get("expiry") or "")[:10] == late_expiry
-        if strike_matches and expiry_matches:
-            return True
-    return False
-
-
-def build_late_analysis(
-    document: dict[str, Any],
-    same_date_daily_document: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    result = _dict(document.get("result"))
-    signals = _dict(result.get("signals"))
-    snapshot = _dict(result.get("snapshot"))
-    decision = _dict(result.get("decision"))
-    daily_snapshot = _dict(_dict(same_date_daily_document).get("market_snapshot"))
-    daily_contracts = _dict(daily_snapshot.get("contracts"))
-    can_reuse_daily_metadata = bool(
-        same_date_daily_document
-        and _same_contract_metadata(snapshot, daily_snapshot)
-    )
-
-    ce_symbol = None
-    pe_symbol = None
-    selected_side = str(decision.get("side") or "").upper()
-    selected_symbol = _full_trading_symbol(decision.get("contract_symbol"))
-    if selected_side == "CE":
-        ce_symbol = selected_symbol
-    elif selected_side == "PE":
-        pe_symbol = selected_symbol
-
-    if can_reuse_daily_metadata:
-        ce_symbol = ce_symbol or _contract_symbol(daily_contracts, "CE")
-        pe_symbol = pe_symbol or _contract_symbol(daily_contracts, "PE")
-
-    nifty = _dict(signals.get("INDEX"))
-    ce = _dict(signals.get("CE"))
-    pe = _dict(signals.get("PE"))
-    nifty_signal, nifty_price, nifty_time = _signal_values(nifty)
-    ce_signal, ce_price, ce_time = _signal_values(ce)
-    pe_signal, pe_price, pe_time = _signal_values(pe)
-    return {
-        "nifty_symbol": snapshot.get("underlying_symbol") or "NIFTY",
-        "nifty_signal": nifty_signal,
-        "nifty_price": nifty_price,
-        "nifty_time": nifty_time,
-        "atm_ce_symbol": ce_symbol,
-        "atm_ce_signal": ce_signal,
-        "atm_ce_price": ce_price,
-        "atm_ce_time": ce_time,
-        "atm_pe_symbol": pe_symbol,
-        "atm_pe_signal": pe_signal,
-        "atm_pe_price": pe_price,
-        "atm_pe_time": pe_time,
-    }
-
-
 def backfill(*, apply: bool = False, only_date: str | None = None,
              force: bool = False) -> dict[str, Any]:
-    daily_collection = get_daily_supertrend_signal_report_collection()
-    late_collection = get_late_session_options_collection()
-
+    collection = get_daily_supertrend_signal_report_collection()
     date_filter = {"_id": only_date} if only_date else {}
-    daily_documents = list(daily_collection.find(date_filter))
-    daily_by_date = {str(row.get("_id")): row for row in daily_documents}
+    documents = list(collection.find(date_filter))
 
     summary: dict[str, Any] = {
         "mode": "APPLY" if apply else "DRY_RUN",
         "daily_supertrend": {"scanned": 0, "would_update": 0, "updated": 0},
-        "late_session": {"scanned": 0, "would_update": 0, "updated": 0,
-                         "missing_full_ce_symbol": 0, "missing_full_pe_symbol": 0},
     }
-
-    def process(collection: Any, document: dict[str, Any], analysis: dict[str, Any],
-                section: str) -> None:
-        stats = summary[section]
+    stats = summary["daily_supertrend"]
+    for document in documents:
         stats["scanned"] += 1
         if not force and isinstance(document.get("analysis"), dict):
-            return
+            continue
         stats["would_update"] += 1
-        if section == "late_session":
-            if not analysis.get("atm_ce_symbol"):
-                stats["missing_full_ce_symbol"] += 1
-            if not analysis.get("atm_pe_symbol"):
-                stats["missing_full_pe_symbol"] += 1
         if apply:
             collection.update_one(
                 {"_id": document["_id"]},
-                {"$set": {"analysis": analysis}},
+                {"$set": {"analysis": build_daily_analysis(document)}},
                 upsert=False,
             )
             stats["updated"] += 1
-
-    for document in daily_documents:
-        process(daily_collection, document, build_daily_analysis(document), "daily_supertrend")
-
-    late_documents = list(late_collection.find(date_filter))
-    for document in late_documents:
-        same_date = daily_by_date.get(str(document.get("_id")))
-        process(
-            late_collection,
-            document,
-            build_late_analysis(document, same_date),
-            "late_session",
-        )
-
     return summary
 
 
