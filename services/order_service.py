@@ -238,9 +238,22 @@ def _format_success_response(response: Any, *, default_status: int = 200) -> dic
 
 
 def _extract_broker_order_record(order_detail: dict[str, Any]) -> dict[str, Any]:
-    """Extract the broker's order record from the post-placement SDK envelope."""
-    if not isinstance(order_detail, dict) or order_detail.get("status") != "FETCHED":
+    """Extract the broker's order record from wrapped or flattened details."""
+    if not isinstance(order_detail, dict):
         return {}
+
+    order_fields = {
+        "order_id", "instrument_token", "trading_symbol", "quantity",
+        "filled_quantity", "pending_quantity", "average_price",
+        "status_message", "status_message_raw",
+    }
+    # Also accept already-normalized/flattened detail records from callers.
+    if (
+        order_detail.get("status") != "FETCHED"
+        and "status" in order_detail
+        and any(key in order_detail for key in order_fields)
+    ):
+        return order_detail
 
     response = order_detail.get("response")
 
@@ -254,11 +267,6 @@ def _extract_broker_order_record(order_detail: dict[str, Any]) -> dict[str, Any]
         if not isinstance(value, dict):
             return {}
 
-        order_fields = {
-            "order_id", "instrument_token", "trading_symbol", "quantity",
-            "filled_quantity", "pending_quantity", "average_price",
-            "status_message", "status_message_raw",
-        }
         if "status" in value and any(key in value for key in order_fields):
             return value
 
@@ -283,6 +291,8 @@ def _compact_place_order_response(result: dict[str, Any]) -> dict[str, Any]:
     """Build the default compact response while retaining execution evidence."""
     compact_details: list[dict[str, Any]] = []
     for item in result.get("order_details") or []:
+        if not isinstance(item, dict):
+            continue
         broker = _extract_broker_order_record(item)
         broker_status = str(broker.get("status") or "unknown").strip().lower()
         detail: dict[str, Any] = {
@@ -813,7 +823,9 @@ class OrderService:
         """Place a V3 order using either absolute quantity or a number of lots."""
         order_quantity, resolved_lot_size, resolved_symbol = _resolve_requested_quantity(request)
 
-        payload = request.model_dump()
+        # Keep the persisted request/audit schema unchanged; verbose controls
+        # only the API response representation.
+        payload = request.model_dump(exclude={"verbose"})
         payload.update({
             "resolved_quantity": order_quantity,
             "resolved_lot_size": resolved_lot_size,
