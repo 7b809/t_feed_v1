@@ -33,9 +33,14 @@ def test_partial_exit_request_requires_order_id_and_positive_lots():
         PartialExitRequest(order_id="UPSTOX-123", lots_to_exit=0)
 
 
-def test_partial_exit_request_does_not_accept_tag_as_identifier():
-    with pytest.raises(Exception):
-        PartialExitRequest(tag="strategy-tag", lots_to_exit=1)
+def test_partial_exit_request_uses_order_id_and_ignores_tag_lookup():
+    request = PartialExitRequest(
+        order_id="UPSTOX-123",
+        lots_to_exit=1,
+        tag="strategy-tag",
+    )
+    assert request.order_id == "UPSTOX-123"
+    assert "tag" not in request.model_dump()
 
 
 def test_find_position_matches_instrument_and_product():
