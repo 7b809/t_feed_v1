@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from api.external_routes._common import sanitize_external_payload
+from core.response_sanitizer import sanitize_public_payload
 from api.routes.backups import router as backups_router
 from api.routes.gtt import router as gtt_router
 from api.routes.orders import router as orders_router
@@ -73,15 +74,13 @@ app = FastAPI(
 
 @app.middleware("http")
 async def sanitize_external_api_responses(request: Request, call_next):
-    """Remove private broker metadata from every external JSON response.
+    """Sanitize every JSON response before it leaves the application.
 
-    Only /api/external/* responses are transformed. Internal APIs, local
-    persistence, and the raw broker SDK responses remain unchanged.
+    External broker metadata is filtered on the external API surface. All JSON
+    responses (internal and external) then pass through the shared filesystem
+    path sanitizer. Application storage paths and server-side logs are unchanged.
     """
     response = await call_next(request)
-    if not request.url.path.startswith("/api/external/"):
-        return response
-
     content_type = response.headers.get("content-type", "")
     if "application/json" not in content_type.lower():
         return response
@@ -119,8 +118,11 @@ async def sanitize_external_api_responses(request: Request, call_next):
             "content-length", "content-type", "transfer-encoding", "content-encoding"
         }
     }
+    if request.url.path.startswith("/api/external/"):
+        payload = sanitize_external_payload(payload)
+
     return JSONResponse(
-        content=sanitize_external_payload(payload),
+        content=sanitize_public_payload(payload),
         status_code=response.status_code,
         headers=headers,
         background=response.background,
