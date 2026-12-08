@@ -8,7 +8,7 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
 from core.response_sanitizer import sanitize_public_payload
-from main import sanitize_external_api_responses
+from main import sanitize_public_json_responses
 
 
 def test_persistence_path_is_returned_as_safe_file_name_without_mutation():
