@@ -79,6 +79,11 @@ class IsolatedFeedManager:
         self._lock = threading.Lock()
         self._status = {}
         self._active_isolation_id = None
+        self._active_isolation_record = None
+        self._market_feed = None
+        self._market_listener = None
+        self._market_listener_isolation_id = None
+        self._pending_monitor_keys = set()
 
     def _ensure_loop(self):
         with self._lock:
@@ -136,6 +141,8 @@ class IsolatedFeedManager:
                 self._active_isolation_id, isolation_id,
             )
         self._active_isolation_id = isolation_id
+        self._active_isolation_record = dict(record)
+        self._attach_market_tick_listener(record, isolation_id)
 
         for role, key, symbol in valid:
             if not self.enabled_st:
@@ -151,6 +158,113 @@ class IsolatedFeedManager:
                 self._status[status_key] = {"state": "starting", "instrument_key": key, "interval": interval}
         logger.info("Supertrend capture scheduled isolation=%s legs=%d intervals=%s", isolation_id, len(valid), self.supertrend_intervals)
 
+
+    def _detach_market_tick_listener(self):
+        feed, listener = self._market_feed, self._market_listener
+        if feed is not None and listener is not None:
+            try:
+                feed.remove_message_listener(listener)
+                logger.info("Sandbox market-tick listener detached | isolation=%s",
+                            self._market_listener_isolation_id)
+            except Exception:
+                logger.exception("Could not detach sandbox market-tick listener")
+        self._market_feed = None
+        self._market_listener = None
+        self._market_listener_isolation_id = None
+        with self._lock:
+            self._pending_monitor_keys.clear()
+
+    def _attach_market_tick_listener(self, record: dict, isolation_id: str):
+        """Monitor the actual Upstox feed messages, not Supertrend candle frames."""
+        try:
+            from jobs.daily_refresh import get_feed_service
+            feed = get_feed_service()
+            if feed is None:
+                logger.warning(
+                    "Sandbox market-tick listener not attached: primary feed unavailable | isolation=%s",
+                    isolation_id,
+                )
+                return
+
+            if self._market_feed is feed and self._market_listener_isolation_id == isolation_id:
+                return
+            self._detach_market_tick_listener()
+
+            keys = {
+                str(record.get("instrument_key") or ""),
+                str((record.get("opposite_leg") or {}).get("instrument_key") or ""),
+            }
+            keys.discard("")
+            if not keys:
+                logger.warning("Sandbox market-tick listener has no option keys | isolation=%s", isolation_id)
+                return
+
+            active_record = dict(record)
+
+            def _on_market_message(feeds):
+                if not isinstance(feeds, dict):
+                    return
+                for key in keys.intersection(feeds):
+                    with self._lock:
+                        if key in self._pending_monitor_keys:
+                            continue
+                        self._pending_monitor_keys.add(key)
+                    try:
+                        health = feed.get_health()
+                        instrument = (health.get("instruments") or {}).get(key) or {}
+                        quote = {
+                            "ltp": feed.get_ltp(key),
+                            "stale": bool(instrument.get("stale", True)),
+                            "age_seconds": instrument.get("age_seconds"),
+                            "received_at": instrument.get("last_recv"),
+                        }
+                        loop = self._loop
+                        if loop is None or not loop.is_running():
+                            with self._lock:
+                                self._pending_monitor_keys.discard(key)
+                            continue
+                        future = asyncio.run_coroutine_threadsafe(
+                            self._run_market_tick_monitor(active_record, key, quote),
+                            loop,
+                        )
+                        # Retrieve unexpected scheduling failures without blocking
+                        # the Upstox feed callback thread.
+                        future.add_done_callback(self._log_monitor_future)
+                    except Exception:
+                        with self._lock:
+                            self._pending_monitor_keys.discard(key)
+                        logger.exception(
+                            "Could not dispatch sandbox market tick | key=%s | isolation=%s",
+                            key, isolation_id,
+                        )
+
+            feed.add_message_listener(_on_market_message)
+            self._market_feed = feed
+            self._market_listener = _on_market_message
+            self._market_listener_isolation_id = isolation_id
+            logger.info(
+                "Sandbox market-tick listener attached | isolation=%s | instruments=%s",
+                isolation_id, sorted(keys),
+            )
+        except Exception:
+            logger.exception("Sandbox market-tick listener setup failed | isolation=%s", isolation_id)
+
+    async def _run_market_tick_monitor(self, record: dict, key: str, quote: dict):
+        try:
+            from sandbox_services.sandbox_order_execution_service import monitor_sandbox_order_tick
+            await asyncio.to_thread(monitor_sandbox_order_tick, record, key, quote)
+        except Exception:
+            logger.exception("Sandbox market-tick exit evaluation failed | key=%s", key)
+        finally:
+            with self._lock:
+                self._pending_monitor_keys.discard(key)
+
+    @staticmethod
+    def _log_monitor_future(future):
+        try:
+            future.result()
+        except Exception:
+            logger.exception("Sandbox market-tick monitor task failed")
 
     def _file_path(self, trade_date, role, key, indicator, interval=None):
         folder = self.root / indicator
@@ -270,21 +384,6 @@ class IsolatedFeedManager:
                                 "Sandbox Supertrend signal evaluation failed | key=%s interval=%s",
                                 key, interval,
                             )
-                        # Tick-driven proxy exit monitor. Only a fresh 1m feed quote
-                        # for the signal-source instrument can trigger an exit.
-                        if interval == "1m":
-                            try:
-                                from sandbox_services.sandbox_order_execution_service import monitor_sandbox_order_tick
-                                quote = _live_quote(key)
-                                await asyncio.to_thread(
-                                    monitor_sandbox_order_tick, isolation_record, key, quote
-                                )
-                            except Exception:
-                                logger.exception(
-                                    "Sandbox live exit monitor failed | key=%s | interval=%s",
-                                    key, interval,
-                                )
-
                         row = {
                             "received_at_ist": received_at,
                             "indicator": "supertrend",
@@ -336,6 +435,8 @@ class IsolatedFeedManager:
                 "base_url": self.base_url, "supertrend_intervals": list(self.supertrend_intervals), "connections": dict(self._status)}
 
     def stop(self):
+        self._detach_market_tick_listener()
+        self._active_isolation_record = None
         if not self._loop or not self._loop.is_running():
             return
         async def cancel_all():
