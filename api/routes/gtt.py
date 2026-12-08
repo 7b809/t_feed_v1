@@ -4,7 +4,8 @@ from fastapi import APIRouter, HTTPException
 from core.logger import get_logger
 from models.gtt_models import CancelGTTRequest, GTTOrderIDsRequest, PlaceGTTRequest
 from core.config import GTT_ENABLED, GTT_CANCEL_ENABLED, ORDERFLOW_CLEANUP_ENABLED, UPSTOX_SANDBOX
-from services.gtt_service import GTTServiceError, LOT_SIZE_MAP, cancel_gtt_order, cancel_gtt_orders, place_gtt_order
+from services.gtt_service import GTTServiceError, LOT_SIZE_MAP, place_gtt_order
+from services.gtt_cancellation_service import cancel_gtt_order, cancel_gtt_orders
 from services.daily_profit_guard_service import DailyProfitGuardError
 
 logger = get_logger(__file__)
