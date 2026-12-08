@@ -272,6 +272,15 @@ def place_gtt_order(
             logger.exception("GTT %s was accepted but lifecycle audit persistence failed", gtt_id)
             audit_warning = f"GTT accepted but audit persistence failed: {type(exc).__name__}"
 
+    gtt_details = [
+        fetch_gtt_order_details(str(gtt_id)) for gtt_id in ids if gtt_id
+    ]
+    gtt_details_status = (
+        "FETCHED" if gtt_details and all(item.get("status") == "FETCHED" for item in gtt_details)
+        else "PARTIAL" if any(item.get("status") == "FETCHED" for item in gtt_details)
+        else "UNAVAILABLE"
+    )
+
     result: dict[str, Any] = {
         "success": True,
         "instrument_key": instrument_key,
@@ -286,9 +295,9 @@ def place_gtt_order(
         "gtt_order_ids": ids,
         # Immediate official SDK lookup for each accepted GTT ID. Fetch failures
         # remain visible but do not turn a successful GTT placement into a failure.
-        "gtt_order_details": [
-            fetch_gtt_order_details(str(gtt_id)) for gtt_id in ids if gtt_id
-        ],
+        "gtt_order_details": gtt_details,
+        "order_details": gtt_details,
+        "order_details_status": gtt_details_status,
         "broker_response": broker_payload,
         "request": payload,
         "existing_positions_closed": {"attempted": False},
