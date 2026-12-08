@@ -157,6 +157,30 @@ class TradingDisabledError(OrderServiceError):
     """Order execution is disabled by configuration."""
 
 
+def _resolve_requested_quantity(request: PlaceOrderRequest) -> tuple[int, int | None, str | None]:
+    """Resolve the broker quantity from either explicit units or requested lots."""
+    if request.lot is None:
+        return int(request.quantity or DEFAULT_ORDER_QUANTITY), None, request.symbol
+
+    clean_token = request.instrument_token.strip()
+    resolved_symbol = request.symbol
+    if not resolved_symbol and request.trading_symbol:
+        candidate = request.trading_symbol.upper().strip()
+        for known_symbol in sorted(SYMBOL_LOT_SIZE_MAP, key=len, reverse=True):
+            if candidate.startswith(known_symbol):
+                resolved_symbol = known_symbol
+                break
+
+    lot_size = (
+        int(request.lot_size_override)
+        if request.lot_size_override is not None
+        else resolve_lot_size(clean_token, symbol=resolved_symbol, strict=False)
+    )
+    if lot_size < 1:
+        raise OrderServiceError(f"Resolved lot size must be positive; got {lot_size}.")
+    return int(request.lot) * lot_size, lot_size, resolved_symbol
+
+
 def _plain(value: Any) -> Any:
     """Convert SDK model objects into JSON-compatible Python values."""
     if value is None or isinstance(value, (str, int, float, bool)):
@@ -670,25 +694,7 @@ class OrderService:
         confirmation_poll_seconds: float = 0.5,
     ) -> dict:
         """Place a V3 order using either absolute quantity or a number of lots."""
-        order_quantity = int(request.quantity or DEFAULT_ORDER_QUANTITY)
-        resolved_lot_size = None
-        resolved_symbol = request.symbol
-        if request.lot is not None:
-            clean_token = request.instrument_token.strip()
-            if not resolved_symbol and request.trading_symbol:
-                candidate = request.trading_symbol.upper().strip()
-                for known_symbol in sorted(SYMBOL_LOT_SIZE_MAP, key=len, reverse=True):
-                    if candidate.startswith(known_symbol):
-                        resolved_symbol = known_symbol
-                        break
-            resolved_lot_size = (
-                int(request.lot_size_override)
-                if request.lot_size_override is not None
-                else resolve_lot_size(clean_token, symbol=resolved_symbol, strict=False)
-            )
-            if resolved_lot_size < 1:
-                raise OrderServiceError(f"Resolved lot size must be positive; got {resolved_lot_size}.")
-            order_quantity = int(request.lot) * resolved_lot_size
+        order_quantity, resolved_lot_size, resolved_symbol = _resolve_requested_quantity(request)
 
         payload = request.model_dump()
         payload.update({
