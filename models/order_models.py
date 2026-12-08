@@ -13,7 +13,10 @@ class PlaceOrderRequest(BaseModel):
     instrument_token: str = Field(min_length=3, max_length=100)
     trading_symbol: str | None = Field(default=None, max_length=100)
     segment: str | None = Field(default=None, max_length=30)
-    quantity: int = Field(default=DEFAULT_ORDER_QUANTITY, gt=0)
+    quantity: int = Field(default=DEFAULT_ORDER_QUANTITY, gt=0, description="Absolute units. Use this OR lot, not both.")
+    lot: int | None = Field(default=None, ge=1, description="Number of lots. When supplied, quantity is calculated from the instrument lot size.")
+    symbol: str | None = Field(default=None, max_length=30, description="Underlying symbol for lot-size fallback: NIFTY, BANKNIFTY or SENSEX.")
+    lot_size_override: int | None = Field(default=None, ge=1, description="Optional explicit lot size override for lot-based placement.")
     # This service's browser workflow is BUY-only; SELL is reserved for exit logic.
     transaction_type: Literal["BUY"] = "BUY"
     product: Literal["I", "D", "MTF"] = DEFAULT_PRODUCT
@@ -28,6 +31,8 @@ class PlaceOrderRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_order_prices(self):
+        if self.lot is not None and "quantity" in self.model_fields_set:
+            raise ValueError("Provide either lot or quantity, not both.")
         if self.order_type == "MARKET" and self.price != 0:
             raise ValueError("MARKET orders must use price=0")
         if self.order_type in {"SL", "SL-M"} and self.trigger_price <= 0:
