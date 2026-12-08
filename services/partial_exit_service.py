@@ -170,6 +170,52 @@ def _pending_exit_quantity(order_api, instrument_token: str, product: str, exit_
     return pending_total
 
 
+def _reconcile_existing_lock(locks, audit, lock_id: str, order_api, portfolio_api) -> bool:
+    """Release a retained lock only after Upstox confirms its exit order is terminal."""
+    lock = locks.find_one({"_id": lock_id})
+    if not lock:
+        return True
+    record = audit.find_one({"_id": lock.get("partial_exit_id")})
+    exit_order_id = (record or {}).get("exit_order_id")
+    if not exit_order_id:
+        return False
+    try:
+        details = _data(order_api.get_order_status(order_id=exit_order_id))
+    except Exception:
+        logger.exception("Could not reconcile retained partial-exit lock for %s", exit_order_id)
+        return False
+    broker_status = str(details.get("status") or "").lower()
+    if broker_status not in _TERMINAL:
+        return False
+    update = {
+        "broker_status": broker_status,
+        "filled_quantity": int(details.get("filled_quantity") or 0),
+        "pending_quantity": int(details.get("pending_quantity") or 0),
+        "order_details": details,
+        "status": (
+            "COMPLETED" if broker_status == "complete"
+            else "REJECTED" if broker_status in {"rejected", "failed"}
+            else "PARTIALLY_FILLED" if int(details.get("filled_quantity") or 0) > 0
+            else broker_status.upper()
+        ),
+        "last_modified_time": _now(),
+        "lock_retained": False,
+    }
+    if record:
+        try:
+            position = _find_position(
+                _get_positions(portfolio_api),
+                str(record.get("instrument_token") or ""),
+                str(record.get("product") or ""),
+            )
+            update["remaining_quantity"] = int(position.get("quantity") or 0)
+        except Exception:
+            logger.exception("Could not refresh position while reconciling partial exit %s", exit_order_id)
+    audit.update_one({"_id": lock.get("partial_exit_id")}, {"$set": update})
+    locks.delete_one({"_id": lock_id, "partial_exit_id": lock.get("partial_exit_id")})
+    return True
+
+
 def _prior_filled_exits(audit, original_order_id: str) -> int:
     total = 0
     for row in audit.find({"original_order_id": original_order_id}):
@@ -256,11 +302,31 @@ def execute_partial_exit(request: PartialExitRequest) -> dict:
             })
             lock_acquired = True
         except DuplicateKeyError as exc:
-            raise PartialExitError(
-                "A partial exit is already in progress for this instrument and product. "
-                "Check its execution record and current broker position before retrying.",
-                status_code=409,
-            ) from exc
+            # A previous request may have returned while the broker order was
+            # still pending. Reconcile it before deciding the lock is occupied.
+            if _reconcile_existing_lock(locks, audit, lock_id, order_api, portfolio_api):
+                try:
+                    locks.insert_one({
+                        "_id": lock_id,
+                        "partial_exit_id": partial_exit_id,
+                        "original_order_id": order_id,
+                        "status": "IN_PROGRESS",
+                        "created_time": _now(),
+                    })
+                    lock_acquired = True
+                except DuplicateKeyError:
+                    raise PartialExitError(
+                        "A partial exit is already in progress for this instrument and product. "
+                        "Check its execution record and current broker position before retrying.",
+                        status_code=409,
+                    ) from exc
+            else:
+                raise PartialExitError(
+                    "A partial exit is already in progress or has an unconfirmed broker outcome "
+                    "for this instrument and product. Check its execution record and broker order book "
+                    "before retrying.",
+                    status_code=409,
+                ) from exc
 
     try:
         # The audit record must exist in MongoDB before any broker mutation.
