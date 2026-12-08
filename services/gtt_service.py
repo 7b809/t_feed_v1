@@ -14,6 +14,7 @@ from core.logger import get_logger
 from core.token_service import fetch_access_token
 from repositories.order_repository import OrderRepository, now_iso
 from services.daily_profit_guard_service import assert_new_entries_allowed
+from services.post_placement_details_service import fetch_gtt_order_details
 
 logger = get_logger(__file__)
 GTT_PLACE_URL = "https://api.upstox.com/v3/order/gtt/place"
@@ -283,6 +284,11 @@ def place_gtt_order(
         "lot_size": resolved_lot_size,
         "quantity": quantity,
         "gtt_order_ids": ids,
+        # Immediate official SDK lookup for each accepted GTT ID. Fetch failures
+        # remain visible but do not turn a successful GTT placement into a failure.
+        "gtt_order_details": [
+            fetch_gtt_order_details(str(gtt_id)) for gtt_id in ids if gtt_id
+        ],
         "broker_response": broker_payload,
         "request": payload,
         "existing_positions_closed": {"attempted": False},
