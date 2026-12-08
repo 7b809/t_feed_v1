@@ -429,6 +429,8 @@ async def analysis_updates(websocket: WebSocket, job_id: str) -> None:
             "error": current["error"],
             "message": "Connected to analysis job updates.",
         })
+        if current["status"] in {"COMPLETED", "FAILED"}:
+            return
         while True:
             try:
                 event = await asyncio.wait_for(channel.get(), timeout=20)
