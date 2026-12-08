@@ -731,7 +731,7 @@ class SandboxSupertrendSignalService:
             "the target instrument. "
             "Entry uses the selected instrument's live market price.",
             "",
-            "<i>This is the signal plan. Sandbox placement status is notified separately in the private chat.</i>",
+            "<i>Automatic sandbox execution is limited to the first eligible 1m BUY signal; all other plans are notification-only.</i>",
             *chart_section,
         ])
         return send_isolation_notifications(group_message, private_message)
