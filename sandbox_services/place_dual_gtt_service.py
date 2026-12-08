@@ -661,7 +661,8 @@ def place_dual_gtt_orders(
             "response": serialized_response,
             "gtt_order_ids": placed_gtt_ids,
             "gtt_order_details": gtt_details,
-            "gtt_order_details_status": (
+            "order_details": gtt_details,
+            "order_details_status": (
                 "FETCHED" if gtt_details and all(
                     item.get("status") == "FETCHED" for item in gtt_details
                 ) else "PARTIAL" if any(
