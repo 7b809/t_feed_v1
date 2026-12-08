@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NiftyDailySignalAnalysis",
+  "description": "Daily NIFTY and ATM CE/PE signal summary with next-session conclusion and 5-point condition score.",
+  "type": "object",
+  "required": [
+    "date",
+    "expiry",
+    "nifty_symbol",
+    "nifty_signal",
+    "nifty_price",
+    "nifty_time",
+    "atm_ce_symbol",
+    "atm_ce_signal",
+    "atm_ce_price",
+    "atm_ce_time",
+    "atm_pe_symbol",
+    "atm_pe_signal",
+    "atm_pe_price",
+    "atm_pe_time",
+    "final_conclusion",
+    "condition_score",
+    "score_display"
+  ],
+  "properties": {
+    "date": {
+      "type": "string",
+      "description": "Trading session date in YYYY-MM-DD format."
+    },
+    "expiry": {
+      "type": ["string", "null"],
+      "description": "Active option expiry date in YYYY-MM-DD format, or null if unavailable."
+    },
+    "nifty_symbol": {
+      "type": "string",
+      "description": "Underlying index symbol, e.g. NIFTY."
+    },
+    "nifty_signal": {
+      "type": ["string", "null"],
+      "enum": ["BULLISH", "BEARISH", null],
+      "description": "Latest NIFTY Supertrend signal direction."
+    },
+    "nifty_price": {
+      "type": ["number", "null"],
+      "description": "Latest NIFTY price or confirmed signal price."
+    },
+    "nifty_time": {
+      "type": ["string", "null"],
+      "description": "ISO 8601 timestamp in IST for the NIFTY signal or price."
+    },
+    "atm_ce_symbol": {
+      "type": ["string", "null"],
+      "description": "At-the-money Call option contract symbol."
+    },
+    "atm_ce_signal": {
+      "type": ["string", "null"],
+      "enum": ["BULLISH", "BEARISH", null],
+      "description": "Latest ATM CE Supertrend signal direction."
+    },
+    "atm_ce_price": {
+      "type": ["number", "null"],
+      "description": "Latest ATM CE premium or confirmed signal price."
+    },
+    "atm_ce_time": {
+      "type": ["string", "null"],
+      "description": "ISO 8601 timestamp in IST for the ATM CE signal."
+    },
+    "atm_pe_symbol": {
+      "type": ["string", "null"],
+      "description": "At-the-money Put option contract symbol."
+    },
+    "atm_pe_signal": {
+      "type": ["string", "null"],
+      "enum": ["BULLISH", "BEARISH", null],
+      "description": "Latest ATM PE Superthes/Supertrend signal direction."
+    },
+    "atm_pe_price": {
+      "type": ["number", "null"],
+      "description": "Latest ATM PE premium or confirmed signal price."
+    },
+    "atm_pe_time": {
+      "type": ["string", "null"],
+      "description": "ISO 8601 timestamp in IST for the ATM PE signal."
+    },
+    "final_conclusion": {
+      "type": "string",
+      "description": "Single plain-English sentence stating expected early CE/PE pressure or strength in the next session and any likely afternoon shift."
+    },
+    "condition_score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5,
+      "description": "Number of alignment conditions met out of 5."
+    },
+    "score_display": {
+      "type": "string",
+      "pattern": "^[0-5]/5$",
+      "description": "Formatted score string matching condition_score, such as '4/5'."
+    }
+  },
+  "additionalProperties": false
+}

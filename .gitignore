@@ -18,3 +18,18 @@ logs/
 .DS_Store
 Thumbs.db
 .runtime/
+
+
+# Runtime outputs & session state
+session_state.json
+last_response.json
+last_response.txt
+
+# Live signal input & large dataset/data directories
+input.json
+nifty_analysis_merged.json
+data/
+
+# Python cache
+__pycache__/
+*.py[cod]
