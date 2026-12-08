@@ -4,8 +4,22 @@ Project: Real-Time Trading Signal
 Repository: 7b809/t_feed_v1
 Branch: isolation_v1
 
-Reset Point Commit: 01a81c64d77f801a31cf027de1da910e4aaab54b
+Reset Point Commit: da0817c9a62110890b67b41661ce5e05002d4e24
 Reset Point Visited Count: 1
-Last Visited: 2026-12-05
+Last Visited: 2026-12-08
 
-This file records how many times this production reset point has been revisited. Increment the count on each subsequent rollback to this checkpoint.
+## Current Point / Latest Follow-up
+
+Latest fetched baseline: fix(option-chain): remove duplicate access token parameter
+
+Latest follow-up (2026-12-08):
+- Reviewed the Supertrend signal-plan Telegram notification flow.
+- Confirmed the code builds the detailed private Telegram plan and a shorter group-safe summary.
+- Confirmed isolated/opposite Supertrend WebSocket capture and signal processing are implemented.
+- Confirmed the signal plan is saved in sandbox mode and does not place an order.
+- Runtime Telegram delivery and live WebSocket connectivity for the specific signal still require verification from EC2 logs/status.
+
+## Reset Guidance
+
+Use the Reset Point Commit above as the known-good baseline before applying subsequent project changes.
+The Visited Count is incremented only when this checkpoint is actually revisited through a rollback/reset.
