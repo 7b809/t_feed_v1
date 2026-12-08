@@ -12,15 +12,11 @@ from core.config import (
     INDEX_SIGNAL_AUTO_TRADE_HOUR,
     INDEX_SIGNAL_AUTO_TRADE_MINUTE,
     INDEX_SIGNAL_AUTO_TRADE_SECOND,
-    LATE_SESSION_OPTIONS_REPORT_HOUR,
-    LATE_SESSION_OPTIONS_REPORT_MINUTE,
-    LATE_SESSION_OPTIONS_REPORT_SECOND,
     TIMEZONE,
 )
 from core.logger import get_logger
 from core.telegram_notifier import notify_event
 from services.index_signal_auto_trade_service import run_daily_index_signal_auto_trade
-from services.late_session_options_service import run_late_session_options_report
 
 logger = get_logger(__file__)
 _scheduler: BackgroundScheduler | None = None
@@ -36,18 +32,6 @@ def _run_scheduled_task() -> None:
         )
     except Exception:
         logger.exception("Scheduled index Supertrend task raised unexpectedly")
-
-
-def _run_late_session_report_task() -> None:
-    """Run the second report after the 15:39 candle has closed."""
-    try:
-        result = run_late_session_options_report()
-        logger.info(
-            "Scheduled late-session options report ended | status=%s | date=%s",
-            result.get("status"), result.get("trade_date"),
-        )
-    except Exception:
-        logger.exception("Scheduled late-session options report raised unexpectedly")
 
 
 def start_index_signal_auto_trade_scheduler() -> BackgroundScheduler | None:
@@ -77,22 +61,6 @@ def start_index_signal_auto_trade_scheduler() -> BackgroundScheduler | None:
             coalesce=True,
             misfire_grace_time=10,
         )
-        scheduler.add_job(
-            _run_late_session_report_task,
-            CronTrigger(
-                day_of_week=INDEX_SIGNAL_AUTO_TRADE_DAYS,
-                hour=LATE_SESSION_OPTIONS_REPORT_HOUR,
-                minute=LATE_SESSION_OPTIONS_REPORT_MINUTE,
-                second=LATE_SESSION_OPTIONS_REPORT_SECOND,
-                timezone=tz,
-            ),
-            id="late_session_options_strategy_report",
-            name="Late-Session NIFTY Options Strategy Report",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=10,
-        )
         scheduler.start()
         _scheduler = scheduler
         logger.info(
@@ -103,14 +71,6 @@ def start_index_signal_auto_trade_scheduler() -> BackgroundScheduler | None:
             INDEX_SIGNAL_AUTO_TRADE_SECOND,
             TIMEZONE,
         )
-        logger.info(
-            "Late-session options report scheduled | days=%s | %02d:%02d:%02d %s",
-            INDEX_SIGNAL_AUTO_TRADE_DAYS,
-            LATE_SESSION_OPTIONS_REPORT_HOUR,
-            LATE_SESSION_OPTIONS_REPORT_MINUTE,
-            LATE_SESSION_OPTIONS_REPORT_SECOND,
-            TIMEZONE,
-        )
         notify_event(
             "NIFTY Supertrend auto-trade scheduler started",
             [
@@ -118,7 +78,6 @@ def start_index_signal_auto_trade_scheduler() -> BackgroundScheduler | None:
                 f"{INDEX_SIGNAL_AUTO_TRADE_HOUR:02d}:{INDEX_SIGNAL_AUTO_TRADE_MINUTE:02d}:"
                 f"{INDEX_SIGNAL_AUTO_TRADE_SECOND:02d} {TIMEZONE}",
                 "Order execution additionally requires TRADING_ENABLED=true.",
-                f"Late-session strategy report: {LATE_SESSION_OPTIONS_REPORT_HOUR:02d}:{LATE_SESSION_OPTIONS_REPORT_MINUTE:02d}:{LATE_SESSION_OPTIONS_REPORT_SECOND:02d} {TIMEZONE}.",
             ],
             "STARTUP",
         )
