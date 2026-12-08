@@ -1,8 +1,8 @@
 """Shared helpers for external API routes.
 
-Centralises the conversion of service-layer results and raw exceptions into
-FastAPI ``HTTPException`` responses, using the Upstox error registry to
-surface accurate HTTP statuses, categories, and remediation hints.
+Centralises service-result error handling and sanitizes broker payloads before
+they leave the external API surface. Internal API and persistence payloads are
+not modified.
 """
 
 from __future__ import annotations
@@ -17,6 +17,64 @@ from core.upstox_errors import parse_api_exception
 logger = get_logger(__file__)
 
 _DEFAULT_FAILURE_STATUS = 502  # Bad Gateway for opaque service-level failures
+
+# Broker/account metadata that is not needed by external API consumers.
+_EXTERNAL_PRIVATE_ORDER_FIELDS = {
+    "placed_by",
+    "order_ref_id",
+    "guid",
+    "status_message_raw",
+}
+
+
+def sanitize_external_payload(value: Any) -> Any:
+    """Return a recursively sanitized external response.
+
+    Regular order-detail wrappers are reduced to the stable, frontend-facing
+    fields used by the order UI. Other payload structures (including GTT
+    lifecycle data) retain their shape, with private broker metadata removed.
+    This function only builds a response copy; it never mutates service data.
+    """
+    if isinstance(value, list):
+        return [sanitize_external_payload(item) for item in value]
+
+    if not isinstance(value, dict):
+        return value
+
+    # Flatten the wrapper returned by fetch_order_details() to the compact
+    # contract consumed by external clients.
+    response = value.get("response")
+    data = response.get("data") if isinstance(response, dict) else None
+    if (
+        str(value.get("status") or "").upper() == "FETCHED"
+        and value.get("order_id")
+        and isinstance(data, dict)
+    ):
+        candidates = {
+            "order_id": value.get("order_id") or data.get("order_id"),
+            "status": data.get("status"),
+            "instrument_token": data.get("instrument_token"),
+            "trading_symbol": data.get("trading_symbol") or data.get("tradingsymbol"),
+            "transaction_type": data.get("transaction_type"),
+            "quantity": data.get("quantity"),
+            "average_price": data.get("average_price"),
+            "filled_quantity": data.get("filled_quantity"),
+            "pending_quantity": data.get("pending_quantity"),
+            "status_message": data.get("status_message"),
+            "tag": data.get("tag"),
+        }
+        return {
+            key: sanitize_external_payload(item)
+            for key, item in candidates.items()
+            if item is not None
+        }
+
+    sanitized: dict[str, Any] = {}
+    for key, item in value.items():
+        if str(key).lower() in _EXTERNAL_PRIVATE_ORDER_FIELDS:
+            continue
+        sanitized[key] = sanitize_external_payload(item)
+    return sanitized
 
 
 def _extract_http_status(result: dict[str, Any], default: int = _DEFAULT_FAILURE_STATUS) -> int:
