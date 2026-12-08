@@ -1,7 +1,8 @@
-"""First-confirmed Supertrend signal selection and sandbox trade-plan calculation.
+"""First-confirmed Supertrend signal selection, plan calculation and sandbox handoff.
 
-This module only calculates and archives a proposed plan and sends a Telegram
-notification. It never places orders or manages positions.
+Existing signal selection and price calculations remain unchanged. Only the
+first eligible 1-minute BUY plan is handed to the sandbox order executor;
+tick-driven proxy exits are handled by the dedicated execution service.
 """
 from __future__ import annotations
 

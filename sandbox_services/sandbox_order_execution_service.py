@@ -66,6 +66,21 @@ def _load_json(path: Path):
         return None
 
 
+def _claim_once(path: Path, suffix: str) -> bool:
+    """Cross-process one-shot claim using O_EXCL; claim files are intentionally retained."""
+    claim_path = path.with_suffix(path.suffix + suffix)
+    claim_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(str(claim_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    try:
+        os.write(descriptor, _now().encode("utf-8"))
+    finally:
+        os.close(descriptor)
+    return True
+
+
 def _response_body(response):
     try:
         value = response.json()
@@ -182,6 +197,14 @@ class SandboxOrderExecutionService:
                 _atomic_write(path, document)
                 logger.exception("Sandbox placement blocked by invalid config | tag=%s", tag)
                 _notify_placement(document, execution)
+                return execution
+
+            if not _claim_once(path, ".place.lock"):
+                execution.update({
+                    "placement_state": execution.get("placement_state") or "placement_claim_exists",
+                    "placement_attempted": True,
+                })
+                logger.warning("Sandbox placement suppressed by existing cross-process claim | tag=%s", tag)
                 return execution
 
             payload = {
@@ -346,6 +369,13 @@ def monitor_sandbox_order_tick(record, feed_instrument_key, quote):
             return {"state": "monitoring", "ltp": ltp}
 
         order_id = str(execution["order_id"])
+        # File claim also protects against multiple application processes/workers.
+        if not _claim_once(path, ".exit.lock"):
+            execution["exit_request_attempted"] = True
+            execution["exit_state"] = execution.get("exit_state") or "exit_claim_exists"
+            _atomic_write(path, document)
+            logger.warning("Sandbox exit suppressed by existing cross-process claim | order_id=%s", order_id)
+            return {"state": "exit_already_attempted"}
         # Persist the exit claim before POST; all later ticks become no-ops.
         execution.update({
             "exit_request_attempted": True, "exit_state": "exit_requested",
