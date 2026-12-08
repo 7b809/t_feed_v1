@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import urllib.parse
 import urllib.request
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+logger = logging.getLogger("signal_analysis.telegram")
 
 
 def _load_dotenv() -> None:
@@ -65,6 +67,7 @@ def send_telegram_message(
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return bool(json.loads(response.read().decode("utf-8")).get("ok"))
     except Exception:
+        logger.exception("Telegram delivery failed")
         return False
 
 

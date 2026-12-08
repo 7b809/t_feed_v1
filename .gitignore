@@ -36,3 +36,6 @@ __pycache__/
 
 # Retained lifecycle/update log archives
 meta_data/logs_backup/
+
+# Runtime process identifiers
+*.pid
