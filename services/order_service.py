@@ -29,6 +29,7 @@ from repositories.order_repository import OrderRepository, now_iso
 from services.daily_profit_guard_service import DailyProfitGuardError, assert_new_entries_allowed
 from services.upstox_order_api import UpstoxOrderAPIError, submit_exit_positions
 from services.post_placement_details_service import fetch_order_details
+from sandbox_services.lot_size_resolver import resolve_lot_size, SYMBOL_LOT_SIZE_MAP
 
 logger = get_logger(__file__)
 
@@ -668,14 +669,39 @@ class OrderService:
         confirmation_timeout_seconds: float = 3.0,
         confirmation_poll_seconds: float = 0.5,
     ) -> dict:
-        """Place a V3 order. Defaults are BUY, 65 units, MARKET and Intraday."""
+        """Place a V3 order using either absolute quantity or a number of lots."""
+        order_quantity = int(request.quantity or DEFAULT_ORDER_QUANTITY)
+        resolved_lot_size = None
+        resolved_symbol = request.symbol
+        if request.lot is not None:
+            clean_token = request.instrument_token.strip()
+            if not resolved_symbol and request.trading_symbol:
+                candidate = request.trading_symbol.upper().strip()
+                for known_symbol in sorted(SYMBOL_LOT_SIZE_MAP, key=len, reverse=True):
+                    if candidate.startswith(known_symbol):
+                        resolved_symbol = known_symbol
+                        break
+            resolved_lot_size = (
+                int(request.lot_size_override)
+                if request.lot_size_override is not None
+                else resolve_lot_size(clean_token, symbol=resolved_symbol, strict=False)
+            )
+            if resolved_lot_size < 1:
+                raise OrderServiceError(f"Resolved lot size must be positive; got {resolved_lot_size}.")
+            order_quantity = int(request.lot) * resolved_lot_size
+
         payload = request.model_dump()
+        payload.update({
+            "resolved_quantity": order_quantity,
+            "resolved_lot_size": resolved_lot_size,
+            "resolved_symbol": resolved_symbol,
+        })
         entry = self._new_entry(
             "ORDER",
             instrument_token=request.instrument_token,
             trading_symbol=request.trading_symbol,
             segment=request.segment,
-            quantity=request.quantity or DEFAULT_ORDER_QUANTITY,
+            quantity=order_quantity,
             transaction_type=request.transaction_type or "BUY",
             product=request.product or DEFAULT_PRODUCT,
             order_type=request.order_type or "MARKET",
@@ -720,7 +746,7 @@ class OrderService:
                 "Order blocked — trading disabled",
                 [
                     f"Instrument: {request.trading_symbol or request.instrument_token}",
-                    f"Quantity: {request.quantity}",
+                    f"Quantity: {order_quantity}",
                     f"Reason: {blocked_msg}",
                 ],
                 "WARNING",
@@ -756,7 +782,7 @@ class OrderService:
         try:
             order_v3, _ = self._clients()
             body = upstox_client.PlaceOrderV3Request(
-                quantity=request.quantity,
+                quantity=order_quantity,
                 product=request.product,
                 validity=request.validity,
                 price=request.price if request.order_type != "MARKET" else 0,
@@ -808,14 +834,14 @@ class OrderService:
                 "Upstox order accepted | ids=%s | side=%s | qty=%s | instrument=%s",
                 ids,
                 request.transaction_type,
-                request.quantity,
+                order_quantity,
                 request.instrument_token,
             )
             notify_event(
                 "Order placed",
                 [
                     f"Symbol: {request.trading_symbol or request.instrument_token}",
-                    f"Side: {request.transaction_type} | Qty: {request.quantity}",
+                    f"Side: {request.transaction_type} | Qty: {order_quantity}",
                     f"Type: {request.order_type} | Product: {request.product}",
                     "Order ID(s): " + ", ".join(ids),
                     "Mode: " + ("Sandbox" if UPSTOX_SANDBOX else "Live"),
@@ -906,7 +932,7 @@ class OrderService:
                 "Order placement failed",
                 [
                     f"Symbol: {request.trading_symbol or request.instrument_token}",
-                    f"Quantity: {request.quantity}",
+                    f"Quantity: {order_quantity}",
                     f"Error: {summary_err}",
                 ],
                 "ERROR",
