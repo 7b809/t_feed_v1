@@ -11,7 +11,7 @@ from typing import Any
 import upstox_client
 from upstox_client.rest import ApiException
 
-from core.config import UPSTOX_SANDBOX
+from core.config import UPSTOX_HTTP_TIMEOUT_SECONDS, UPSTOX_SANDBOX
 from core.token_service import fetch_access_token
 
 
@@ -44,21 +44,33 @@ def _plain(value: Any) -> Any:
 def _new_client() -> upstox_client.ApiClient:
     configuration = upstox_client.Configuration(sandbox=UPSTOX_SANDBOX)
     configuration.access_token = fetch_access_token()
-    return upstox_client.ApiClient(configuration)
+    client = upstox_client.ApiClient(configuration)
+    if hasattr(client, "rest_client") and hasattr(client.rest_client, "pool_manager"):
+        client.rest_client.pool_manager.connection_pool_kw["timeout"] = (
+            UPSTOX_HTTP_TIMEOUT_SECONDS
+        )
+    return client
 
 
 def _failure(order_id: str, exc: Exception) -> dict[str, Any]:
-    result: dict[str, Any] = {
+    if isinstance(exc, ApiException):
+        body = getattr(exc, "body", None)
+        if isinstance(body, bytes):
+            body = body.decode("utf-8", errors="replace")
+        result: dict[str, Any] = {
+            "status": "FETCH_FAILED",
+            "order_id": order_id,
+            "error": getattr(exc, "reason", None) or "Upstox details request failed.",
+            "http_status": getattr(exc, "status", None),
+        }
+        if body:
+            result["broker_error"] = str(body)
+        return result
+    return {
         "status": "FETCH_FAILED",
         "order_id": order_id,
         "error": str(exc),
     }
-    if isinstance(exc, ApiException):
-        result["http_status"] = getattr(exc, "status", None)
-        body = getattr(exc, "body", None)
-        if body:
-            result["broker_error"] = str(body)
-    return result
 
 
 def fetch_order_details(order_id: str) -> dict[str, Any]:
