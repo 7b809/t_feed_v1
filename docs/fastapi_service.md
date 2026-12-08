@@ -113,3 +113,6 @@ Telegram notifications are optional. Missing configuration or Telegram delivery 
 ### Update workflow safety
 
 The updater defaults to branch snapshot_v1. To intentionally update another branch, set UPDATE_BRANCH. It refuses to proceed when the working tree has tracked or untracked changes. Log archives are stored under meta_data/logs_backup/, which is Git-ignored. The FastAPI queue still requires exactly one Uvicorn worker.
+
+
+Update-flow Telegram messages are gated by UPDATE_DEBUG_MODE (default false) to avoid routine notification noise. Set UPDATE_DEBUG_MODE=true in the environment for detailed update start/completion/failure notifications. Start/stop and API lifecycle notifications remain controlled by TELEGRAM_ENABLED and the Telegram bot/chat configuration.

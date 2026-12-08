@@ -21,6 +21,7 @@ LOGS_DIR = PROJECT_DIR / "logs"
 BACKUP_DIR = PROJECT_DIR / "meta_data" / "logs_backup"
 TIMEZONE = ZoneInfo("Asia/Kolkata")
 logger = None
+DEBUG_MODE = os.getenv("UPDATE_DEBUG_MODE", "false").strip().lower() == "true"
 
 ACTIONS = [
     "Preflight checks: repository, branch, scripts, Python and requirements",
@@ -43,6 +44,8 @@ def setup_logger():
 
 
 def telegram(title: str, message: str, level: str = "INFO") -> None:
+    if not DEBUG_MODE:
+        return
     try:
         from core.telegram_notifier import notify
         notify(title, message, level)
