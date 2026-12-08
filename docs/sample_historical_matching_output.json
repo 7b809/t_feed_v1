@@ -1,0 +1,19 @@
+{
+  "_sample_notice": "SYNTHETIC DUMMY DATA ONLY — illustrative output shape",
+  "current_status": "NIFTY is bullish while the sample call signal is bearish and the sample put signal is bullish.",
+  "matching_past_dates": [
+    {
+      "date": "2026-01-14",
+      "time": "14:40",
+      "what_happened_that_day": "The synthetic index and option signals showed a similar mixed directional setup.",
+      "what_happened_next_day": "The next synthetic record retained opposing call and put signal directions."
+    }
+  ],
+  "pattern_summary": "Only one synthetic match is shown. This is insufficient evidence to establish a recurring pattern.",
+  "final_decision": {
+    "bias": "SIDEWAYS / CAUTION",
+    "confidence": "LOW",
+    "simple_reason": "The example has too few synthetic observations to support a strong directional conclusion.",
+    "next_session_expectation": "Wait for fresh index and option confirmation before drawing a next-session conclusion."
+  }
+}

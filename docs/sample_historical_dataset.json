@@ -1,0 +1,41 @@
+{
+  "_sample_notice": "SYNTHETIC DUMMY DATA ONLY — illustrative nested structure inferred from modified_prompt.txt; verify against real data",
+  "records": [
+    {
+      "date": "2026-01-14",
+      "analysis": {
+        "CE": {
+          "contract": "NIFTY_SAMPLE_CE",
+          "last_3_days_signals": [
+            {"date": "2026-01-14", "time": "14:40", "signal": "BEARISH", "price": 180.0},
+            {"date": "2026-01-13", "time": "14:42", "signal": "BULLISH", "price": 176.5}
+          ]
+        },
+        "PE": {
+          "contract": "NIFTY_SAMPLE_PE",
+          "last_3_days_signals": [
+            {"date": "2026-01-14", "time": "14:40", "signal": "BULLISH", "price": 158.0},
+            {"date": "2026-01-13", "time": "14:42", "signal": "BEARISH", "price": 154.25}
+          ]
+        }
+      }
+    },
+    {
+      "date": "2026-01-15",
+      "analysis": {
+        "CE": {
+          "contract": "NIFTY_SAMPLE_CE",
+          "last_3_days_signals": [
+            {"date": "2026-01-15", "time": "14:48", "signal": "BEARISH", "price": 185.25}
+          ]
+        },
+        "PE": {
+          "contract": "NIFTY_SAMPLE_PE",
+          "last_3_days_signals": [
+            {"date": "2026-01-15", "time": "14:48", "signal": "BULLISH", "price": 162.75}
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "_sample_notice": "SYNTHETIC DUMMY DATA ONLY — illustrative output, not a forecast",
+  "date": "2026-01-15",
+  "expiry": "2026-01-15",
+  "nifty_symbol": "NIFTY",
+  "nifty_signal": "BULLISH",
+  "nifty_price": 25125.5,
+  "nifty_time": "2026-01-15T14:35:00+05:30",
+  "atm_ce_symbol": "NIFTY_SAMPLE_CE",
+  "atm_ce_signal": "BEARISH",
+  "atm_ce_price": 185.25,
+  "atm_ce_time": "2026-01-15T14:48:00+05:30",
+  "atm_pe_symbol": "NIFTY_SAMPLE_PE",
+  "atm_pe_signal": "BULLISH",
+  "atm_pe_price": 162.75,
+  "atm_pe_time": "2026-01-15T14:48:00+05:30",
+  "final_conclusion": "The next session may show mixed option pressure, so wait for fresh confirmation before assuming continuation.",
+  "condition_score": 3,
+  "score_display": "3/5"
+}
