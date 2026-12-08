@@ -41,6 +41,12 @@ class OrderIdsRequest(BaseModel):
     order_ids: list[str] = Field(min_length=1, max_length=50)
 
 
+class PartialExitRequest(BaseModel):
+    """Request a partial exit by original Upstox order ID and number of lots."""
+    order_id: str = Field(min_length=1, max_length=100)
+    lots_to_exit: int = Field(ge=1, le=1000)
+
+
 class ExitAllRequest(BaseModel):
     tag: str | None = Field(default=None, max_length=40)
     segment: str | None = Field(default=None, max_length=20)
