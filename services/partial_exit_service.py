@@ -89,8 +89,11 @@ def _get_original_order(order_api, order_id: str) -> dict:
         ) from exc
     if not details.get("instrument_token") or not details.get("product"):
         raise PartialExitError("Original order details do not contain instrument_token and product.")
-    if str(details.get("status") or "").lower() in {"rejected", "cancelled", "expired", "failed"}:
-        raise PartialExitError("The original order is not an eligible filled order.")
+    original_status = str(details.get("status") or "").lower()
+    if original_status not in {"complete", "cancelled_partially"} or int(details.get("pending_quantity") or 0) > 0:
+        raise PartialExitError(
+            "The original order must be fully executed or have its unfilled remainder cancelled before a partial exit."
+        )
     if int(details.get("filled_quantity") or 0) <= 0:
         raise PartialExitError("The original order has no filled quantity to exit.")
     return details
@@ -124,6 +127,47 @@ def _find_position(rows: list[dict], instrument_token: str, product: str) -> dic
             "Could not identify exactly one current position for the original order's instrument and product."
         )
     return matches[0]
+
+
+def _pending_exit_quantity(order_api, instrument_token: str, product: str, exit_side: str) -> int:
+    """Reserve quantity already committed to open opposite-side broker orders."""
+    try:
+        response = _plain(order_api.get_order_book("2.0"))
+    except Exception as exc:
+        logger.exception("Could not inspect broker order book before partial exit")
+        raise PartialExitError(
+            "Could not check for existing pending orders. No partial exit was placed.",
+            status_code=502,
+        ) from exc
+    if not isinstance(response, dict) or str(response.get("status") or "").lower() != "success":
+        raise PartialExitError("Upstox returned an invalid order-book response.", status_code=502)
+    rows = response.get("data")
+    if not isinstance(rows, list):
+        raise PartialExitError("Upstox order book did not contain an order list.", status_code=502)
+    pending_total = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if unquote(str(row.get("instrument_token") or "")).strip() != instrument_token:
+            continue
+        if str(row.get("product") or "").upper() != product:
+            continue
+        if str(row.get("transaction_type") or "").upper() != exit_side:
+            continue
+        status = str(row.get("status") or "").lower()
+        if status in _TERMINAL:
+            continue
+        try:
+            pending = int(row.get("pending_quantity") or 0)
+        except (TypeError, ValueError):
+            pending = 0
+        if pending <= 0:
+            try:
+                pending = max(0, int(row.get("quantity") or 0) - int(row.get("filled_quantity") or 0))
+            except (TypeError, ValueError):
+                pending = 0
+        pending_total += pending
+    return pending_total
 
 
 def _prior_filled_exits(audit, original_order_id: str) -> int:
@@ -242,19 +286,22 @@ def execute_partial_exit(request: PartialExitRequest) -> dict:
                 f"Requested exit quantity {exit_quantity} exceeds the original order's "
                 f"unexited filled quantity {remaining_from_original}."
             )
-        if exit_quantity > available_position:
+        transaction_type = "SELL" if net_quantity > 0 else "BUY"
+        if transaction_type == original_side:
+            raise PartialExitError("Calculated exit side is inconsistent with the current position.")
+        pending_exit_quantity = _pending_exit_quantity(
+            order_api, instrument_token, product, transaction_type
+        )
+        available_after_pending = max(0, available_position - pending_exit_quantity)
+        if exit_quantity > available_after_pending:
             raise PartialExitError(
-                f"Requested exit quantity {exit_quantity} exceeds current open position "
-                f"{available_position}."
+                f"Requested exit quantity {exit_quantity} exceeds available position "
+                f"{available_after_pending} after reserving {pending_exit_quantity} units in pending exit orders."
             )
         if available_position % lot_size:
             raise PartialExitError(
                 f"Current net position {available_position} is not aligned to lot size {lot_size}."
             )
-
-        transaction_type = "SELL" if net_quantity > 0 else "BUY"
-        if transaction_type == original_side:
-            raise PartialExitError("Calculated exit side is inconsistent with the current position.")
 
         audit.update_one(
             {"_id": partial_exit_id},
@@ -405,12 +452,17 @@ def execute_partial_exit(request: PartialExitRequest) -> dict:
                 "The instrument lock was retained; do not retry until broker reconciliation.",
                 status_code=502,
             ) from exc
-    except PartialExitError:
+    except PartialExitError as exc:
         # Validation failures before submission are safe to unlock. Unknown broker
         # outcomes explicitly retain the lock and set broker_request_sent=True.
-        if lock_acquired and not broker_request_sent:
-            locks.delete_one({"_id": lock_id, "partial_exit_id": partial_exit_id})
-            lock_acquired = False
+        if not broker_request_sent:
+            audit.update_one(
+                {"_id": partial_exit_id},
+                {"$set": {"status": "PRE_SUBMISSION_FAILED", "error": str(exc), "last_modified_time": _now()}},
+            )
+            if lock_acquired:
+                locks.delete_one({"_id": lock_id, "partial_exit_id": partial_exit_id})
+                lock_acquired = False
         raise
     except Exception as exc:
         if lock_acquired and not broker_request_sent:
