@@ -73,6 +73,7 @@ from core.config import (
 )
 from core.logger import get_logger
 from core.token_service import fetch_access_token
+from services.post_placement_details_service import fetch_gtt_order_details
 
 # Shared resolver — Tier 1 (master) → Tier 2 (symbol) → Tier 3 (exchange)
 # Re-exports SYMBOL_LOT_SIZE_MAP / EXCHANGE_DEFAULT_LOT_MAP for backwards compat.
@@ -606,6 +607,13 @@ def place_dual_gtt_orders(
         try:
             api_response = order_api.place_gtt_order(body=body)
             serialized_response = _serialize_sdk_object(api_response)
+            gtt_data = serialized_response.get("data") if isinstance(serialized_response, dict) else None
+            gtt_data = gtt_data if isinstance(gtt_data, dict) else {}
+            placed_gtt_ids = gtt_data.get("gtt_order_ids") or []
+            if not placed_gtt_ids and gtt_data.get("gtt_order_id"):
+                placed_gtt_ids = [gtt_data["gtt_order_id"]]
+            placed_gtt_ids = [str(value) for value in placed_gtt_ids if value]
+            gtt_details = [fetch_gtt_order_details(gtt_id) for gtt_id in placed_gtt_ids]
 
             logger.info(
                 f"[{group_id}] Order #{idx + 1} placed | token={clean_token} | "
@@ -651,6 +659,15 @@ def place_dual_gtt_orders(
             "step": STEP_ORDER,
             "request": serialized_request,
             "response": serialized_response,
+            "gtt_order_ids": placed_gtt_ids,
+            "gtt_order_details": gtt_details,
+            "gtt_order_details_status": (
+                "FETCHED" if gtt_details and all(
+                    item.get("status") == "FETCHED" for item in gtt_details
+                ) else "PARTIAL" if any(
+                    item.get("status") == "FETCHED" for item in gtt_details
+                ) else "UNAVAILABLE"
+            ),
         }
         try:
             _persist_dual_orders_to_daily_doc(
