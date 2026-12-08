@@ -29,6 +29,7 @@ from sandbox_services.option_contract_service import (
 )
 from sandbox_services.place_order_service import place_order as place_order_service
 from services.daily_profit_guard_service import DailyProfitGuardError, assert_new_entries_allowed
+from services.order_service import _compact_place_order_response
 
 logger = get_logger(__file__)
 
@@ -262,6 +263,89 @@ def _aggregate_failure(placement_results: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
+def _compact_budget_option_response(
+    response: dict[str, Any],
+    *,
+    requested_lots: int,
+) -> dict[str, Any]:
+    """Return selected instruments and compact broker outcomes without chain-wide payloads."""
+    contract_fields = (
+        "instrument_key", "instrument_type", "trading_symbol", "expiry",
+        "strike_price", "moneyness", "strike_offset", "ltp", "lot_size",
+        "premium_per_unit", "premium_per_lot", "premium_total",
+        "required_margin", "margin_basis",
+    )
+    selected_source = response.get("selected_contracts") or []
+    selected_instruments = [
+        {key: contract[key] for key in contract_fields if key in contract}
+        for contract in selected_source if isinstance(contract, dict)
+    ]
+    keep_fields = (
+        "status", "mode", "underlying_key", "underlying_symbol", "underlying_ltp",
+        "expiry_requested", "expiry_keyword", "expiry_used", "option_type",
+        "execution_settings", "budget_range", "matching_contracts_count",
+        "selected_contracts_count", "max_orders", "contracts_missing_ltp_count",
+        "invalid_contract_rows", "margin_summary", "successful_orders",
+        "failed_orders", "daily_profit_guard", "step", "error", "note",
+    )
+    compact = {key: response[key] for key in keep_fields if key in response}
+    compact["selected_instruments"] = selected_instruments
+    compact["selected_instrument"] = selected_instruments[0] if selected_instruments else None
+    compact["selected_instrument_key"] = (
+        selected_instruments[0].get("instrument_key") if selected_instruments else None
+    )
+
+    compact_placements: list[dict[str, Any]] = []
+    for item in response.get("placement_results") or []:
+        if not isinstance(item, dict):
+            continue
+        row = {
+            key: item[key]
+            for key in (
+                "sequence", "instrument_key", "trading_symbol", "option_type",
+                "strike_price", "selected_ltp", "required_margin", "status",
+                "step", "error",
+            )
+            if key in item
+        }
+        raw_order = item.get("order_response")
+        if isinstance(raw_order, dict):
+            if str(raw_order.get("status") or "").upper() == "SUCCESS":
+                context = raw_order.get("context")
+                context = context if isinstance(context, dict) else {}
+                normalized = {
+                    "order_ids": context.get("order_ids") or [],
+                    "order_details": context.get("order_details") or [],
+                    "quantity_mode": "LOTS",
+                    "requested_lots": requested_lots,
+                    "resolved_lot_size": context.get("lot_size"),
+                    "quantity": context.get("quantity"),
+                }
+                compact_order = _compact_place_order_response(normalized)
+                if raw_order.get("persistence_warning"):
+                    compact_order["persistence_warning"] = raw_order["persistence_warning"]
+                row["placement_status"] = compact_order["placement_status"]
+                row["execution_status"] = compact_order["execution_status"]
+                row["order_response"] = compact_order
+            else:
+                row["placement_status"] = "NOT_ACCEPTED"
+                row["execution_status"] = "NOT_SUBMITTED"
+                row["order_response"] = {
+                    "status": "failed",
+                    "placement_status": "NOT_ACCEPTED",
+                    "execution_status": "NOT_SUBMITTED",
+                    "step": raw_order.get("step"),
+                    "error": raw_order.get("error"),
+                }
+        elif str(item.get("status") or "").upper() == "BLOCKED":
+            row["placement_status"] = "BLOCKED"
+            row["execution_status"] = "NOT_SUBMITTED"
+        compact_placements.append(row)
+
+    compact["placement_results"] = compact_placements
+    return compact
+
+
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
@@ -284,6 +368,7 @@ def place_option_orders_by_budget(
     tag: Optional[str] = None,
     slice_order: bool = True,
     strict_lot_size: bool = True,
+    verbose: bool = False,
 ) -> dict[str, Any]:
     try:
         clean_key = normalize_underlying_key(underlying_key)
@@ -551,7 +636,7 @@ def place_option_orders_by_budget(
     }
 
     if not execute or not selected:
-        return response
+        return response if verbose else _compact_budget_option_response(response, requested_lots=lot)
 
     placement_results: list[dict[str, Any]] = []
     successful = 0
@@ -706,4 +791,4 @@ def place_option_orders_by_budget(
             "option_type": side,
             "daily_profit_guard": guard_failure,
         }
-    return response
+    return response if verbose else _compact_budget_option_response(response, requested_lots=lot)
