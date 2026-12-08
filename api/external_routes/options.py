@@ -106,6 +106,7 @@ class BudgetOptionOrdersRequest(BaseModel):
     tag: Optional[str] = Field(default=None, max_length=20)
     slice_order: bool = True
     strict_lot_size: bool = Field(default=True, description="Require a valid lot size; contract metadata is preferred.")
+    verbose: bool = Field(default=False, description="Return the complete legacy budget-option response when true; otherwise return a compact execution summary.")
 
     @field_validator("budget_max")
     @classmethod
@@ -197,6 +198,7 @@ def external_place_option_orders_by_budget(body: BudgetOptionOrdersRequest):
             tag=body.tag,
             slice_order=body.slice_order,
             strict_lot_size=body.strict_lot_size,
+            verbose=body.verbose,
         )
         raise_from_service_result(
             result,
