@@ -236,6 +236,123 @@ def _format_success_response(response: Any, *, default_status: int = 200) -> dic
     return formatted
 
 
+
+def _extract_broker_order_record(order_detail: dict[str, Any]) -> dict[str, Any]:
+    """Extract the broker's order record from the post-placement SDK envelope."""
+    if not isinstance(order_detail, dict) or order_detail.get("status") != "FETCHED":
+        return {}
+
+    response = order_detail.get("response")
+
+    def find_record(value: Any) -> dict[str, Any]:
+        if isinstance(value, list):
+            for item in value:
+                found = find_record(item)
+                if found:
+                    return found
+            return {}
+        if not isinstance(value, dict):
+            return {}
+
+        order_fields = {
+            "order_id", "instrument_token", "trading_symbol", "quantity",
+            "filled_quantity", "pending_quantity", "average_price",
+            "status_message", "status_message_raw",
+        }
+        if "status" in value and any(key in value for key in order_fields):
+            return value
+
+        # Prefer known SDK envelope keys before searching other nested objects.
+        for key in ("data", "order", "result", "orders"):
+            if key in value:
+                found = find_record(value[key])
+                if found:
+                    return found
+        for nested in value.values():
+            if isinstance(nested, (dict, list)):
+                found = find_record(nested)
+                if found:
+                    return found
+        return {}
+
+    plain_response = _plain(response)
+    return find_record(plain_response)
+
+
+def _compact_place_order_response(result: dict[str, Any]) -> dict[str, Any]:
+    """Build the default compact response while retaining execution evidence."""
+    compact_details: list[dict[str, Any]] = []
+    for item in result.get("order_details") or []:
+        broker = _extract_broker_order_record(item)
+        broker_status = str(broker.get("status") or "unknown").strip().lower()
+        detail: dict[str, Any] = {
+            "order_id": str(
+                broker.get("order_id") or item.get("order_id") or ""
+            ),
+            "status": broker_status,
+        }
+        for key in (
+            "instrument_token",
+            "trading_symbol",
+            "transaction_type",
+            "quantity",
+            "average_price",
+            "filled_quantity",
+            "pending_quantity",
+        ):
+            if key in broker:
+                detail[key] = broker[key]
+
+        rejection_reason = (
+            broker.get("status_message")
+            or broker.get("status_message_raw")
+            or item.get("error")
+        )
+        if rejection_reason and broker_status in {
+            "rejected", "failed", "failed_partially"
+        }:
+            detail["rejection_reason"] = str(rejection_reason)
+        compact_details.append(detail)
+
+    statuses = [item["status"] for item in compact_details]
+    filled_total = sum(
+        int(item.get("filled_quantity") or 0) for item in compact_details
+    )
+    if any(status in {"rejected", "failed", "failed_partially"} for status in statuses):
+        execution_status = "PARTIALLY_FILLED" if filled_total > 0 else "REJECTED"
+    elif any(status in {"partially_filled", "partial"} for status in statuses):
+        execution_status = "PARTIALLY_FILLED"
+    elif statuses and all(status in {"complete", "filled"} for status in statuses):
+        execution_status = "FILLED"
+    elif any(status in {"cancelled", "cancelled_partially"} for status in statuses):
+        execution_status = "CANCELLED"
+    elif any(status == "expired" for status in statuses):
+        execution_status = "EXPIRED"
+    elif any(status in {"open", "pending", "validation_pending", "trigger_pending"} for status in statuses):
+        execution_status = "OPEN"
+    else:
+        execution_status = "UNKNOWN"
+
+    compact: dict[str, Any] = {
+        "status": "placed",
+        "placement_status": "ACCEPTED",
+        "execution_status": execution_status,
+        "order_ids": list(result.get("order_ids") or []),
+        "order_details": compact_details,
+    }
+    for key in (
+        "quantity_mode",
+        "requested_lots",
+        "resolved_lot_size",
+        "quantity",
+        "sandbox",
+        "persistence",
+    ):
+        if key in result:
+            compact[key] = result[key]
+    return compact
+
+
 def _is_insufficient_funds_message(text: str | None) -> bool:
     """Detect margin/funds rejection text from RMS/exchange/broker messages."""
     lowered = (text or "").lower()
@@ -909,7 +1026,10 @@ class OrderService:
                     for item in rejected_orders
                     if item.get("failure_reason")
                 ]
-            return result
+            # The full historical payload remains available with verbose=true.
+            # The compact default keeps placement acceptance separate from the
+            # broker's eventual execution outcome.
+            return result if request.verbose else _compact_place_order_response(result)
         except TradingDisabledError:
             raise
         except Exception as exc:
