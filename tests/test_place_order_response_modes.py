@@ -117,6 +117,31 @@ def test_compact_response_reports_open_and_filled_execution_states():
     assert _compact_place_order_response(filled_result)["execution_status"] == "FILLED"
 
 
+def test_compact_response_accepts_flattened_order_detail_records():
+    result = {
+        "order_ids": ["flat-id"],
+        "order_details": [
+            {
+                "order_id": "flat-id",
+                "status": "rejected",
+                "instrument_token": "NSE_FO|42760",
+                "trading_symbol": "NIFTY26D0825950CE",
+                "transaction_type": "BUY",
+                "quantity": 130,
+                "average_price": 0.0,
+                "filled_quantity": 0,
+                "pending_quantity": 0,
+                "status_message": "Insufficient funds",
+            }
+        ],
+    }
+
+    compact = _compact_place_order_response(result)
+
+    assert compact["execution_status"] == "REJECTED"
+    assert compact["order_details"][0]["rejection_reason"] == "Insufficient funds"
+
+
 def test_compact_response_uses_unknown_when_details_cannot_be_fetched():
     result = {
         "order_ids": ["not-fetched"],
