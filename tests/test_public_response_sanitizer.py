@@ -110,7 +110,7 @@ def _run_response_middleware(path: str, payload: dict):
         async def call_next(_request):
             return StreamingResponse(body_iterator(), media_type="application/json")
 
-        return await sanitize_external_api_responses(request, call_next)
+        return await sanitize_public_json_responses(request, call_next)
 
     return asyncio.run(run())
 
