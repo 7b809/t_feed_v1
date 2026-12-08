@@ -297,7 +297,16 @@ def test_same_confirmation_time_uses_first_websocket_arrival(tmp_path, monkeypat
         ltp_provider=lambda key: {"ltp": 120.0, "stale": False},
     )
     assert result["state"] == "processed"
-    assert result["target_instrument_key"] == "NSE_FO|222"
+    # The first eligible signal came from the opposite snapshot and was BUY;
+    # the strategy still selects the isolated leg for a bullish signal.
+    assert result["target_instrument_key"] == "NSE_FO|111"
+    saved_path = (
+        tmp_path / "sandbox_services" / "20261127"
+        / "2026-11-27__NSE_FO_111_1m.json"
+    )
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved["signal_source"]["leg_role"] == "opposite"
+    assert saved["target"]["leg_role"] == "isolated"
 
 
 def test_only_signals_from_before_isolation_minute_are_waiting(tmp_path):

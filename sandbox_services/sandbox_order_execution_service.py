@@ -169,12 +169,13 @@ class SandboxOrderExecutionService:
             execution = document.setdefault("execution", {})
             signal = document.get("first_signal") or {}
             interval = str(document.get("interval") or "").strip().lower()
-            if interval != "1m" or str(signal.get("signal") or "").strip().lower() != "buy":
+            signal_direction = str(signal.get("signal") or "").strip().lower()
+            if interval != "1m" or signal_direction not in {"buy", "sell"}:
                 execution.update({
                     "mode": "sandbox_only",
                     "order_placed": False,
                     "placement_state": "not_eligible",
-                    "error": "Automatic sandbox orders are restricted to the first eligible 1m BUY signal.",
+                    "error": "Automatic sandbox orders are restricted to the first eligible 1m BUY or SELL signal.",
                 })
                 _atomic_write(path, document)
                 logger.info("Sandbox placement skipped for non-eligible signal | interval=%s | signal=%s",

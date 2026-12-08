@@ -101,19 +101,42 @@ def test_execute_false_is_preview_only(tmp_path,monkeypatch):
     assert result["placement_state"]=="preview_only"
 
 
-def test_non_1m_or_sell_signal_cannot_place_order(tmp_path, monkeypatch):
+def test_non_1m_is_rejected_but_1m_sell_places_opposite_option(tmp_path, monkeypatch):
     _config(monkeypatch)
     calls = []
-    monkeypatch.setattr(module.requests, "post", lambda *a, **k: calls.append(1))
-    plan = _plan()
-    plan["interval"] = "15m"
-    result = SandboxOrderExecutionService(tmp_path).place_for_plan(plan, tmp_path / "15m.json")
-    assert result["placement_state"] == "not_eligible"
-    plan = _plan()
-    plan["first_signal"]["signal"] = "sell"
-    result = SandboxOrderExecutionService(tmp_path).place_for_plan(plan, tmp_path / "sell.json")
-    assert result["placement_state"] == "not_eligible"
-    assert calls == []
+
+    def place(url, **kwargs):
+        calls.append((url, kwargs["json"]))
+        return _response({
+            "order_id": "261208000495401",
+            "status": "placed",
+            "placement_status": "ACCEPTED",
+        })
+
+    monkeypatch.setattr(module.requests, "post", place)
+    service = SandboxOrderExecutionService(tmp_path)
+
+    non_1m = _plan()
+    non_1m["interval"] = "15m"
+    skipped = service.place_for_plan(non_1m, tmp_path / "15m.json")
+    assert skipped["placement_state"] == "not_eligible"
+
+    bearish = _plan()
+    bearish["first_signal"]["signal"] = "sell"
+    bearish["target"].update({
+        "instrument_key": "NSE_FO|42761",
+        "trading_symbol": "NIFTY26D0827800PE",
+        "option_type": "PE",
+        "leg_role": "opposite",
+    })
+    placed = service.place_for_plan(bearish, tmp_path / "sell.json")
+
+    assert placed["order_placed"] is True
+    assert placed["placement_state"] == "accepted"
+    assert placed["option_type"] == "PE"
+    assert len(calls) == 1
+    assert calls[0][1]["option_type"] == "PE"
+    assert calls[0][1]["execute"] is True
 
 
 def test_exit_network_error_is_not_retried_on_next_tick(tmp_path, monkeypatch):

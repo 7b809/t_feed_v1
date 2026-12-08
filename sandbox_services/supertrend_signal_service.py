@@ -1,8 +1,8 @@
 """First-confirmed Supertrend signal selection, plan calculation and sandbox handoff.
 
-Existing signal selection and price calculations remain unchanged. Only the
-first eligible 1-minute BUY plan is handed to the sandbox order executor;
-tick-driven proxy exits are handled by the dedicated execution service.
+Existing signal selection and price calculations remain unchanged. The
+first eligible 1-minute BUY or SELL plan is handed to the sandbox order
+executor; tick-driven proxy exits are handled by the dedicated execution service.
 """
 from __future__ import annotations
 
@@ -321,9 +321,10 @@ class SandboxSupertrendSignalService:
                 })
 
             source_role = first_signal["source_leg_role"]
-            target_role = source_role if first_signal["signal"] == "buy" else (
-                "opposite" if source_role == "isolated" else "isolated"
-            )
+            # The isolation strategy always buys the isolated leg for BUY
+            # signals and the opposite leg for SELL signals, regardless of
+            # which leg's snapshot produced the first eligible confirmation.
+            target_role = "isolated" if first_signal["signal"] == "buy" else "opposite"
             target_leg = dict(legs[target_role])
             target_key = target_leg["instrument_key"]
 
@@ -400,7 +401,7 @@ class SandboxSupertrendSignalService:
                 "calculation": plan,
                 "decision": {
                     "rule": (
-                        "BUY signal targets the instrument that generated the signal; "
+                        "BUY signal targets the isolated leg; "
                         "SELL signal targets the opposite leg."
                     ),
                     "reason": plan["decision_reason"],
@@ -427,9 +428,10 @@ class SandboxSupertrendSignalService:
                 pending_path.unlink(missing_ok=True)
             except OSError:
                 logger.exception("Could not remove pending signal lock file: %s", pending_path)
-            # Only the first eligible 1-minute BUY signal may initiate a sandbox order.
-            # All other intervals and SELL signals retain plan-only behaviour.
-            if interval == "1m" and str(first_signal.get("signal") or "").lower() == "buy":
+            # Only the first eligible 1-minute BUY or SELL signal may initiate
+            # a sandbox order. The persisted plan/pending lock prevents later
+            # signals from creating another order for this isolation event.
+            if interval == "1m" and str(first_signal.get("signal") or "").lower() in {"buy", "sell"}:
                 try:
                     from sandbox_services.sandbox_order_execution_service import SandboxOrderExecutionService
                     SandboxOrderExecutionService(root=self.root).place_for_plan(document, output_path)

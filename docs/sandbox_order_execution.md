@@ -2,7 +2,7 @@
 
 ## Scope
 
-Automatic sandbox placement is restricted to the first eligible confirmed **1-minute BUY** Supertrend signal for an isolation event. Existing Supertrend signal selection, snapshot handling, entry/SL/target calculations, WebSocket subscriptions and non-1m/SELL plan notifications remain intact.
+Automatic sandbox placement is restricted to the first eligible confirmed **1-minute BUY or SELL** Supertrend signal for an isolation event. The first eligible signal is locked for that isolation event; later signals cannot replace it or initiate another order. Existing Supertrend signal selection, snapshot handling, entry/SL/target calculations and WebSocket subscriptions remain intact. Non-1m signals remain plan-only.
 
 ## Environment
 
@@ -23,7 +23,7 @@ When `SANDBOX_ORDERS_ENABLED=false`, the placement endpoint is called with `exec
 
 ## Placement contract
 
-The service calls `POST {SANDBOX_BASE_URL}/api/external/v1/options/place-by-budget`. The option type is derived from the selected signal instrument and must be CE or PE. The tag is deterministic for the signal event. A placement is accepted only when the response is HTTP 2xx and includes a non-empty `order_id`, `status=placed`, and `placement_status=ACCEPTED`. `execution_status` is not required.
+The service calls `POST {SANDBOX_BASE_URL}/api/external/v1/options/place-by-budget`. The first eligible 1-minute BUY signal selects the isolated leg; the first eligible 1-minute SELL signal selects the opposite leg. This target selection is independent of which leg's snapshot produced the signal. The selected target leg's option type is sent as `option_type` and must be CE or PE; the sandbox API automatically selects the contract. The tag is deterministic for the signal event. A placement is accepted only when the response is HTTP 2xx and includes a non-empty `order_id`, `status=placed`, and `placement_status=ACCEPTED`. `execution_status` is not required.
 
 The complete response is archived in the 1-minute signal plan JSON. The API token is excluded from logs and persisted request metadata. Placement is claimed before the POST using a persistent exclusive claim file; ambiguous outcomes are not automatically retried to avoid duplicate orders.
 
