@@ -370,8 +370,6 @@ MEGA_BACKUP_ROOT = os.getenv("MEGA_BACKUP_ROOT", "isolation_app").strip().strip(
 
 
 
-SANDBOX_BASE_URL = os.getenv("SANDBOX_BASE_URL", None)
-SANDBOX_API_KEY = os.getenv("SANDBOX_API_KEY", None)
 ISOLATED_DATA_DIR = os.getenv("ISOLATED_DATA_DIR", "data/isolated")
 
 # Scheduled option-chain analysis (per-underlying JSON history).
