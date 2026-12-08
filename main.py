@@ -1,12 +1,15 @@
 """FastAPI entry point for sandbox_v1 — Upstox order execution service."""
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from api.external_routes._common import sanitize_external_payload
 from api.routes.backups import router as backups_router
 from api.routes.gtt import router as gtt_router
 from api.routes.orders import router as orders_router
@@ -63,9 +66,59 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Upstox Order Service",
     description="Responsive order dashboard, BUY order and GTT execution API.",
-    version="1.3.0",   # bumped for the external_routes refactor + place_order_service
+    version="1.3.1",   # external broker-response sanitization
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def sanitize_external_api_responses(request: Request, call_next):
+    """Remove private broker metadata from every external JSON response.
+
+    Only /api/external/* responses are transformed. Internal APIs, local
+    persistence, and the raw broker SDK responses remain unchanged.
+    """
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/external/"):
+        return response
+
+    content_type = response.headers.get("content-type", "")
+    if "application/json" not in content_type.lower():
+        return response
+
+    body = b"".join(
+        chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8")
+        async for chunk in response.body_iterator
+    )
+    try:
+        payload = json.loads(body) if body else None
+    except (TypeError, ValueError):
+        # Do not alter an unexpected non-JSON body.
+        headers = {
+            key: value for key, value in response.headers.items()
+            if key.lower() not in {"content-length", "transfer-encoding"}
+        }
+        return Response(
+            content=body,
+            status_code=response.status_code,
+            headers=headers,
+            media_type=content_type,
+        )
+
+    headers = {
+        key: value for key, value in response.headers.items()
+        if key.lower() not in {
+            "content-length", "content-type", "transfer-encoding", "content-encoding"
+        }
+    }
+    return JSONResponse(
+        content=sanitize_external_payload(payload),
+        status_code=response.status_code,
+        headers=headers,
+        background=response.background,
+    )
+
+
 app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="static")
 app.include_router(orders_router)
 app.include_router(portfolio_router)
