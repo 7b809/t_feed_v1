@@ -167,6 +167,19 @@ class SandboxOrderExecutionService:
         path = Path(output_path)
         with _ORDER_LOCK:
             execution = document.setdefault("execution", {})
+            signal = document.get("first_signal") or {}
+            interval = str(document.get("interval") or "").strip().lower()
+            if interval != "1m" or str(signal.get("signal") or "").strip().lower() != "buy":
+                execution.update({
+                    "mode": "sandbox_only",
+                    "order_placed": False,
+                    "placement_state": "not_eligible",
+                    "error": "Automatic sandbox orders are restricted to the first eligible 1m BUY signal.",
+                })
+                _atomic_write(path, document)
+                logger.info("Sandbox placement skipped for non-eligible signal | interval=%s | signal=%s",
+                            interval, signal.get("signal"))
+                return execution
             if execution.get("placement_attempted"):
                 logger.warning("Sandbox placement skipped: attempt already persisted | tag=%s", execution.get("tag"))
                 return execution

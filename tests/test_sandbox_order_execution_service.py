@@ -99,3 +99,51 @@ def test_execute_false_is_preview_only(tmp_path,monkeypatch):
     result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),tmp_path/"p.json")
     assert result["execute"] is False and result["order_placed"] is False
     assert result["placement_state"]=="preview_only"
+
+
+def test_non_1m_or_sell_signal_cannot_place_order(tmp_path, monkeypatch):
+    _config(monkeypatch)
+    calls = []
+    monkeypatch.setattr(module.requests, "post", lambda *a, **k: calls.append(1))
+    plan = _plan()
+    plan["interval"] = "15m"
+    result = SandboxOrderExecutionService(tmp_path).place_for_plan(plan, tmp_path / "15m.json")
+    assert result["placement_state"] == "not_eligible"
+    plan = _plan()
+    plan["first_signal"]["signal"] = "sell"
+    result = SandboxOrderExecutionService(tmp_path).place_for_plan(plan, tmp_path / "sell.json")
+    assert result["placement_state"] == "not_eligible"
+    assert calls == []
+
+
+def test_exit_network_error_is_not_retried_on_next_tick(tmp_path, monkeypatch):
+    _config(monkeypatch)
+    monkeypatch.setenv("ISOLATED_DATA_DIR", str(tmp_path))
+    path = _write_open_plan(tmp_path)
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise module.requests.Timeout("timed out")
+    monkeypatch.setattr(module.requests, "post", fail)
+    monkeypatch.setattr(module, "send_private_isolation_html", lambda message: True)
+    record = {"trade_date_ist": "2026-12-08", "isolation_id": "2026-12-08__NSE_FO|42760"}
+    first = monitor_sandbox_order_tick(record, "NSE_FO|42760", {"ltp": 39.0, "stale": False})
+    second = monitor_sandbox_order_tick(record, "NSE_FO|42760", {"ltp": 38.0, "stale": False})
+    assert first["state"] == "exit_outcome_unknown"
+    assert second["state"] == "exit_already_attempted"
+    assert len(calls) == 1
+    assert json.loads(path.read_text())["execution"]["exit_request_attempted"] is True
+
+
+def test_private_sandbox_notifier_targets_private_chat_only(monkeypatch):
+    from services import isolation_telegram_service as telegram
+    destinations = []
+    monkeypatch.setattr(telegram, "TELEGRAM_ENABLED", True)
+    monkeypatch.setattr(telegram, "TELEGRAM_BOT_TOKEN", "bot-token")
+    monkeypatch.setattr(telegram, "TELEGRAM_CHAT_ID", "private-chat")
+    monkeypatch.setattr(telegram, "TELEGRAM_GROUP_ENABLED", True)
+    monkeypatch.setattr(telegram, "TELEGRAM_GROUP_CHAT_ID", "group-chat")
+    monkeypatch.setattr(telegram, "_post_html", lambda chat_id, message, label:
+                        destinations.append((chat_id, label)) or True)
+    assert telegram.send_private_isolation_html("sandbox order")
+    assert destinations == [("private-chat", "sandbox-private")]
