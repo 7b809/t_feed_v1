@@ -73,7 +73,7 @@ app = FastAPI(
 
 
 @app.middleware("http")
-async def sanitize_external_api_responses(request: Request, call_next):
+async def sanitize_public_json_responses(request: Request, call_next):
     """Sanitize every JSON response before it leaves the application.
 
     External broker metadata is filtered on the external API surface. All JSON
@@ -82,7 +82,7 @@ async def sanitize_external_api_responses(request: Request, call_next):
     """
     response = await call_next(request)
     content_type = response.headers.get("content-type", "")
-    if "application/json" not in content_type.lower():
+    if "json" not in content_type.lower():
         return response
 
     # Starlette response.body_iterator is an async iterator. Collect its
