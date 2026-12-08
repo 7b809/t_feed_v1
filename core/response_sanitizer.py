@@ -23,12 +23,12 @@ _UNIX_ABSOLUTE_PATH = re.compile(
     r"(?<![A-Za-z0-9:])"
     r"/(?:home|root|tmp|var|opt|srv|mnt|workspace|app|usr|etc|Users|Volumes|"
     r"private|data|code|project|projects|run)/"
-    r"[^\\s\"'<>),;]+"
+    r"[^\s\"'<>),;]+"
 )
 _WINDOWS_PATH_IN_TEXT = re.compile(
     r"(?<![A-Za-z0-9])"
-    r"(?:[A-Za-z]:[\\/]|\\\\[^\\/\\s]+[\\/])"
-    r"[^\\s\"'<>),;]+"
+    r"(?:[A-Za-z]:[\\/]|\\\\[^/\\\s]+[\\/])"
+    r"[^\s\"'<>),;]+"
 )
 
 
