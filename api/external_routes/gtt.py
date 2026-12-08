@@ -23,7 +23,8 @@ from models.gtt_models import CancelGTTRequest, CleanupGTTRequest, GTTOrderIDsRe
 from sandbox_services.gtt_modify_service import modify_gtt_order
 from sandbox_services.place_dual_gtt_service import place_dual_gtt_orders
 from services.daily_profit_guard_service import DailyProfitGuardError
-from services.gtt_service import GTTServiceError, cancel_gtt_order, cancel_gtt_orders, place_gtt_order
+from services.gtt_service import GTTServiceError, place_gtt_order
+from services.gtt_cancellation_service import cancel_gtt_order, cancel_gtt_orders
 from services.orderflow_cleanup_service import OrderflowCleanupError, OrderflowCleanupService
 
 logger = get_logger(__file__)
