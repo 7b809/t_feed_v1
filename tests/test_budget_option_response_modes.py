@@ -107,6 +107,61 @@ def test_default_compact_response_keeps_selected_instrument_and_compact_order(mo
     assert "response" not in placement["order_response"]
 
 
+def test_compact_response_maps_top_level_place_order_service_result(monkeypatch):
+    monkeypatch.setattr(service, "get_nearest_expiry_option_contracts", lambda **kwargs: _chain())
+    monkeypatch.setattr(service, "assert_new_entries_allowed", lambda: {"new_entries_allowed": True})
+    monkeypatch.setattr(
+        service,
+        "place_order_service",
+        lambda **kwargs: {
+            "status": "SUCCESS",
+            "instrument_token": "NSE_FO|42758",
+            "lot_size": 65,
+            "quantity": 130,
+            "order_ids": ["261208000467194"],
+            "order_details": [
+                {
+                    "status": "FETCHED",
+                    "order_id": "261208000467194",
+                    "response": {
+                        "status": "success",
+                        "data": {
+                            "order_id": "261208000467194",
+                            "status": "open",
+                            "instrument_token": "NSE_FO|42758",
+                            "quantity": 130,
+                            "filled_quantity": 0,
+                            "pending_quantity": 130,
+                        },
+                    },
+                }
+            ],
+            "response": {
+                "status": "success",
+                "data": {"order_ids": ["261208000467194"]},
+            },
+        },
+    )
+
+    result = service.place_option_orders_by_budget(
+        underlying_key="NSE_INDEX|Nifty 50",
+        budget_min=100,
+        budget_max=150,
+        option_type="CE",
+        execute=True,
+        lot=2,
+    )
+
+    order = result["placement_results"][0]["order_response"]
+    assert order["placement_status"] == "ACCEPTED"
+    assert order["execution_status"] == "OPEN"
+    assert order["order_ids"] == ["261208000467194"]
+    assert order["resolved_lot_size"] == 65
+    assert order["quantity"] == 130
+    assert order["order_details"][0]["order_id"] == "261208000467194"
+    assert order["order_details"][0]["pending_quantity"] == 130
+
+
 def test_verbose_true_preserves_full_legacy_response(monkeypatch):
     result = _run(monkeypatch, verbose=True)
 
