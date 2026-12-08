@@ -182,6 +182,7 @@ class IsolatedFeedManager:
             from jobs.daily_refresh import get_feed_service
             feed = get_feed_service()
             if feed is None:
+                self._detach_market_tick_listener()
                 logger.warning(
                     "Sandbox market-tick listener not attached: primary feed unavailable | isolation=%s",
                     isolation_id,
@@ -225,10 +226,12 @@ class IsolatedFeedManager:
                             with self._lock:
                                 self._pending_monitor_keys.discard(key)
                             continue
-                        future = asyncio.run_coroutine_threadsafe(
-                            self._run_market_tick_monitor(active_record, key, quote),
-                            loop,
-                        )
+                        coroutine = self._run_market_tick_monitor(active_record, key, quote)
+                        try:
+                            future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+                        except Exception:
+                            coroutine.close()
+                            raise
                         # Retrieve unexpected scheduling failures without blocking
                         # the Upstox feed callback thread.
                         future.add_done_callback(self._log_monitor_future)
@@ -433,8 +436,17 @@ class IsolatedFeedManager:
             handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
 
     def status(self):
-        return {"enabled": {"supertrend": self.enabled_st},
-                "base_url": self.base_url, "supertrend_intervals": list(self.supertrend_intervals), "connections": dict(self._status)}
+        return {
+            "enabled": {"supertrend": self.enabled_st},
+            "base_url": self.base_url,
+            "supertrend_intervals": list(self.supertrend_intervals),
+            "connections": dict(self._status),
+            "sandbox_market_tick_listener": {
+                "attached": self._market_listener is not None,
+                "isolation_id": self._market_listener_isolation_id,
+                "pending_instruments": sorted(self._pending_monitor_keys),
+            },
+        }
 
     def stop(self):
         self._detach_market_tick_listener()
