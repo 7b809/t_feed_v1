@@ -60,18 +60,25 @@ def _basename(value: str) -> str:
     return PurePosixPath(candidate.replace("\\", "/")).name
 
 
+def _is_path_key(normalized: str) -> bool:
+    return (
+        normalized in _PATH_KEYS
+        or normalized.endswith(("_path", "_filepath", "_directory", "_dir"))
+    )
+
+
 def _safe_key(key: str) -> str:
     normalized = key.lower().replace("-", "_")
-    if normalized in {
-        "path", "filepath", "file_path", "absolute_path",
-        "file_location", "location_path",
-    } or normalized.endswith("_file_path"):
-        return "file_name"
     if normalized in {
         "directory", "directory_path", "dir", "dir_path",
         "root", "root_path", "project_root",
     } or normalized.endswith(("_directory", "_dir", "_root_path")):
         return "directory_name"
+    if normalized in {
+        "path", "filepath", "file_path", "absolute_path",
+        "file_location", "location_path",
+    } or normalized.endswith(("_file_path", "_filepath", "_path")):
+        return "file_name"
     if normalized in {"cwd", "working_directory"}:
         return "working_directory_name"
     return key
@@ -109,13 +116,13 @@ def sanitize_public_payload(value: Any) -> Any:
         for raw_key, item in value.items():
             key = str(raw_key)
             normalized = key.lower().replace("-", "_")
-            if isinstance(item, str) and normalized in _PATH_KEYS:
+            if isinstance(item, str) and _is_path_key(normalized):
                 if _is_filesystem_path(
                     item,
-                    allow_relative=normalized in {
-                        "path", "filepath", "file_path", "absolute_path",
-                        "file_location", "location_path",
-                    },
+                    allow_relative=(
+                        normalized.endswith(("_path", "_filepath"))
+                        or normalized in {"path", "filepath", "file_path"}
+                    ),
                 ):
                     safe_key = _safe_key(key)
                     safe_value = _basename(item)
