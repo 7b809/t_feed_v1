@@ -249,7 +249,7 @@ def _extract_broker_order_record(order_detail: dict[str, Any]) -> dict[str, Any]
     }
     # Also accept already-normalized/flattened detail records from callers.
     if (
-        order_detail.get("status") != "FETCHED"
+        order_detail.get("status") not in {"FETCHED", "FETCH_FAILED"}
         and "status" in order_detail
         and any(key in order_detail for key in order_fields)
     ):
