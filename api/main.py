@@ -17,6 +17,9 @@ import jsonschema
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict
 
+from core.logger import get_logger
+from core.telegram_notifier import notify as telegram_notify
+
 APP_ROOT = Path(__file__).resolve().parents[1]
 RUNNER = APP_ROOT / "run_analysis.py"
 SCHEMA_FILE = APP_ROOT / "schema.json"
@@ -24,7 +27,15 @@ RUNTIME_DIR = Path(os.getenv("SIGNAL_RUNTIME_DIR", APP_ROOT / ".runtime"))
 JOBS_DIR = RUNTIME_DIR / "jobs"
 DB_FILE = RUNTIME_DIR / "jobs.sqlite3"
 HEARTBEAT_SECONDS = max(5, int(os.getenv("SIGNAL_HEARTBEAT_SECONDS", "15")))
-logger = logging.getLogger("signal_analysis.api")
+logger = get_logger("signal_analysis.api", "api.log")
+
+
+async def notify_telegram(title: str, message: str, level: str = "INFO") -> None:
+    """Send lifecycle notifications without blocking the API event loop."""
+    try:
+        await asyncio.to_thread(telegram_notify, title, message, level)
+    except Exception:
+        logger.exception("Telegram notification failed: %s", title)
 
 
 def utc_now() -> str:
@@ -169,6 +180,7 @@ async def run_one_job(job_id: str) -> None:
 
     active_job_id = job_id
     started = datetime.now(timezone.utc)
+    logger.info("Analysis job started: %s", job_id)
     job_dir = JOBS_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     input_path = job_dir / "input.json"
@@ -243,6 +255,8 @@ async def run_one_job(job_id: str) -> None:
             "elapsed_seconds": elapsed,
             "error": message,
         })
+        logger.error("Analysis job failed: %s | %s", job_id, message)
+        await notify_telegram("Analysis job failed", f"Job: {job_id}\nError: {message[:1200]}", "ERROR")
         return
 
     try:
@@ -279,6 +293,8 @@ async def run_one_job(job_id: str) -> None:
             "elapsed_seconds": elapsed,
             "error": message,
         })
+        logger.exception("Analysis output validation failed: %s", job_id)
+        await notify_telegram("Analysis output validation failed", f"Job: {job_id}\nError: {message[:1200]}", "ERROR")
         return
 
     result_json = json.dumps(result, separators=(",", ":"))
@@ -297,6 +313,7 @@ async def run_one_job(job_id: str) -> None:
         "result": result,
     })
     logger.info("Analysis job %s completed in %.2fs", job_id, elapsed)
+    await notify_telegram("Analysis job completed", f"Job: {job_id}\nDuration: {elapsed:.2f}s", "SUCCESS")
 
 
 async def queue_worker() -> None:
@@ -309,6 +326,7 @@ async def queue_worker() -> None:
             raise
         except Exception as exc:
             logger.exception("Unhandled failure for job %s", job_id)
+            await notify_telegram("Analysis worker exception", f"Job: {job_id}\nError: {type(exc).__name__}: {exc}", "ERROR")
             update_job(
                 job_id,
                 status="FAILED",
@@ -338,7 +356,11 @@ async def lifespan(_: FastAPI):
     for row in pending:
         job_queue.put_nowait(row["job_id"])
     worker_task = asyncio.create_task(queue_worker())
+    logger.info("FastAPI service started | port configured externally | queue=sequential")
+    await notify_telegram("Signal Analysis API online", "FastAPI service started. Sequential analysis queue is ready.", "STARTUP")
     yield
+    logger.info("FastAPI service shutting down")
+    await notify_telegram("Signal Analysis API stopping", "FastAPI service is shutting down.", "WARNING")
     if worker_task:
         worker_task.cancel()
         await asyncio.gather(worker_task, return_exceptions=True)
@@ -382,6 +404,7 @@ async def submit_analysis(payload: SignalInput) -> dict[str, Any]:
             (job_id, json.dumps(payload.model_dump()), now, now),
         )
     job_queue.put_nowait(job_id)
+    logger.info("Analysis job accepted: %s | queue_position=%s", job_id, job_queue.qsize())
     return {
         "status": "ACCEPTED",
         "job_id": job_id,

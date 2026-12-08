@@ -33,3 +33,6 @@ data/
 # Python cache
 __pycache__/
 *.py[cod]
+
+# Retained lifecycle/update log archives
+meta_data/logs_backup/

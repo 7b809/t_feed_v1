@@ -67,3 +67,49 @@ For Nginx, enable WebSocket upgrade forwarding and use a proxy read timeout long
 - A restarted service retries jobs left PROCESSING; this avoids silently losing them but can repeat an Antigravity call.
 - The API does not expose arbitrary Antigravity CLI arguments or client-provided prompts.
 - Install the requirements in the same Python environment used to launch Uvicorn. The external `agy` executable must also be available on that service user's PATH.
+
+
+## Ubuntu lifecycle scripts
+
+The project includes start.sh, stop.sh, and update_project.py.
+
+- Application name: nifty_signal_analysis_api
+- PID file: nifty_signal_analysis_api.pid
+- Port: 8006
+- ASGI target: api.main:app
+- Virtual environment: myenv
+- Logs: logs/start.log, logs/stop.log, logs/uvicorn.log, logs/api.log, and logs/update_project.log
+
+Start and stop from the repository directory:
+
+```bash
+chmod +x start.sh stop.sh
+./start.sh
+./stop.sh
+```
+
+Run the mandatory update workflow:
+
+```bash
+myenv/bin/python update_project.py
+```
+
+The updater prints its mandatory action checklist first, checks that the working tree is clean and the current branch is snapshot_v1, archives existing logs without deleting them, stops the service, fetches and fast-forward pulls the branch, installs requirements, applies script permissions, starts the service, and verifies /health. It deliberately does not run git reset --hard or git clean, so uncommitted work is not silently discarded and runtime data is not removed.
+
+### Telegram configuration
+
+Set these values in the project-root .env file or service environment:
+
+```dotenv
+TELEGRAM_ENABLED=true
+TELEGRAM_BOT_TOKEN=your_bot_token
+TELEGRAM_CHAT_ID=your_chat_id
+LOG_LEVEL=INFO
+APP_TIMEZONE=Asia/Kolkata
+```
+
+Telegram notifications are optional. Missing configuration or Telegram delivery failures do not interrupt startup, shutdown, analysis execution, or updates. Do not commit the real .env file or bot token.
+
+### Update workflow safety
+
+The updater defaults to branch snapshot_v1. To intentionally update another branch, set UPDATE_BRANCH. It refuses to proceed when the working tree has tracked or untracked changes. Log archives are stored under meta_data/logs_backup/, which is Git-ignored. The FastAPI queue still requires exactly one Uvicorn worker.
