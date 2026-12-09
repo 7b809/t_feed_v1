@@ -39,6 +39,7 @@ from core import config  # (likely already imported; add if missing)
 from core.auth import is_authenticated
 
 from services.instrument_registry import instrument_registry
+from core import config
 from routes.upstox_routes import lookup_instrument
 
 logger = logging.getLogger(__name__)
@@ -154,6 +155,11 @@ def favicon() -> Response:
     """Silence favicon 404s without shipping an asset."""
     return Response(status_code=204)
 
+@router.get("/market-session")
+def market_session_status() -> dict[str, Any]:
+    """Expose only non-sensitive market hours and current session status."""
+    return config.market_session_status()
+
 
 @router.get("/", response_class=HTMLResponse)
 def home(request: Request) -> HTMLResponse:
@@ -215,17 +221,23 @@ def _market_schedule_for_instrument(instrument_key: str) -> dict[str, Any]:
             "holiday_calendar_env": "GIFT_NIFTY_HOLIDAYS",
         }
 
-    # Preserve the existing chart behavior for domestic NSE/BSE instruments.
+    # Domestic chart and feed use the same environment-configured window.
+    status = config.market_session_status()
+    holidays = [status["date"]] if status.get("is_holiday") else []
     return {
         "profile": "india_regular",
         "label": "India Market",
-        "timezone": "Asia/Kolkata",
+        "timezone": config.MARKET_TIMEZONE,
         "weekdays": [1, 2, 3, 4, 5],
         "sessions": [
-            {"name": "Regular Session", "start": "09:00", "end": "15:40"}
+            {
+                "name": "Regular Session",
+                "start": config.MARKET_SESSION_START,
+                "end": config.MARKET_SESSION_END,
+            }
         ],
-        "holidays": [],
-        "holiday_calendar_status": "not_configured",
+        "holidays": holidays,
+        "holiday_calendar_status": "verified_today" if holidays else "server_gated",
     }
 
 
