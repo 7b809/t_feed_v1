@@ -49,7 +49,32 @@ def test_accepts_order_without_execution_status(tmp_path,monkeypatch):
     assert seen["payload"]["option_type"]=="CE" and seen["payload"]["execute"] is True
     assert seen["payload"]["budget_min"]==30 and seen["payload"]["budget_max"]==60
     assert seen["payload"]["lot"]==1 and seen["payload"]["api_token"]=="secret"
-    assert json.loads(path.read_text())["execution"]["order_id"]=="261208000495400"
+    saved = json.loads(path.read_text())
+    assert saved["execution"]["order_id"] == "261208000495400"
+    assert saved["execution"]["internal_order_id"] == saved["execution"]["tag"]
+    audit_path = tmp_path / "data" / "sandbox_orders" / f"{saved['execution']['internal_order_id']}.json"
+    audit = json.loads(audit_path.read_text())
+    assert len(audit["requests"]) == 1
+    request = audit["requests"][0]
+    assert request["request_type"] == "placement"
+    assert request["request_url"] == seen["url"]
+    assert request["request_payload"]["api_token"] == "[REDACTED]"
+    assert request["request_payload"]["option_type"] == "CE"
+    assert request["http_status"] == 200
+    assert request["response_payload"]["order_id"] == "261208000495400"
+
+def test_http_422_response_is_archived_with_validation_body(tmp_path, monkeypatch):
+    _config(monkeypatch)
+    error_body = {"detail": [{"loc": ["body", "lot"], "msg": "Field required", "type": "missing"}]}
+    monkeypatch.setattr(module.requests, "post", lambda *a, **k: _response(error_body, 422))
+    result = SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(), tmp_path / "422.json")
+    assert result["http_status"] == 422
+    audit_path = tmp_path / "data" / "sandbox_orders" / f"{result['internal_order_id']}.json"
+    audit = json.loads(audit_path.read_text())
+    assert audit["requests"][0]["http_status"] == 422
+    assert audit["requests"][0]["response_payload"] == error_body
+    assert audit["requests"][0]["request_payload"]["api_token"] == "[REDACTED]"
+
 
 def test_requires_exact_placement_contract(tmp_path,monkeypatch):
     _config(monkeypatch)
@@ -94,6 +119,12 @@ def test_stop_loss_exit_is_duplicate_proof_and_archived(tmp_path,monkeypatch):
     saved=json.loads(path.read_text())
     assert saved["execution"]["exit_reason"]=="STOP_LOSS"
     assert saved["execution"]["exit_response"]["message"]=="accepted" and len(notices)==1
+    audit_path = tmp_path / "data" / "sandbox_orders" / f"{saved['execution']['internal_order_id']}.json"
+    audit = json.loads(audit_path.read_text())
+    assert [item["request_type"] for item in audit["requests"]] == ["exit"]
+    assert audit["requests"][0]["request_url"] == calls[0][0]
+    assert audit["requests"][0]["request_payload"]["api_token"] == "[REDACTED]"
+    assert audit["requests"][0]["response_payload"]["message"] == "accepted"
 
 def test_target_exit_and_wrong_or_stale_ticks(tmp_path,monkeypatch):
     _config(monkeypatch); monkeypatch.setenv("ISOLATED_DATA_DIR",str(tmp_path))

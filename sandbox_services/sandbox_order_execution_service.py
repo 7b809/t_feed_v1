@@ -89,6 +89,87 @@ def _response_body(response):
         return {"response_text": str(getattr(response, "text", "") or "")[:5000]}
 
 
+
+
+def _sandbox_audit_path(internal_order_id):
+    """Return the local JSON audit path for one internal sandbox order."""
+    root = Path(os.getenv("SANDBOX_ORDERS_AUDIT_DIR", "data/sandbox_orders"))
+    return root / f"{_safe(internal_order_id)}.json"
+
+
+def _redact_audit_value(value):
+    """Recursively redact credentials while retaining all operational payload fields."""
+    sensitive_keys = {
+        "api_token", "access_token", "auth_token", "token",
+        "api_key", "authorization", "password", "passwd", "secret",
+    }
+    if isinstance(value, dict):
+        return {
+            key: ("[REDACTED]" if str(key).strip().lower() in sensitive_keys
+                  else _redact_audit_value(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_audit_value(item) for item in value]
+    if isinstance(value, str):
+        return re.sub(
+            r"(?i)([?&](?:api_token|access_token|auth_token|token|api_key|password|secret)=)[^&\\s]+",
+            r"\\1[REDACTED]",
+            value,
+        )
+    return value
+
+
+def _audit_request_start(internal_order_id, request_type, url, payload, metadata=None):
+    """Persist the full non-secret request details before making the HTTP call."""
+    path = _sandbox_audit_path(internal_order_id)
+    document = _load_json(path) or {
+        "internal_order_id": str(internal_order_id),
+        "created_at_ist": _now(),
+        "requests": [],
+    }
+    requests_log = document.setdefault("requests", [])
+    request_id = f"{_safe(request_type)}-{len(requests_log) + 1:03d}"
+    requests_log.append({
+        "request_id": request_id,
+        "request_type": request_type,
+        "request_started_at_ist": _now(),
+        "request_url": _redact_audit_value(str(url)),
+        "request_payload": _redact_audit_value(payload),
+        "metadata": _redact_audit_value(metadata or {}),
+        "http_status": None,
+        "response_payload": None,
+        "request_state": "pending",
+    })
+    document["updated_at_ist"] = _now()
+    _atomic_write(path, document)
+    return request_id
+
+
+def _audit_request_finish(internal_order_id, request_id, http_status=None,
+                          response_payload=None, error=None):
+    """Attach the HTTP response (or transport error) to its archived request."""
+    path = _sandbox_audit_path(internal_order_id)
+    document = _load_json(path) or {
+        "internal_order_id": str(internal_order_id),
+        "created_at_ist": _now(),
+        "requests": [],
+    }
+    for item in reversed(document.setdefault("requests", [])):
+        if item.get("request_id") == request_id:
+            item.update({
+                "response_received_at_ist": _now(),
+                "http_status": http_status,
+                "response_payload": _redact_audit_value(response_payload),
+                "request_state": "response_received" if error is None else "transport_error",
+            })
+            if error is not None:
+                item["transport_error"] = str(error)[:1000]
+            break
+    document["updated_at_ist"] = _now()
+    _atomic_write(path, document)
+
+
 def _notify_placement(document, execution):
     signal = document.get("first_signal") or {}
     target = document.get("target") or {}
@@ -231,6 +312,7 @@ class SandboxOrderExecutionService:
             execution.update({
                 "mode": "sandbox_only", "order_placed": False,
                 "placement_attempted": True, "placement_state": "request_in_progress",
+                "internal_order_id": tag,
                 "tag": tag, "option_type": option_type,
                 "underlying_key": payload["underlying_key"],
                 "budget_min": budget_min, "budget_max": budget_max, "lot": lot,
@@ -257,10 +339,19 @@ class SandboxOrderExecutionService:
                 "Sandbox placement POST | tag=%s | option_type=%s | budget=%s-%s | lot=%s | execute=%s",
                 tag, option_type, budget_min, budget_max, lot, payload["execute"],
             )
+            audit_request_id = _audit_request_start(
+                tag, "placement", url, payload,
+                metadata={
+                    "isolation_id": document.get("isolation_id"),
+                    "interval": interval,
+                    "option_type": option_type,
+                },
+            )
             try:
                 response = requests.post(url, json=payload, timeout=SANDBOX_HTTP_TIMEOUT_SECONDS)
                 body = _response_body(response)
                 status_code = getattr(response, "status_code", None)
+                _audit_request_finish(tag, audit_request_id, status_code, body)
                 order_id = str(body.get("order_id") or "").strip() or None
                 accepted = (
                     200 <= int(status_code or 0) < 300
@@ -301,6 +392,7 @@ class SandboxOrderExecutionService:
                                    tag, status_code, body.get("status"), body.get("placement_status"), bool(order_id))
                 _notify_placement(document, execution)
             except requests.RequestException as exc:
+                _audit_request_finish(tag, audit_request_id, error=f"{type(exc).__name__}: {str(exc)[:500]}")
                 execution.update({
                     "placement_state": "outcome_unknown",
                     "error": f"{type(exc).__name__}: {str(exc)[:500]}",
@@ -310,6 +402,7 @@ class SandboxOrderExecutionService:
                 logger.exception("Sandbox placement outcome unknown; retry suppressed | tag=%s", tag)
                 _notify_placement(document, execution)
             except Exception as exc:
+                _audit_request_finish(tag, audit_request_id, error=f"{type(exc).__name__}: {str(exc)[:500]}")
                 execution.update({
                     "placement_state": "internal_error",
                     "error": f"{type(exc).__name__}: {str(exc)[:500]}",
@@ -411,11 +504,28 @@ def monitor_sandbox_order_tick(record, feed_instrument_key, quote):
 
         url = f"{SANDBOX_BASE_URL}/api/v1/orders/exit-by-ids"
         payload = {"order_ids": [order_id], "api_token": SANDBOX_API_KEY}
+        internal_order_id = str(
+            execution.get("internal_order_id") or execution.get("tag") or f"exit-{order_id}"
+        )
+        execution["internal_order_id"] = internal_order_id
+        audit_request_id = _audit_request_start(
+            internal_order_id, "exit", url, payload,
+            metadata={
+                "isolation_id": document.get("isolation_id"),
+                "broker_order_id": order_id,
+                "exit_reason": reason,
+            },
+        )
+        _atomic_write(path, document)
         logger.warning("Sandbox exit triggered | order_id=%s | reason=%s | signal_key=%s | LTP=%.4f | SL=%.4f | target=%.4f",
                        order_id, reason, source_key, ltp, stop_loss, target)
         try:
             response = requests.post(url, json=payload, timeout=SANDBOX_HTTP_TIMEOUT_SECONDS)
             body = _response_body(response)
+            _audit_request_finish(
+                internal_order_id, audit_request_id,
+                getattr(response, "status_code", None), body,
+            )
             execution.update({
                 "exit_state": "exit_response_recorded",
                 "exit_http_status": getattr(response, "status_code", None),
@@ -427,6 +537,10 @@ def monitor_sandbox_order_tick(record, feed_instrument_key, quote):
             _notify_exit(document, execution, f"Response recorded (HTTP {execution.get('exit_http_status')}).")
             return {"state": "exit_response_recorded", "reason": reason}
         except requests.RequestException as exc:
+            _audit_request_finish(
+                internal_order_id, audit_request_id,
+                error=f"{type(exc).__name__}: {str(exc)[:500]}",
+            )
             execution.update({
                 "exit_state": "exit_outcome_unknown",
                 "exit_error": f"{type(exc).__name__}: {str(exc)[:500]}",
@@ -437,6 +551,10 @@ def monitor_sandbox_order_tick(record, feed_instrument_key, quote):
             _notify_exit(document, execution, "Outcome unknown; automatic retry suppressed to prevent duplicate exits.")
             return {"state": "exit_outcome_unknown", "reason": reason}
         except Exception as exc:
+            _audit_request_finish(
+                internal_order_id, audit_request_id,
+                error=f"{type(exc).__name__}: {str(exc)[:500]}",
+            )
             execution.update({
                 "exit_state": "exit_outcome_unknown",
                 "exit_error": f"{type(exc).__name__}: {str(exc)[:500]}",
