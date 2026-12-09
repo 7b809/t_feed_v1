@@ -152,13 +152,14 @@ _WS_ROUTES: list[dict[str, Any]] = [
         "path": "/all-feeds",
         "aliases": ["/ws/all-feeds"],
         "purpose": (
-            "Route used by templates/chart.html. No key → firehose "
-            "(all registered instruments). Key → behaves like /ws/live."
+            "Chart feed route. A single-instrument request may include "
+            "manual_override=1 for a signed user's temporary off-session lease."
         ),
         "requires_filter": False,
         "supports_all": True,
         "examples": [
             "ws://<host>/all-feeds?instrument_key=NSE_FO%7C54452",
+            "ws://<host>/all-feeds?instrument_key=NSE_FO%7C54452&manual_override=1",
             "ws://<host>/all-feeds?instruments=NSE_FO%7C1,NSE_FO%7C2",
             "ws://<host>/all-feeds   # firehose",
         ],
