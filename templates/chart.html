@@ -819,9 +819,11 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
       <span class="market-status-label" id="marketStatusText">Market Closed</span>
       <span class="market-countdown" id="marketCountdown">--:--:--</span>
     </div>
+    {% if not is_guest %}
     <button type="button" class="manual-feed-btn" id="manualFeedBtn" hidden title="Connect this chart outside the configured market session">
       <i class="bi bi-lightning-charge-fill"></i><span id="manualFeedBtnText">Force Connect</span>
     </button>
+    {% endif %}
     <div class="connection-status connecting" id="connectionStatus">
       <span class="status-dot"></span>
       <span id="connectionStatusText">Connecting</span>
