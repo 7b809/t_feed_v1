@@ -104,7 +104,11 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
 .connection-status.disconnected { color: var(--red); }
 .connection-status.disconnected .status-dot { background: var(--red); }
 .connection-status.closed { color: var(--yellow); }
-.connection-status.closed .status-dot { background: var(--yellow); }
+ .connection-status.closed .status-dot { background: var(--yellow); }
+.manual-feed-btn { display:inline-flex;align-items:center;gap:6px;flex-shrink:0;border:1px solid rgba(245,196,81,.55);border-radius:8px;background:rgba(245,196,81,.10);color:#ffd778;padding:6px 10px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap; }
+.manual-feed-btn:hover { background:rgba(245,196,81,.20);border-color:#ffd778; }
+.manual-feed-btn.active { border-color:rgba(242,54,69,.65);background:rgba(242,54,69,.12);color:#ff9aa3; }
+@media(max-width:720px){.manual-feed-btn{padding:5px 7px;font-size:10px;}}
 
 /* ---------- Market status pill ---------- */
 .market-status-pill {
@@ -815,6 +819,9 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
       <span class="market-status-label" id="marketStatusText">Market Closed</span>
       <span class="market-countdown" id="marketCountdown">--:--:--</span>
     </div>
+    <button type="button" class="manual-feed-btn" id="manualFeedBtn" hidden title="Connect this chart outside the configured market session">
+      <i class="bi bi-lightning-charge-fill"></i><span id="manualFeedBtnText">Force Connect</span>
+    </button>
     <div class="connection-status connecting" id="connectionStatus">
       <span class="status-dot"></span>
       <span id="connectionStatusText">Connecting</span>
@@ -1172,7 +1179,8 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
 function getWebSocketUrl() {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const instrumentKeyEncoded = encodeURIComponent(currentInstrumentKey);
-  return `${protocol}//${window.location.host}/all-feeds?instrument_key=${instrumentKeyEncoded}`;
+  const overrideParam = manualOverrideActive ? "&manual_override=1" : "";
+  return `${protocol}//${window.location.host}/all-feeds?instrument_key=${instrumentKeyEncoded}${overrideParam}`;
 }
 
 const UPSTOX_INTRADAY_URL = (key) => `/api/upstox/intraday?instrument_key=${encodeURIComponent(key)}`;
@@ -1496,6 +1504,8 @@ const chartCard = document.getElementById("chartCard");
 const contentScroll = document.getElementById("contentScroll");
 const connectionStatus = document.getElementById("connectionStatus");
 const connectionStatusText = document.getElementById("connectionStatusText");
+const manualFeedBtn = document.getElementById("manualFeedBtn");
+const manualFeedBtnText = document.getElementById("manualFeedBtnText");
 const livePrice = document.getElementById("livePrice");
 const livePriceLabel = document.getElementById("livePriceLabel");
 const indexLivePill = document.getElementById("indexLivePill");
@@ -1541,6 +1551,8 @@ let chartSocket = null;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
 let pageClosing = false;
+let manualOverrideActive = false; // memory-only; never restored after reload
+let suppressNextSocketReconnect = false;
 let isLoadingHistory = false;
 let hasMoreHistory = true;
 const reconnectMaximumDelay = 15000;
@@ -2174,8 +2186,13 @@ function updateMarketStatusUI() {
   }
 
   if (open) {
+    if (manualOverrideActive) {
+      manualOverrideActive = false;
+      updateManualFeedButton();
+      closeChartSocket("Market session opened; returning to automatic feed");
+    }
     if (changed && previousOpen === false && !pageClosing && currentInstrumentKey) {
-      console.log("[market] Instrument session opened — connecting live feed");
+      console.log("[market] Session opened — connecting automatic live feed");
       try {
         setConnectionStatus("connecting", "Connecting");
         checkSubscriptionStatus().catch(() => {});
@@ -2183,20 +2200,18 @@ function updateMarketStatusUI() {
       } catch (err) { console.warn("Session-open reconnect failed:", err); }
     }
   } else {
-    if (connectionStatus) {
-      connectionStatus.classList.remove("connecting", "connected", "disconnected");
-      connectionStatus.classList.add("closed");
-    }
-    if (connectionStatusText) connectionStatusText.textContent = getFeedPausedLabel();
-    if (subscribeBanner) subscribeBanner.classList.remove("visible");
-    if (changed && previousOpen === true) {
-      console.log("[market] Instrument session ended — disconnecting live feed");
-      if (chartSocket) {
-        try { chartSocket.close(1000, "Instrument session ended"); } catch (e) {}
-        chartSocket = null;
+    updateManualFeedButton();
+    if (!manualOverrideActive) {
+      if (connectionStatus) {
+        connectionStatus.classList.remove("connecting", "connected", "disconnected");
+        connectionStatus.classList.add("closed");
       }
-      if (reconnectTimer) { window.clearTimeout(reconnectTimer); reconnectTimer = null; }
-      reconnectAttempts = 0;
+      if (connectionStatusText) connectionStatusText.textContent = getFeedPausedLabel();
+      if (subscribeBanner) subscribeBanner.classList.remove("visible");
+      if (changed && previousOpen === true) {
+        console.log("[market] Session ended — disconnecting automatic feed");
+        closeChartSocket("Instrument session ended");
+      }
     }
   }
 }
@@ -4065,6 +4080,7 @@ function processWebSocketMessage(event) {
   if (payload.type === "connected" || payload.type === "subscribed" || payload.type === "ping" || payload.event === "ping") return;
   const payloadInstrumentKey = getPayloadInstrumentKey(payload);
   if (!payloadInstrumentKey || payloadInstrumentKey !== currentInstrumentKey) return;
+  if (connectionStatusText && connectionStatusText.textContent !== "Receiving data") setConnectionStatus("connected", "Receiving data");
   const candle = getPayloadCandle(payload);
   if (candle) { upsertLiveCandle(candle); return; }
   const ltp = getPayloadLtp(payload);
@@ -4075,7 +4091,7 @@ function processWebSocketMessage(event) {
 
 function scheduleReconnect() {
   if (pageClosing || reconnectTimer) return;
-  if (!isMarketOpenNow()) {
+  if (!isMarketOpenNow() && !manualOverrideActive) {
     setConnectionStatus("closed", getFeedPausedLabel());
     return;
   }
@@ -4085,39 +4101,75 @@ function scheduleReconnect() {
   reconnectTimer = window.setTimeout(() => { reconnectTimer = null; connectWebSocket(); }, reconnectDelay);
 }
 
+function closeChartSocket(reason) {
+  if (reconnectTimer) { window.clearTimeout(reconnectTimer); reconnectTimer = null; }
+  reconnectAttempts = 0;
+  const socket = chartSocket;
+  chartSocket = null;
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    suppressNextSocketReconnect = true;
+    try { socket.close(1000, reason || "Chart connection closed"); }
+    catch (error) { suppressNextSocketReconnect = false; console.warn("Chart socket close failed:", error); }
+  }
+}
+function updateManualFeedButton() {
+  if (!manualFeedBtn) return;
+  const marketOpen = isMarketOpenNow();
+  manualFeedBtn.hidden = marketOpen && !manualOverrideActive;
+  manualFeedBtn.classList.toggle("active", manualOverrideActive);
+  if (manualFeedBtnText) manualFeedBtnText.textContent = manualOverrideActive ? "Disconnect" : "Force Connect";
+  manualFeedBtn.title = manualOverrideActive ? "Disconnect this chart's temporary off-session feed" : "Connect this chart outside the configured market session";
+}
+function toggleManualFeedOverride() {
+  if (manualOverrideActive) {
+    manualOverrideActive = false;
+    closeChartSocket("Manual feed disconnected by user");
+    updateManualFeedButton();
+    setConnectionStatus("closed", "Manually disconnected");
+    return;
+  }
+  if (isMarketOpenNow() || !currentInstrumentKey || pageClosing) return;
+  manualOverrideActive = true;
+  reconnectAttempts = 0;
+  updateManualFeedButton();
+  connectWebSocket();
+}
+if (manualFeedBtn) manualFeedBtn.addEventListener("click", toggleManualFeedOverride);
+
 function connectWebSocket() {
   if (!currentInstrumentKey || pageClosing) return;
-  if (!isMarketOpenNow()) {
+  if (!isMarketOpenNow() && !manualOverrideActive) {
     setConnectionStatus("closed", getFeedPausedLabel());
     return;
   }
   if (chartSocket && (chartSocket.readyState === WebSocket.OPEN || chartSocket.readyState === WebSocket.CONNECTING)) return;
   setConnectionStatus("connecting", "Connecting");
+  let socket;
   try {
     const wsUrl = getWebSocketUrl();
     if (window.__DEBUG_WS__) console.log("[ws] connecting to", wsUrl);
-    chartSocket = new WebSocket(wsUrl);
+    socket = new WebSocket(wsUrl);
+    chartSocket = socket;
   } catch (error) {
     console.error("Unable to create WebSocket:", error);
     chartSocket = null;
     scheduleReconnect();
     return;
   }
-  chartSocket.addEventListener("open", () => {
+  socket.addEventListener("open", () => {
+    if (chartSocket !== socket) return;
     reconnectAttempts = 0;
-    setConnectionStatus("connected", "Live");
-    try {
-      chartSocket.send(JSON.stringify({
-        action: "subscribe",
-        instrument_key: currentInstrumentKey
-      }));
-    } catch (e) {
-      console.warn("Failed to send subscribe message", e);
-    }
+    setConnectionStatus("connected", "Connected · waiting for data");
+    try { socket.send(JSON.stringify({ action: "subscribe", instrument_key: currentInstrumentKey })); }
+    catch (e) { console.warn("Failed to send subscribe message", e); }
   });
-  chartSocket.addEventListener("message", processWebSocketMessage);
-  chartSocket.addEventListener("error", error => console.error("Chart WebSocket error:", error));
-  chartSocket.addEventListener("close", () => { chartSocket = null; if (!pageClosing) scheduleReconnect(); });
+  socket.addEventListener("message", processWebSocketMessage);
+  socket.addEventListener("error", error => console.error("Chart WebSocket error:", error));
+  socket.addEventListener("close", () => {
+    if (chartSocket === socket) chartSocket = null;
+    if (suppressNextSocketReconnect) { suppressNextSocketReconnect = false; return; }
+    if (!pageClosing) scheduleReconnect();
+  });
 }
 
 // ============================================================
@@ -4766,6 +4818,7 @@ async function bootstrapChart() {
 
     await checkSubscriptionStatus();
     await refreshMarketFeedSession();
+    updateManualFeedButton();
 
     if (isMarketOpenNow()) {
       try { connectWebSocket(); } catch (err) { console.error("WebSocket init failed:", err); }
@@ -4791,13 +4844,16 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") refreshMarketFeedSession().catch(() => {});
 });
 
-window.addEventListener("beforeunload", () => {
+function cleanupChartConnection() {
+  if (pageClosing) return;
   pageClosing = true;
+  manualOverrideActive = false;
   stopPriceScaleWatcher();
   stopMarketStatusWatcher();
-  if (reconnectTimer) window.clearTimeout(reconnectTimer);
-  if (chartSocket) chartSocket.close(1000, "Chart page closed");
-});
+  closeChartSocket("Chart tab closed or navigated away");
+}
+window.addEventListener("pagehide", cleanupChartConnection);
+window.addEventListener("beforeunload", cleanupChartConnection);
 
 // ============================================================
 // COMPLETE CHART DATA JSON EXPORT
