@@ -36,6 +36,7 @@ PUBLIC_EXACT = {
     "/user/logout",
     "/favicon.ico",
     "/robots.txt",
+    "/market-session",  # public, non-sensitive market-hours configuration for browser feed gating
 }
 
 PUBLIC_PREFIXES = (
