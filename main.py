@@ -725,7 +725,7 @@ async def app_lifespan(app: FastAPI):
         Viewer mode intentionally does not start the full engine scheduler.
         It refreshes and validates the MongoDB token at 08:00, but keeps the
         WebSocket disconnected until the archive session manager starts it
-        at 09:16 Asia/Kolkata.
+        at 09:00 Asia/Kolkata.
         """
         try:
             market_tz = ZoneInfo(getattr(config, "MARKET_TIMEZONE", "Asia/Kolkata"))
@@ -791,7 +791,7 @@ async def app_lifespan(app: FastAPI):
                     # market-data window. Do not open/restart a WebSocket at
                     # 08:00; the archive manager owns the 09:16 startup.
                     feed_ok = None
-                    feed_status = "idle_until_09:16_Asia/Kolkata"
+                    feed_status = "idle_until_09:00_Asia/Kolkata"
 
                 logger.info(
                     "[daily-refresh][performance-viewer] completed "
