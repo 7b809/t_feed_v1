@@ -83,6 +83,11 @@ class LiveFeedService:
         self._feed_listener_lock = threading.Lock()
         self._market_day_cache: str | None = None
         self._market_day_allowed: bool | None = None
+        # Temporary, reference-counted off-session chart leases. Each key
+        # owns at most one dedicated Upstox streamer regardless of tab count.
+        self._manual_override_lock = threading.RLock()
+        self._manual_overrides: dict[str, dict[str, Any]] = {}
+        self._manual_override_max_instruments = 25
 
     def add_feed_listener(self, callback) -> None:
         """Register a synchronous raw-feed consumer on the shared socket."""
@@ -303,6 +308,187 @@ class LiveFeedService:
     def is_subscribed(self, instrument_key: str) -> bool:
         key = str(instrument_key or "").strip()
         return key in self._subscribed
+
+    # ------------------------------------------------------------------ #
+    # Tab-scoped off-session chart overrides                            #
+    # ------------------------------------------------------------------ #
+    def acquire_manual_override(self, instrument_key: str) -> bool:
+        """Acquire a temporary off-session lease for exactly one instrument.
+
+        Multiple tabs requesting the same key share one upstream streamer.
+        The final release stops that streamer. This never changes the global
+        market-session gate or the normal shared feed worker.
+        """
+        key = str(instrument_key or "").strip()
+        if not key or self._market_session_open():
+            return False
+
+        with self._manual_override_lock:
+            current = self._manual_overrides.get(key)
+            if current is not None:
+                current["ref_count"] += 1
+                logger.info(
+                    "[manual-feed] lease acquired key=%s refs=%d",
+                    key, current["ref_count"],
+                )
+                return True
+
+            if len(self._manual_overrides) >= self._manual_override_max_instruments:
+                logger.warning(
+                    "[manual-feed] override capacity reached (%d); rejecting %s",
+                    self._manual_override_max_instruments, key,
+                )
+                return False
+
+            stop_event = threading.Event()
+            entry: dict[str, Any] = {
+                "ref_count": 1,
+                "stop": stop_event,
+                "streamer": None,
+                "thread": None,
+            }
+            worker = threading.Thread(
+                target=self._run_manual_override,
+                args=(key, stop_event),
+                name=f"manual-upstox-{abs(hash(key)) % 1000000}",
+                daemon=True,
+            )
+            entry["thread"] = worker
+            self._manual_overrides[key] = entry
+            try:
+                worker.start()
+            except Exception:
+                self._manual_overrides.pop(key, None)
+                logger.exception("[manual-feed] failed to start worker for %s", key)
+                return False
+
+        logger.info("[manual-feed] lease started key=%s", key)
+        return True
+
+    def release_manual_override(self, instrument_key: str) -> None:
+        """Release one tab's lease and stop the worker after the last tab."""
+        key = str(instrument_key or "").strip()
+        if not key:
+            return
+
+        worker = None
+        streamer = None
+        with self._manual_override_lock:
+            entry = self._manual_overrides.get(key)
+            if entry is None:
+                return
+            entry["ref_count"] = max(0, int(entry.get("ref_count", 0)) - 1)
+            if entry["ref_count"] > 0:
+                logger.info(
+                    "[manual-feed] lease released key=%s refs=%d",
+                    key, entry["ref_count"],
+                )
+                return
+            self._manual_overrides.pop(key, None)
+            entry["stop"].set()
+            streamer = entry.get("streamer")
+            worker = entry.get("thread")
+
+        if streamer is not None:
+            try:
+                streamer.disconnect()
+            except Exception:
+                logger.exception("[manual-feed] disconnect failed for %s", key)
+        if worker and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=5)
+            if worker.is_alive():
+                logger.warning("[manual-feed] worker still stopping for %s", key)
+        logger.info("[manual-feed] final lease released key=%s", key)
+
+    def _run_manual_override(self, instrument_key: str, stop_event: threading.Event) -> None:
+        """Run one isolated upstream streamer while a live chart lease exists."""
+        sdk = _load_sdk()
+        if sdk is None:
+            logger.error("[manual-feed] upstox_client unavailable for %s", instrument_key)
+            return
+
+        while not stop_event.is_set():
+            # Never run a second upstream stream during the normal session.
+            if self._market_session_open():
+                stop_event.wait(1.0)
+                continue
+
+            streamer = None
+            try:
+                token = token_service.get_access_token()
+                if not token:
+                    raise RuntimeError("No Upstox access token available for manual feed")
+                configuration = sdk.Configuration()
+                configuration.access_token = token
+                client = sdk.ApiClient(configuration)
+                streamer = sdk.MarketDataStreamerV3(
+                    client, [instrument_key], config.UPSTOX_WS_MODE,
+                )
+                with self._manual_override_lock:
+                    entry = self._manual_overrides.get(instrument_key)
+                    if entry is None or entry["stop"] is not stop_event:
+                        break
+                    entry["streamer"] = streamer
+
+                streamer.on(
+                    "message",
+                    lambda message: self._handle_feed(message),
+                )
+                streamer.on(
+                    "error",
+                    lambda message: logger.warning(
+                        "[manual-feed] Upstox error key=%s: %s",
+                        instrument_key, message,
+                    ),
+                )
+                streamer.on(
+                    "close",
+                    lambda *args, **kwargs: logger.info(
+                        "[manual-feed] Upstox closed key=%s", instrument_key,
+                    ),
+                )
+                try:
+                    streamer.auto_reconnect(
+                        True,
+                        config.UPSTOX_WS_RECONNECT_INTERVAL,
+                        config.UPSTOX_WS_MAX_RETRIES or 0,
+                    )
+                except Exception:
+                    logger.exception(
+                        "[manual-feed] auto-reconnect setup failed for %s",
+                        instrument_key,
+                    )
+
+                logger.info(
+                    "[manual-feed] connecting isolated stream key=%s mode=%s",
+                    instrument_key, config.UPSTOX_WS_MODE,
+                )
+                streamer.connect()
+
+                # Some SDK versions return when the connection closes.
+                # Re-enter the loop with bounded delay while the lease remains.
+                stop_event.wait(max(1, config.UPSTOX_WS_RECONNECT_INTERVAL))
+            except Exception:
+                logger.exception(
+                    "[manual-feed] upstream worker failed for %s; retrying",
+                    instrument_key,
+                )
+                stop_event.wait(max(1, config.UPSTOX_WS_RECONNECT_INTERVAL))
+            finally:
+                if streamer is not None:
+                    try:
+                        streamer.disconnect()
+                    except Exception:
+                        logger.debug(
+                            "[manual-feed] streamer cleanup failed for %s",
+                            instrument_key, exc_info=True,
+                        )
+                with self._manual_override_lock:
+                    entry = self._manual_overrides.get(instrument_key)
+                    if entry is not None and entry["stop"] is stop_event:
+                        entry["streamer"] = None
+
+        logger.info("[manual-feed] worker exited key=%s", instrument_key)
 
     # ------------------------------------------------------------------ #
     # LTP cache                                                          #
