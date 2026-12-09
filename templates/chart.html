@@ -4879,8 +4879,11 @@ window.addEventListener("pageshow", event => {
   // connection; the previous server-side lease was released on pagehide.
   pageClosing = false;
   manualOverrideActive = false;
+  startPriceScaleWatcher();
+  startMarketStatusWatcher();
   updateManualFeedButton();
   refreshMarketFeedSession().then(() => {
+    updateManualFeedButton();
     if (isMarketOpenNow()) connectWebSocket();
   }).catch(() => {});
 });
