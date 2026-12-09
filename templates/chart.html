@@ -4164,10 +4164,18 @@ function connectWebSocket() {
   });
   socket.addEventListener("message", processWebSocketMessage);
   socket.addEventListener("error", error => console.error("Chart WebSocket error:", error));
-  socket.addEventListener("close", () => {
+  socket.addEventListener("close", event => {
     if (chartSocket === socket) chartSocket = null;
-    if (socket.__intentionalChartClose) return;
-    if (!pageClosing) scheduleReconnect();
+    if (socket.__intentionalChartClose || pageClosing) return;
+    // Policy/capacity failures are not transient network failures. Stop
+    // the override so the browser does not hammer a backend that denied it.
+    if (manualOverrideActive && event && (event.code === 1008 || event.code === 1013)) {
+      manualOverrideActive = false;
+      updateManualFeedButton();
+      setConnectionStatus("disconnected", "Manual connection denied");
+      return;
+    }
+    scheduleReconnect();
   });
 }
 
@@ -4853,6 +4861,17 @@ function cleanupChartConnection() {
 }
 window.addEventListener("pagehide", cleanupChartConnection);
 window.addEventListener("beforeunload", cleanupChartConnection);
+window.addEventListener("pageshow", event => {
+  if (!event.persisted) return;
+  // A page restored from the back-forward cache gets a fresh, non-override
+  // connection; the previous server-side lease was released on pagehide.
+  pageClosing = false;
+  manualOverrideActive = false;
+  updateManualFeedButton();
+  refreshMarketFeedSession().then(() => {
+    if (isMarketOpenNow()) connectWebSocket();
+  }).catch(() => {});
+});
 
 // ============================================================
 // COMPLETE CHART DATA JSON EXPORT
