@@ -4,22 +4,68 @@ Project: Real-Time Trading Signal
 Repository: 7b809/t_feed_v1
 Branch: isolation_v1
 
-Reset Point Commit: da0817c9a62110890b67b41661ce5e05002d4e24
+## Current Reset Point
+
+Reset Point Commit: 8df3dbf063ce6ebba0d1b78651c99e316f86d5f6
+Commit Message: feat(sandbox): validate versioned placement response schema
+Commit Date (UTC): 2026-12-09 05:43:05
+Commit Date (IST): 2026-12-09 11:13:05
+Reset Point Updated: 2026-12-10 (IST)
 Reset Point Visited Count: 1
 Last Visited: 2026-12-08
 
-## Current Point / Latest Follow-up
+Commit URL:
+https://github.com/7b809/t_feed_v1/commit/8df3dbf063ce6ebba0d1b78651c99e316f86d5f6
 
-Latest fetched baseline: fix(option-chain): remove duplicate access token parameter
+## Previous Reset Point
 
-Latest follow-up (2026-12-08):
-- Reviewed the Supertrend signal-plan Telegram notification flow.
-- Confirmed the code builds the detailed private Telegram plan and a shorter group-safe summary.
-- Confirmed isolated/opposite Supertrend WebSocket capture and signal processing are implemented.
-- Confirmed the signal plan is saved in sandbox mode and does not place an order.
-- Runtime Telegram delivery and live WebSocket connectivity for the specific signal still require verification from EC2 logs/status.
+Previous Reset Point Commit: da0817c9a62110890b67b41661ce5e05002d4e24
+Previous checkpoint description: fix(option-chain): remove duplicate access token parameter
+
+The current reset point supersedes the previous checkpoint. Keep the previous commit here for traceability.
+
+## Latest Project Changes
+
+The current checkpoint includes the sandbox order-placement response validation work:
+
+- Added sandbox response adapter: sandbox_services/sandbox_response_adapter.py
+- Added versioned successful placement response schema:
+  sandbox_services/response_schemas/place_by_budget_v1.json
+- Added versioned HTTP 422/error response schema:
+  sandbox_services/response_schemas/place_by_budget_error_v1.json
+- Updated sandbox_services/sandbox_order_execution_service.py to validate and normalize placement responses.
+- Updated tests/test_sandbox_order_execution_service.py for the response contract.
+- Updated README.md with the response contract and configuration notes.
+
+Important behavior captured by this checkpoint:
+
+- API acceptance, placement acceptance, and execution status are treated as separate states.
+- A successful_orders counter alone must not be treated as proof that an order was filled or that a position is open.
+- Position state requires explicit accepted placement, eligible execution state, and positive filled quantity.
+- Partial fills must retain the actual filled quantity.
+- Invalid or unrecognized response payloads fail closed rather than being treated as successful execution.
+- HTTP 422 responses are handled through the configured error-response schema.
+
+## Verification and Deployment Status
+
+GitHub branch verification: Confirmed; isolation_v1 points to the reset point commit above.
+Commit comparison against the previously recorded branch baseline: Identical at the time of verification.
+Automated tests: Not run as part of this checkpoint update; do not mark the test suite as passing.
+EC2 deployment: Not performed or verified by this checkpoint update.
+Runtime behavior: Must be verified separately using EC2 application logs and sandbox API responses.
+
+This file records a source-control checkpoint. It does not certify production readiness, successful tests, or a completed deployment.
 
 ## Reset Guidance
 
-Use the Reset Point Commit above as the known-good baseline before applying subsequent project changes.
-The Visited Count is incremented only when this checkpoint is actually revisited through a rollback/reset.
+1. Review the current working tree and preserve any uncommitted local changes.
+2. Fetch the latest remote references:
+   git fetch origin
+3. Before resetting, inspect the target commit and confirm that this is the intended recovery point:
+   git show --stat --oneline 8df3dbf063ce6ebba1d0b78651c99e316f86d5f6
+4. For a normal update when the local branch is behind, prefer:
+   git pull --ff-only origin isolation_v1
+5. Only use a hard reset when an intentional rollback is required and local changes have been backed up:
+   git reset --hard 8df3dbf063ce6ebba1d0b78651c99e316f86d5f6
+
+The Visited Count is incremented only when this checkpoint is actually revisited through a rollback/reset. Merely updating or reading this file does not increment the count.
