@@ -789,7 +789,7 @@ async def app_lifespan(app: FastAPI):
                 else:
                     # The daily token refresh is deliberately outside the
                     # market-data window. Do not open/restart a WebSocket at
-                    # 08:00; the archive manager owns the 09:16 startup.
+                    # 08:00; the archive manager owns the 09:00 startup.
                     feed_ok = None
                     feed_status = "idle_until_09:00_Asia/Kolkata"
 
@@ -810,7 +810,7 @@ async def app_lifespan(app: FastAPI):
                             f"Live feed restarted: {bool(feed_ok)}"
                             if feed_ok is not None
                             else "Live feed remains idle by schedule; "
-                                 "automatic startup is managed for 09:16 IST."
+                                 "automatic startup is managed for 09:00 IST."
                         )
                     ),
                     level="SUCCESS" if feed_ok is not False else "WARNING",
