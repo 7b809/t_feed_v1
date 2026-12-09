@@ -72,8 +72,16 @@ def test_http_422_response_is_archived_with_validation_body(tmp_path, monkeypatc
     _config(monkeypatch)
     monkeypatch.setenv("SANDBOX_ORDERS_AUDIT_DIR", str(tmp_path / "data" / "sandbox_orders"))
     error_body = {"detail": [{"loc": ["body", "lot"], "msg": "Field required", "type": "missing"}]}
-    monkeypatch.setattr(module.requests, "post", lambda *a, **k: _response(error_body, 422))
-    result = SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(), tmp_path / "422.json")
+    calls = []
+    monkeypatch.setattr(
+        module.requests, "post",
+        lambda *a, **k: calls.append(1) or _response(error_body, 422),
+    )
+    path = tmp_path / "422.json"
+    service = SandboxOrderExecutionService(tmp_path)
+    result = service.place_for_plan(_plan(), path)
+    service.place_for_plan(json.loads(path.read_text()), path)
+    assert calls == [1]
     assert result["http_status"] == 422
     assert result["placement_state"] == "VALIDATION_REJECTED"
     assert result["order_placed"] is False
