@@ -967,6 +967,7 @@
 const FEED_WS_URL = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws/live?all=true`;
 const INSTRUMENTS_URL = `/live/instruments`;
 const MARKET_STATUS_URL = `/live-sr/market-status`;
+const MARKET_SESSION_STATUS_URL = `/market-session`;
 const INDEX_SR_URL = (u) => `/live-sr/index/${encodeURIComponent(u)}`;
 const SUMMARY_URL = `/live-sr/summary`;
 
@@ -988,6 +989,8 @@ const state = {
     ticks: {},
     activeModalUnderlying: null,
     marketStatus: null,
+    marketSession: null,
+    marketSessionPollTimer: null,
     filteredIndexes: {},
     filteredKeys: new Set(),
     srPollTimer: null,
@@ -1860,26 +1863,82 @@ function updateSrOnly(underlying, data) {
 }
 
 /* ============================================================ */
+function isMarketFeedWindowOpen() {
+    return Boolean(state.marketSession && state.marketSession.is_open);
+}
+
+function closeFeedWebSocket(reason = "Market session closed") {
+    if (state.reconnectTimer) {
+        clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = null;
+    }
+    if (state.ws) {
+        const socket = state.ws;
+        state.ws = null;
+        try { socket.close(1000, reason); } catch (e) {}
+    }
+    state.connected = false;
+    setFeedStatus("disconnected");
+}
+
+async function loadMarketFeedSession() {
+    try {
+        const response = await fetch(MARKET_SESSION_STATUS_URL, { cache: "no-store" });
+        if (!response.ok) throw new Error("Market session endpoint returned " + response.status);
+        const payload = await response.json();
+        const wasOpen = isMarketFeedWindowOpen();
+        state.marketSession = payload;
+        const isOpen = isMarketFeedWindowOpen();
+        if (isOpen && !wasOpen) {
+            connectWebSocket();
+        } else if (!isOpen && (wasOpen || state.ws)) {
+            closeFeedWebSocket("Market session closed");
+        }
+    } catch (error) {
+        console.warn("Market feed session check failed; closing feed fail-safe:", error);
+        state.marketSession = { is_open: false };
+        closeFeedWebSocket("Market session status unavailable");
+    }
+}
+
 function connectWebSocket() {
+    if (!isMarketFeedWindowOpen()) {
+        setFeedStatus("disconnected");
+        return;
+    }
     if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) return;
     setFeedStatus("connecting");
     try { state.ws = new WebSocket(FEED_WS_URL); }
     catch (e) { scheduleWsReconnect(); return; }
-    state.ws.onopen = () => { state.connected = true; setFeedStatus("connected"); };
+    state.ws.onopen = () => {
+        if (!isMarketFeedWindowOpen()) {
+            closeFeedWebSocket("Market session closed");
+            return;
+        }
+        state.connected = true;
+        setFeedStatus("connected");
+    };
     state.ws.onmessage = (event) => {
         try { const data = JSON.parse(event.data); handleIncomingFeed(data); } catch (e) {}
     };
     state.ws.onclose = () => {
-        state.connected = false; state.ws = null;
-        setFeedStatus("disconnected"); scheduleWsReconnect();
+        state.connected = false;
+        state.ws = null;
+        if (isMarketFeedWindowOpen()) {
+            setFeedStatus("disconnected");
+            scheduleWsReconnect();
+        } else {
+            setFeedStatus("disconnected");
+        }
     };
     state.ws.onerror = () => {};
 }
 
 function scheduleWsReconnect() {
-    if (state.reconnectTimer) return;
+    if (!isMarketFeedWindowOpen() || state.reconnectTimer) return;
     state.reconnectTimer = setTimeout(() => {
-        state.reconnectTimer = null; connectWebSocket();
+        state.reconnectTimer = null;
+        if (isMarketFeedWindowOpen()) connectWebSocket();
     }, 4000);
 }
 
@@ -1966,23 +2025,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     await loadRegistry();
     await loadMarketStatus();
     await loadAllFilteredIndexes();
-    connectWebSocket();
+    await loadMarketFeedSession();
+    state.marketSessionPollTimer = setInterval(loadMarketFeedSession, 5000);
     startSrPolling();
 });
 
 document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
-    if (!state.ws || state.ws.readyState === WebSocket.CLOSED || state.ws.readyState === WebSocket.CLOSING) {
-        if (state.reconnectTimer) {
-            clearTimeout(state.reconnectTimer);
-            state.reconnectTimer = null;
-        }
-        connectWebSocket();
-    }
+    if (document.visibilityState === "visible") loadMarketFeedSession();
 });
 
 window.addEventListener("pagehide", () => {
-    if (state.ws) { try { state.ws.close(); } catch (e) {} }
+    closeFeedWebSocket("Dashboard page closed");
+    if (state.marketSessionPollTimer) clearInterval(state.marketSessionPollTimer);
     if (state.srPollTimer) clearInterval(state.srPollTimer);
 });
 </script>
