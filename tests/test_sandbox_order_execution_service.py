@@ -1,7 +1,21 @@
 from __future__ import annotations
 import json
+import pytest
 from types import SimpleNamespace
 from sandbox_services import sandbox_order_execution_service as module
+
+
+@pytest.fixture(autouse=True)
+def _disable_telegram_http(monkeypatch):
+    """Keep Telegram notifications out of sandbox HTTP request mocks.
+
+    The production services intentionally use the shared requests package.
+    Patching module.requests.post therefore also patches Telegram's
+    requests.post. Stub the imported notifier at this service boundary so
+    these tests count only sandbox placement/exit requests and never send
+    real Telegram messages.
+    """
+    monkeypatch.setattr(module, "send_private_isolation_html", lambda message: True)
 from sandbox_services.sandbox_order_execution_service import SandboxOrderExecutionService, monitor_sandbox_order_tick
 
 def _plan():
