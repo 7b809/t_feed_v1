@@ -194,8 +194,13 @@ def _ws_help_text(base_ws: str, base_http: str) -> str:
     add(f"Base HTTP URL:  {base_http}")
     add("")
     add("All sockets publish the 'feed' topic. Text frames, JSON payloads.")
-    add("Ticks are only emitted during NSE/BSE trading hours")
-    add("(09:15–15:30 IST, Mon–Fri, non-holiday).")
+    add("Normal automatic feed window:")
+    add(
+        f"({config.MARKET_SESSION_START}–{config.MARKET_SESSION_END} "
+        f"{config.MARKET_TIMEZONE}, configured trading days, non-holiday)."
+    )
+    add("A single-instrument chart may request a temporary manual override.")
+
     add("")
 
     add("-" * 64)
@@ -366,7 +371,14 @@ def _ws_help_json(base_ws: str, base_http: str) -> dict[str, Any]:
         "title": "Live Feed — WebSocket Help",
         "base_ws_url": base_ws,
         "base_http_url": base_http,
-        "trading_hours": "09:15–15:30 IST, Mon–Fri, non-holiday",
+        "trading_hours": (
+            f"{config.MARKET_SESSION_START}–{config.MARKET_SESSION_END} "
+            f"{config.MARKET_TIMEZONE}, configured trading days, non-holiday"
+        ),
+        "manual_chart_override": (
+            "A single selected instrument only; temporary to the WebSocket "
+            "lifetime and released when the client disconnects."
+        ),
         "topic": "feed",
         "endpoints": _WS_ROUTES,
         "url_encoding": {
