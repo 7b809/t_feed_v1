@@ -1,0 +1,11 @@
+{
+  "schema_version": "error-1.0.0",
+  "contract_name": "sandbox_place_by_budget_error_response",
+  "required_paths": [
+    {
+      "path": "detail",
+      "type": "array",
+      "min_items": 1
+    }
+  ]
+}

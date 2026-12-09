@@ -29,6 +29,27 @@ def _plan():
         "execution":{"mode":"sandbox_only","order_placed":False},
     }
 
+def _sample_response(execution_status="REJECTED", filled_quantity=0, average_price=0.0,
+                    rejection_reason="You need to add Rs. 3984.91 in your account to place this trade."):
+    detail={"order_id":"261209000167441","status":"rejected" if execution_status=="REJECTED" else ("partially_filled" if execution_status in {"PARTIALLY_FILLED","PARTIAL"} else "complete"),
+        "instrument_token":"NSE_FO|52842","trading_symbol":"NIFTY26D1526500CE","transaction_type":"BUY",
+        "quantity":130,"average_price":average_price,"filled_quantity":filled_quantity,
+        "pending_quantity":max(0,130-filled_quantity)}
+    if rejection_reason: detail["rejection_reason"]=rejection_reason
+    return {"status":"SUCCESS","mode":"EXECUTE","underlying_key":"NSE_INDEX|Nifty 50","underlying_symbol":"NIFTY",
+        "underlying_ltp":25892.85,"expiry_requested":None,"expiry_keyword":"next_week","expiry_used":"2026-12-15",
+        "option_type":"CE","execution_settings":{"transaction_type":"BUY","product":"D","order_type":"MARKET",
+        "lot":2,"validity":"DAY","is_amo":False,"slice_order":True},
+        "budget_range":{"min":30.0,"max":60.0,"basis":"option_contract_market_data_ltp"},
+        "matching_contracts_count":4,"selected_contracts_count":1,"max_orders":1,
+        "contracts_missing_ltp_count":0,"invalid_contract_rows":0,"successful_orders":1,"failed_orders":0,
+        "placement_results":[{"sequence":1,"instrument_key":"NSE_FO|52842","trading_symbol":"NIFTY 26500 CE 15 DEC 26",
+        "option_type":"CE","strike_price":26500.0,"selected_ltp":30.6,"required_margin":3978.0,"status":"SUCCESS",
+        "step":None,"error":None,"placement_status":"ACCEPTED","execution_status":execution_status,
+        "order_response":{"status":"placed","placement_status":"ACCEPTED","execution_status":execution_status,
+        "order_ids":["261209000167441"],"order_details":[detail],"quantity_mode":"LOTS","requested_lots":2,
+        "resolved_lot_size":65,"quantity":130}}]}
+
 def _response(body,status=200):
     return SimpleNamespace(status_code=status,json=lambda:body,text=json.dumps(body))
 
@@ -39,34 +60,41 @@ def _config(monkeypatch,enabled=True):
     "SANDBOX_HTTP_TIMEOUT_SECONDS":5}
     for key,value in values.items(): monkeypatch.setattr(module,key,value)
 
-def test_accepts_order_without_execution_status(tmp_path,monkeypatch):
-    _config(monkeypatch); monkeypatch.setenv("SANDBOX_ORDERS_AUDIT_DIR", str(tmp_path / "data" / "sandbox_orders")); seen={}
-    monkeypatch.setattr(module.requests,"post",lambda url,**kw: seen.update(url=url,payload=kw["json"]) or _response(
-        {"order_id":"261208000495400","status":"placed","placement_status":"ACCEPTED"}))
+def test_nested_rejected_execution_is_not_an_open_position(tmp_path, monkeypatch):
+    _config(monkeypatch)
+    monkeypatch.setenv("SANDBOX_ORDERS_AUDIT_DIR",str(tmp_path/"data"/"sandbox_orders"))
+    raw=_sample_response()
+    monkeypatch.setattr(module.requests,"post",lambda *a,**k:_response(raw))
     path=tmp_path/"plan.json"; result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),path)
-    assert result["order_placed"] is True and result["order_id"]=="261208000495400"
-    assert result["placement_state"]=="accepted"
-    assert seen["url"].endswith("/api/external/v1/options/place-by-budget")
-    assert seen["payload"]["option_type"]=="CE" and seen["payload"]["execute"] is True
-    assert seen["payload"]["budget_min"]==30 and seen["payload"]["budget_max"]==60
-    assert seen["payload"]["lot"]==1 and seen["payload"]["api_token"]=="secret"
-    saved = json.loads(path.read_text())
-    assert saved["execution"]["order_id"] == "261208000495400"
-    assert saved["execution"]["internal_order_id"].startswith("st-")
-    assert len(saved["execution"]["internal_order_id"]) == 27
-    assert saved["execution"]["tag"].startswith("st_b_27800_1m_")
-    assert len(saved["execution"]["tag"]) <= 20
-    assert seen["payload"]["tag"] == saved["execution"]["tag"]
-    audit_path = tmp_path / "data" / "sandbox_orders" / f"{saved['execution']['internal_order_id']}.json"
-    audit = json.loads(audit_path.read_text())
-    assert len(audit["requests"]) == 1
-    request = audit["requests"][0]
-    assert request["request_type"] == "placement"
-    assert request["request_url"] == seen["url"]
-    assert request["request_payload"]["api_token"] == "[REDACTED]"
-    assert request["request_payload"]["option_type"] == "CE"
-    assert request["http_status"] == 200
-    assert request["response_payload"]["order_id"] == "261208000495400"
+    assert result["api_status"]=="SUCCESS" and result["successful_orders"]==1
+    assert result["placement_accepted"] is True and result["placement_status"]=="ACCEPTED"
+    assert result["execution_status"]=="REJECTED" and result["order_id"]=="261209000167441"
+    assert result["filled_quantity"]==0 and result["average_price"]==0.0
+    assert result["position_open"] is False and result["order_placed"] is False
+    assert result["placement_state"]=="execution_rejected"
+    assert "add Rs. 3984.91" in result["rejection_reason"]
+    saved=json.loads(path.read_text()); assert saved["execution"]["response"]==raw
+    assert saved["execution"]["normalized_response"]["schema_version"]=="1.0.0"
+    audit=json.loads((tmp_path/"data"/"sandbox_orders"/f"{result['internal_order_id']}.json").read_text())
+    assert audit["requests"][0]["response_payload"]==raw
+    assert audit["requests"][0]["normalized_response"]["execution_status"]=="REJECTED"
+    monkeypatch.setenv("ISOLATED_DATA_DIR",str(tmp_path))
+    pp=tmp_path/"sandbox_services"/"20261208"/"2026-12-08__NSE_FO_42760_1m.json"
+    pp.parent.mkdir(parents=True); pp.write_text(json.dumps(saved))
+    rec={"trade_date_ist":"2026-12-08","isolation_id":"2026-12-08__NSE_FO|42760"}
+    assert monitor_sandbox_order_tick(rec,"NSE_FO|42760",{"ltp":39.0,"stale":False})["state"]=="no_filled_position"
+
+
+def test_partial_fill_creates_only_filled_position(tmp_path,monkeypatch):
+    _config(monkeypatch)
+    raw=_sample_response("PARTIALLY_FILLED",65,30.6,None)
+    monkeypatch.setattr(module.requests,"post",lambda *a,**k:_response(raw))
+    result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),tmp_path/"plan.json")
+    assert result["placement_accepted"] is True and result["execution_status"]=="PARTIALLY_FILLED"
+    assert result["filled_quantity"]==65 and result["position_open"] is True
+    assert result["order_placed"] is True and result["placement_state"]=="partially_filled"
+    assert result["order_id"]=="261209000167441"
+
 
 def test_http_422_response_is_archived_with_validation_body(tmp_path, monkeypatch):
     _config(monkeypatch)
@@ -132,7 +160,7 @@ def test_requires_exact_placement_contract(tmp_path,monkeypatch):
     monkeypatch.setattr(module.requests,"post",lambda *a,**k:_response(
         {"status":"SUCCESS","order_ids":["123"],"placement_status":"ACCEPTED"}))
     result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),tmp_path/"p.json")
-    assert result["order_placed"] is False and result["placement_state"]=="rejected_or_unconfirmed"
+    assert result["order_placed"] is False and result["placement_state"]=="SCHEMA_VALIDATION_FAILED"
 
 def test_invalid_option_type_fails_closed(tmp_path,monkeypatch):
     _config(monkeypatch); calls=[]
@@ -153,7 +181,7 @@ def test_placement_attempt_is_not_retried(tmp_path,monkeypatch):
 def _write_open_plan(tmp_path):
     path=tmp_path/"sandbox_services"/"20261208"/"2026-12-08__NSE_FO_42760_1m.json"
     path.parent.mkdir(parents=True); plan=_plan()
-    plan["execution"].update({"order_placed":True,"order_id":"261208000495400"})
+    plan["execution"].update({"order_placed":True,"position_open":True,"filled_quantity":65,"order_id":"261208000495400"})
     path.write_text(json.dumps(plan)); return path
 
 def test_stop_loss_exit_is_duplicate_proof_and_archived(tmp_path,monkeypatch):
@@ -190,8 +218,7 @@ def test_target_exit_and_wrong_or_stale_ticks(tmp_path,monkeypatch):
 
 def test_execute_false_is_preview_only(tmp_path,monkeypatch):
     _config(monkeypatch,enabled=False)
-    monkeypatch.setattr(module.requests,"post",lambda *a,**k:_response(
-        {"order_id":"preview","status":"placed","placement_status":"ACCEPTED"}))
+    monkeypatch.setattr(module.requests,"post",lambda *a,**k:_response(_sample_response("OPEN",0,0.0,None)))
     result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),tmp_path/"p.json")
     assert result["execute"] is False and result["order_placed"] is False
     assert result["placement_state"]=="preview_only"
@@ -203,11 +230,7 @@ def test_non_1m_is_rejected_but_1m_sell_places_opposite_option(tmp_path, monkeyp
 
     def place(url, **kwargs):
         calls.append((url, kwargs["json"]))
-        return _response({
-            "order_id": "261208000495401",
-            "status": "placed",
-            "placement_status": "ACCEPTED",
-        })
+        return _response(_sample_response("COMPLETE",130,30.6,None))
 
     monkeypatch.setattr(module.requests, "post", place)
     service = SandboxOrderExecutionService(tmp_path)
@@ -228,7 +251,7 @@ def test_non_1m_is_rejected_but_1m_sell_places_opposite_option(tmp_path, monkeyp
     placed = service.place_for_plan(bearish, tmp_path / "sell.json")
 
     assert placed["order_placed"] is True
-    assert placed["placement_state"] == "accepted"
+    assert placed["placement_state"] == "filled"
     assert placed["option_type"] == "PE"
     assert len(calls) == 1
     assert calls[0][1]["option_type"] == "PE"

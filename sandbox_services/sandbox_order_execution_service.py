@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from sandbox_services.sandbox_response_adapter import SchemaValidationError, normalize_place_by_budget_response
+
 from core.config import (
     SANDBOX_BASE_URL, SANDBOX_API_KEY, SANDBOX_ORDERS_ENABLED,
     SANDBOX_UNDERLYING_KEY, SANDBOX_BUDGET_MIN, SANDBOX_BUDGET_MAX,
@@ -147,7 +149,7 @@ def _audit_request_start(internal_order_id, request_type, url, payload, metadata
 
 
 def _audit_request_finish(internal_order_id, request_id, http_status=None,
-                          response_payload=None, error=None):
+                          response_payload=None, error=None, normalized_response=None):
     """Attach the HTTP response (or transport error) to its archived request."""
     path = _sandbox_audit_path(internal_order_id)
     document = _load_json(path) or {
@@ -165,6 +167,8 @@ def _audit_request_finish(internal_order_id, request_id, http_status=None,
             })
             if error is not None:
                 item["transport_error"] = str(error)[:1000]
+            if normalized_response is not None:
+                item["normalized_response"] = _redact_audit_value(normalized_response)
             break
     document["updated_at_ist"] = _now()
     _atomic_write(path, document)
@@ -174,7 +178,7 @@ def _notify_placement(document, execution):
     signal = document.get("first_signal") or {}
     target = document.get("target") or {}
     calc = document.get("calculation") or {}
-    body = execution.get("response") or {}
+    body = execution.get("normalized_response") or {}
     details = body.get("order_details") or []
     detail = details[0] if details and isinstance(details[0], dict) else {}
     lines = [
@@ -405,16 +409,32 @@ class SandboxOrderExecutionService:
                 status_code = getattr(response, "status_code", None)
                 _audit_request_finish(internal_order_id, audit_request_id, status_code, body)
                 if int(status_code or 0) == 422:
+                    from sandbox_services.sandbox_response_adapter import validate_error_response
+                    try:
+                        validate_error_response(body)
+                    except SchemaValidationError as exc:
+                        execution.update({
+                            "http_status": status_code, "response": body,
+                            "response_received_at_ist": _now(), "order_placed": False,
+                            "position_open": False, "placement_state": "SCHEMA_VALIDATION_FAILED",
+                            "schema_validation_errors": exc.errors,
+                            "error": "HTTP 422 response did not match the active error schema.",
+                        })
+                        _audit_request_finish(internal_order_id, audit_request_id, status_code, body,
+                            normalized_response={"schema_validation_errors": exc.errors})
+                        _atomic_write(path, document)
+                        _notify_placement(document, execution)
+                        return execution
                     validation_details = body.get("detail", body)
                     execution.update({
-                        "http_status": status_code,
-                        "response": body,
-                        "response_received_at_ist": _now(),
-                        "order_placed": False,
-                        "placement_state": "VALIDATION_REJECTED",
+                        "http_status": status_code, "response": body,
+                        "response_received_at_ist": _now(), "order_placed": False,
+                        "position_open": False, "placement_state": "VALIDATION_REJECTED",
                         "validation_error": validation_details,
                         "error": "Sandbox API rejected the placement payload with HTTP 422; automatic retry is suppressed.",
                     })
+                    _audit_request_finish(internal_order_id, audit_request_id, status_code, body,
+                        normalized_response={"schema_version": "error-1.0.0", "validation_error": validation_details})
                     _atomic_write(path, document)
                     logger.error(
                         "Sandbox placement validation rejected; retry suppressed | tag=%s | internal_order_id=%s | details=%s",
@@ -423,44 +443,83 @@ class SandboxOrderExecutionService:
                     _notify_placement(document, execution)
                     return execution
 
-                order_id = str(body.get("order_id") or "").strip() or None
-                accepted = (
+                try:
+                    normalized = normalize_place_by_budget_response(body)
+                except SchemaValidationError as exc:
+                    execution.update({
+                        "http_status": status_code, "response": body,
+                        "response_received_at_ist": _now(), "order_placed": False,
+                        "position_open": False, "filled_quantity": 0,
+                        "placement_state": "SCHEMA_VALIDATION_FAILED",
+                        "schema_validation_errors": exc.errors,
+                        "response_schema_version": exc.schema_version,
+                        "error": "Sandbox response did not match the active response schema; position management is disabled.",
+                    })
+                    _audit_request_finish(internal_order_id, audit_request_id, status_code, body,
+                        normalized_response={"schema_validation_errors": exc.errors,
+                                             "schema_version": exc.schema_version})
+                    _atomic_write(path, document)
+                    logger.error("Sandbox response schema validation failed | tag=%s | errors=%s", tag, exc.errors)
+                    _notify_placement(document, execution)
+                    return execution
+
+                _audit_request_finish(internal_order_id, audit_request_id, status_code, body,
+                                      normalized_response=normalized)
+                order_id = normalized["order_id"]
+                placement_accepted = (
                     200 <= int(status_code or 0) < 300
-                    and order_id is not None
-                    and str(body.get("status") or "").strip().lower() == "placed"
-                    and str(body.get("placement_status") or "").strip().upper() == "ACCEPTED"
-                    and payload["execute"] is True
+                    and normalized["api_status"] == "SUCCESS"
+                    and normalized["mode"] == "EXECUTE"
+                    and normalized["placement_result_status"] == "SUCCESS"
+                    and normalized["placement_status"] == "ACCEPTED"
+                    and bool(order_id)
                 )
+                position_open = (
+                    placement_accepted and payload["execute"] is True
+                    and normalized["position_open"] is True
+                    and normalized["filled_quantity"] > 0
+                )
+                detail = normalized["order_details"][0]
                 execution.update({
                     "http_status": status_code, "response": body,
+                    "normalized_response": normalized,
+                    "response_schema_version": normalized["schema_version"],
                     "response_received_at_ist": _now(), "order_id": order_id,
-                    "placement_status": body.get("placement_status"),
-                    "api_status": body.get("status"),
-                    "execution_status": body.get("execution_status"),
-                    "instrument_token": body.get("instrument_token"),
-                    "trading_symbol": body.get("trading_symbol"),
-                    "sandbox": body.get("sandbox"),
-                    "order_placed": bool(accepted),
-                    "placement_state": "accepted" if accepted else (
-                        "preview_only" if not payload["execute"] else "rejected_or_unconfirmed"
+                    "order_ids": normalized["order_ids"],
+                    "api_status": normalized["api_status"], "mode": normalized["mode"],
+                    "placement_result_status": normalized["placement_result_status"],
+                    "placement_status": normalized["placement_status"],
+                    "execution_status": normalized["execution_status"],
+                    "successful_orders": normalized["successful_orders"],
+                    "failed_orders": normalized["failed_orders"],
+                    "filled_quantity": normalized["filled_quantity"],
+                    "average_price": normalized["average_price"],
+                    "rejection_reason": normalized["rejection_reason"],
+                    "placement_accepted": placement_accepted,
+                    "position_open": position_open, "order_placed": position_open,
+                    "placement_state": (
+                        "preview_only" if not payload["execute"] else
+                        "execution_rejected" if normalized["execution_status"] in {"REJECTED", "CANCELLED"} and not position_open else
+                        "partially_filled" if position_open and normalized["execution_status"] in {"PARTIALLY_FILLED", "PARTIAL"} else
+                        "filled" if position_open else
+                        "accepted_unfilled" if placement_accepted else
+                        "placement_rejected_or_unconfirmed"
                     ),
                 })
-                details = body.get("order_details") or []
-                detail = details[0] if details and isinstance(details[0], dict) else {}
-                for field in ("instrument_token", "trading_symbol", "quantity", "average_price"):
+                for field in ("instrument_token", "trading_symbol", "quantity"):
                     execution[field] = execution.get(field) or detail.get(field)
-                if not accepted:
-                    execution["error"] = (
-                        "Required response: HTTP 2xx, order_id, status=placed and "
-                        "placement_status=ACCEPTED. execution_status is not required."
+                if not placement_accepted:
+                    execution["error"] = "Sandbox API or placement result did not confirm an accepted placement."
+                elif payload["execute"] and not position_open:
+                    execution["error"] = normalized["rejection_reason"] or (
+                        "Placement accepted, but no filled position was confirmed; exit monitoring remains disabled."
                     )
                 _atomic_write(path, document)
-                if accepted:
-                    logger.info("Sandbox order accepted | tag=%s | order_id=%s | token=%s",
-                                tag, order_id, execution.get("instrument_token"))
-                else:
-                    logger.warning("Sandbox order not accepted | tag=%s | HTTP=%s | status=%s | placement=%s | has_id=%s",
-                                   tag, status_code, body.get("status"), body.get("placement_status"), bool(order_id))
+                logger.info(
+                    "Sandbox placement normalized | tag=%s | placement=%s | execution=%s | filled=%s | position_open=%s",
+                    tag, normalized["placement_status"], normalized["execution_status"],
+                    normalized["filled_quantity"], position_open,
+                )
                 _notify_placement(document, execution)
             except requests.RequestException as exc:
                 _audit_request_finish(internal_order_id, audit_request_id, error=f"{type(exc).__name__}: {str(exc)[:500]}")
@@ -522,8 +581,10 @@ def monitor_sandbox_order_tick(record, feed_instrument_key, quote):
         if not document:
             return {"state": "no_plan"}
         execution = document.get("execution") or {}
-        if not execution.get("order_placed") or not execution.get("order_id"):
-            return {"state": "no_accepted_order"}
+        if (not execution.get("position_open") or not execution.get("order_id")
+                or _number(execution.get("filled_quantity")) is None
+                or _number(execution.get("filled_quantity")) <= 0):
+            return {"state": "no_filled_position"}
         if execution.get("exit_request_attempted"):
             return {"state": "exit_already_attempted"}
         source_key = str((document.get("signal_source") or {}).get("instrument_key") or "")

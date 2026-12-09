@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_version": "1.0.0",
+  "contract_name": "sandbox_place_by_budget_response",
+  "description": "Versioned field-path contract. Update this file and regression fixtures when the provider response changes.",
+  "known_execution_statuses": [
+    "REJECTED",
+    "CANCELLED",
+    "OPEN",
+    "PENDING",
+    "TRIGGER_PENDING",
+    "PARTIAL",
+    "PARTIALLY_FILLED",
+    "COMPLETE",
+    "FILLED",
+    "EXECUTED"
+  ],
+  "position_execution_statuses": [
+    "OPEN",
+    "PARTIAL",
+    "PARTIALLY_FILLED",
+    "COMPLETE",
+    "FILLED",
+    "EXECUTED"
+  ],
+  "required_paths": [
+    {
+      "path": "status",
+      "type": "string",
+      "allowed_values": [
+        "SUCCESS"
+      ]
+    },
+    {
+      "path": "mode",
+      "type": "string",
+      "allowed_values": [
+        "EXECUTE",
+        "PREVIEW"
+      ]
+    },
+    {
+      "path": "successful_orders",
+      "type": "integer",
+      "minimum": 0
+    },
+    {
+      "path": "failed_orders",
+      "type": "integer",
+      "minimum": 0
+    },
+    {
+      "path": "placement_results",
+      "type": "array",
+      "min_items": 1,
+      "max_items": 1
+    },
+    {
+      "path": "placement_results.0.status",
+      "type": "string"
+    },
+    {
+      "path": "placement_results.0.placement_status",
+      "type": "string"
+    },
+    {
+      "path": "placement_results.0.execution_status",
+      "type": "string"
+    },
+    {
+      "path": "placement_results.0.order_response",
+      "type": "object"
+    },
+    {
+      "path": "placement_results.0.order_response.order_ids",
+      "type": "array",
+      "min_items": 1,
+      "max_items": 1
+    },
+    {
+      "path": "placement_results.0.order_response.order_details",
+      "type": "array",
+      "min_items": 1,
+      "max_items": 1
+    },
+    {
+      "path": "placement_results.0.order_response.order_details.0.status",
+      "type": "string"
+    },
+    {
+      "path": "placement_results.0.order_response.order_details.0.filled_quantity",
+      "type": "integer",
+      "minimum": 0
+    },
+    {
+      "path": "placement_results.0.order_response.order_details.0.average_price",
+      "type": "number",
+      "minimum": 0
+    },
+    {
+      "path": "placement_results.0.order_response.order_details.0.rejection_reason",
+      "type": "string",
+      "required": false
+    },
+    {
+      "path": "placement_results.0.order_response.execution_status",
+      "type": "string"
+    }
+  ],
+  "field_paths": {
+    "api_status": "status",
+    "mode": "mode",
+    "successful_orders": "successful_orders",
+    "failed_orders": "failed_orders",
+    "placement_result_status": "placement_results.0.status",
+    "placement_status": "placement_results.0.placement_status",
+    "execution_status": "placement_results.0.execution_status",
+    "order_ids": "placement_results.0.order_response.order_ids",
+    "order_details": "placement_results.0.order_response.order_details",
+    "filled_quantity": "placement_results.0.order_response.order_details.0.filled_quantity",
+    "average_price": "placement_results.0.order_response.order_details.0.average_price",
+    "rejection_reason": "placement_results.0.order_response.order_details.0.rejection_reason",
+    "instrument_key": "placement_results.0.instrument_key",
+    "trading_symbol": "placement_results.0.trading_symbol",
+    "quantity": "placement_results.0.order_response.order_details.0.quantity",
+    "nested_execution_status": "placement_results.0.order_response.execution_status"
+  }
+}

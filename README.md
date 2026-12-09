@@ -147,3 +147,12 @@ uvicorn main:app --host 0.0.0.0 --port 8001
 - `/api/v1/logs` — log inspection endpoints.
 
 Existing MongoDB isolation records, local isolation archives, and completed backups are not removed by the code cleanup.
+
+
+## Sandbox placement response contract
+
+The place-by-budget response is validated and normalized through `sandbox_services/sandbox_response_adapter.py`. The active contract is `sandbox_services/response_schemas/place_by_budget_v1.json`; the HTTP 422 error contract is `place_by_budget_error_v1.json`. These files define provider field paths, required values, supported execution statuses, and statuses that can represent a filled position.
+
+To adapt to a provider response change, add a versioned schema JSON file and set `SANDBOX_PLACE_RESPONSE_SCHEMA` to its path. Override the HTTP 422 schema with `SANDBOX_PLACE_ERROR_RESPONSE_SCHEMA`. The adapter maps provider fields into a stable internal result; execution logic must not read provider-specific response paths directly.
+
+A placement marked `ACCEPTED` is not proof of a filled position. The service sets `position_open=true` only when the API response confirms `SUCCESS`, the placement result is `SUCCESS` and `ACCEPTED`, mode is `EXECUTE`, execution status is supported, and `filled_quantity > 0`. Partial fills retain the actual filled quantity. Exit monitoring requires this explicit position flag and a positive filled quantity. The complete raw response and normalized result are retained together in the plan and audit JSON. Schema mismatches fail closed as `SCHEMA_VALIDATION_FAILED`.
