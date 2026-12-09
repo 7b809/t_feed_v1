@@ -131,38 +131,12 @@ class LiveFeedArchiveService:
         }
 
     def _is_market_day(self, day: date) -> bool:
-        if day.weekday() >= 5:
-            return False
-        key = day.isoformat()
-        if key not in self._market_day_cache:
-            allowed = True
-            try:
-                from services.market_holiday_service import market_holiday_service
-                result = market_holiday_service.get_holiday(key)
-                if result.get("status") == "error":
-                    logger.warning(
-                        "[feed-archive] holiday lookup failed for %s; "
-                        "treating weekday as eligible: %s",
-                        key, result.get("error"),
-                    )
-                else:
-                    allowed = not bool(result.get("is_holiday"))
-            except Exception:
-                logger.exception(
-                    "[feed-archive] holiday lookup unavailable for %s; "
-                    "treating weekday as eligible", key,
-                )
-            self._market_day_cache[key] = allowed
-            # Keep this cache small; the holiday service maintains its own TTL.
-            if len(self._market_day_cache) > 20:
-                self._market_day_cache = {key: allowed}
-        return bool(self._market_day_cache[key])
+        """Use the canonical weekday and exchange-holiday gate."""
+        return config.market_session_is_trading_day(day)
 
     @staticmethod
     def _inside_market_window(now: datetime) -> bool:
-        start = dt_time(MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE)
-        stop = dt_time(MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE)
-        return start <= now.time() < stop
+        return config.market_session_is_open(now)
 
     def _next_market_start(self, now: datetime) -> datetime:
         candidate = now.date()
@@ -185,7 +159,7 @@ class LiveFeedArchiveService:
         )
 
     def _manage_market_window(self, now: datetime) -> bool:
-        active = self._is_market_day(now.date()) and self._inside_market_window(now)
+        active = config.market_session_is_open(now)
         if active:
             if self._window_state != "active":
                 logger.info(
@@ -368,7 +342,7 @@ class LiveFeedArchiveService:
 
     def on_feed(self, instrument_key: str, feed: dict, current_ts=None):
         now = _now()
-        if not isinstance(feed, dict) or not (self._is_market_day(now.date()) and self._inside_market_window(now)):
+        if not isinstance(feed, dict) or not config.market_session_is_open(now):
             return
         index_cfg = next((
             (slug, item) for slug, item in INDEX_ARCHIVE_CONFIG.items()
