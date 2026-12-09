@@ -970,7 +970,20 @@ async def _pump_with_client_listener(
                 except Exception:
                     pass
 
-    async def _market_close_loop():
+    async def _market_boundary_loop():
+        if manual_override_key:
+            # A manual lease is valid only until the configured session opens.
+            while not live_feed_service.is_market_session_open():
+                await asyncio.sleep(1)
+            try:
+                await ws.close(
+                    code=4001,
+                    reason="Market session opened; manual override released",
+                )
+            except Exception:
+                pass
+            return
+
         while live_feed_service.is_market_session_open():
             await asyncio.sleep(1)
         try:
@@ -980,10 +993,7 @@ async def _pump_with_client_listener(
 
     send_task = asyncio.create_task(_send_loop())
     recv_task = asyncio.create_task(_recv_loop())
-    market_task = (
-        asyncio.create_task(_market_close_loop())
-        if not manual_override_key else None
-    )
+    market_task = asyncio.create_task(_market_boundary_loop())
     tasks = [send_task, recv_task] + ([market_task] if market_task else [])
 
     try:
