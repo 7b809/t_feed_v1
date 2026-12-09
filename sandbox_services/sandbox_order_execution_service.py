@@ -245,10 +245,22 @@ class SandboxOrderExecutionService:
         if direction not in {"buy", "sell"}:
             direction = "unknown"
 
-        strike = str(target.get("strike") or "").strip()
+        strike = str(
+            target.get("strike")
+            or target.get("strike_price")
+            or target.get("strike_value")
+            or ""
+        ).strip()
         if not strike:
             symbol = str(target.get("trading_symbol") or "").strip().upper()
-            match = re.search(r"(\d{4,6})(?=\s*(?:CE|PE)$)", symbol)
+            # Standard NSE option symbols encode expiry before the strike,
+            # e.g. NIFTY26D0827800CE. Anchor after the expiry token so the
+            # final expiry digit is not accidentally included in the strike.
+            match = re.search(r"\d{2}[A-Z]\d{2}(\d{4,6})(?:CE|PE)$", symbol)
+            if not match:
+                # Fallback for symbols without the standard YY<month>D<DD>
+                # expiry segment: use the final five digits before CE/PE.
+                match = re.search(r"(\d{5})(?:CE|PE)$", symbol)
             strike = match.group(1) if match else "na"
         strike = re.sub(r"\D", "", strike) or "na"
 

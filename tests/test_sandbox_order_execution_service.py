@@ -113,6 +113,16 @@ def test_supertrend_tags_are_readable_deterministic_and_within_schema_limit():
     assert len(service._tag(plan)) <= 20
 
 
+
+def test_strike_is_parsed_after_expiry_not_from_expiry_digits():
+    plan = _plan()
+    assert SandboxOrderExecutionService._tag(plan).startswith("st_buy_27800_1m_")
+
+    plan["target"]["trading_symbol"] = "BANKNIFTY26D0848500PE"
+    plan["first_signal"]["signal"] = "sell"
+    assert SandboxOrderExecutionService._tag(plan).startswith("st_sell_48500_1m_")
+
+
 def test_requires_exact_placement_contract(tmp_path,monkeypatch):
     _config(monkeypatch)
     monkeypatch.setattr(module.requests,"post",lambda *a,**k:_response(
