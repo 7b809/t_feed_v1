@@ -121,7 +121,7 @@ def test_stop_loss_exit_is_duplicate_proof_and_archived(tmp_path,monkeypatch):
     saved=json.loads(path.read_text())
     assert saved["execution"]["exit_reason"]=="STOP_LOSS"
     assert saved["execution"]["exit_response"]["message"]=="accepted" and len(notices)==1
-    audit_path = tmp_path / "data" / "sandbox_orders" / f"{saved['execution']['internal_order_id']}.json"
+    audit_path = tmp_path / "sandbox_orders" / f"{saved['execution']['internal_order_id']}.json"
     audit = json.loads(audit_path.read_text())
     assert [item["request_type"] for item in audit["requests"]] == ["exit"]
     assert audit["requests"][0]["request_url"] == calls[0][0]
