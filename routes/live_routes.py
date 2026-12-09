@@ -867,7 +867,9 @@ def _ensure_subscriptions(keys: list[str] | None) -> None:
         _ensure_subscription(k)
 
 
-async def _pump_with_client_listener(ws: WebSocket, sub) -> None:
+async def _pump_with_client_listener(
+    ws: WebSocket, sub, *, manual_override_key: str | None = None,
+) -> None:
     """Pump broadcast messages to client while concurrently listening
     for incoming subscription messages.
 
@@ -904,6 +906,16 @@ async def _pump_with_client_listener(ws: WebSocket, sub) -> None:
                 or data.get("key")
             )
             keys = live_broadcast.parse_instrument_list(raw_keys)
+            if manual_override_key:
+                # A manual chart lease is strictly pinned to its selected key.
+                keys = [key for key in keys if key == manual_override_key]
+                if action == "clear":
+                    sub.instrument_keys.clear()
+                    await ws.send_text(json.dumps({
+                        "type": "subscriptions_cleared",
+                        "total_subscriptions": 0,
+                    }))
+                    continue
 
             try:
                 if action in {"subscribe", "sub"} and keys:
@@ -956,11 +968,15 @@ async def _pump_with_client_listener(ws: WebSocket, sub) -> None:
 
     send_task = asyncio.create_task(_send_loop())
     recv_task = asyncio.create_task(_recv_loop())
-    market_task = asyncio.create_task(_market_close_loop())
+    market_task = (
+        asyncio.create_task(_market_close_loop())
+        if not manual_override_key else None
+    )
+    tasks = [send_task, recv_task] + ([market_task] if market_task else [])
 
     try:
         done, pending = await asyncio.wait(
-            [send_task, recv_task, market_task],
+            tasks,
             return_when=asyncio.FIRST_COMPLETED,
         )
         for t in pending:
@@ -972,7 +988,8 @@ async def _pump_with_client_listener(ws: WebSocket, sub) -> None:
     finally:
         send_task.cancel()
         recv_task.cancel()
-        market_task.cancel()
+        if market_task:
+            market_task.cancel()
         await live_broadcast.unsubscribe(sub.id)
         try:
             await ws.close()
@@ -1011,8 +1028,10 @@ def _guest_single_chart_requested(ws: WebSocket) -> bool:
     return len(key) >= 3
 
 
-async def _authorize_chart_websocket(ws: WebSocket, *, allow_guest: bool = True) -> bool:
-    if not live_feed_service.is_market_session_open():
+async def _authorize_chart_websocket(
+    ws: WebSocket, *, allow_guest: bool = True, manual_override: bool = False,
+) -> bool:
+    if not live_feed_service.is_market_session_open() and not manual_override:
         await ws.close(
             code=1013,
             reason="Market feed is outside the configured trading session",
@@ -1098,40 +1117,82 @@ async def ws_chart(ws: WebSocket) -> None:
 @router.websocket("/all-feeds")
 @router.websocket("/ws/all-feeds")
 async def ws_all_feeds(ws: WebSocket) -> None:
-    """Direct route for client charts pointing to /all-feeds."""
-    if not await _authorize_chart_websocket(ws, allow_guest=True):
-        return
-    await ws.accept()
+    """Direct route for chart pages, including explicit off-session override."""
+    override_requested = str(
+        ws.query_params.get("manual_override") or ""
+    ).strip().lower() in {"1", "true", "yes", "on"}
     keys_param, underlying, strike, type_, all_ = _parse_filters(ws)
 
-    if keys_param:
-        _ensure_subscriptions(keys_param)
-        all_ = False
-    else:
-        all_ = True
-
-    keys, triples, _ = live_broadcast.resolve_subscription_params(
-        keys_param, underlying, strike, type_
-    )
-    sub = await live_broadcast.subscribe(
-        "feed",
-        instrument_keys=keys,
-        triples=triples,
-        all_instruments=all_,
-    )
-
-    await ws.send_text(
-        json.dumps(
-            {
-                "type": "subscribed",
-                "topic": "feed",
-                "status": "connected",
-                "instrument_keys": list(sub.instrument_keys),
-                "all": sub.all_instruments,
-            }
+    if override_requested and (
+        len(keys_param) != 1 or underlying or strike or type_ or all_
+    ):
+        await ws.close(
+            code=1008,
+            reason="Manual override requires exactly one selected instrument",
         )
-    )
-    await _pump_with_client_listener(ws, sub)
+        return
+
+    override_key = keys_param[0] if override_requested else None
+    if not await _authorize_chart_websocket(
+        ws, allow_guest=True, manual_override=bool(override_key),
+    ):
+        return
+
+    override_acquired = False
+    if override_key and not live_feed_service.is_market_session_open():
+        override_acquired = live_feed_service.acquire_manual_override(override_key)
+        if not override_acquired:
+            await ws.close(
+                code=1013,
+                reason="Manual feed override could not be started; retry later",
+            )
+            return
+
+    try:
+        await ws.accept()
+        if keys_param:
+            _ensure_subscriptions(keys_param)
+            all_ = False
+        else:
+            all_ = True
+
+        keys, triples, _ = live_broadcast.resolve_subscription_params(
+            keys_param, underlying, strike, type_
+        )
+        sub = await live_broadcast.subscribe(
+            "feed",
+            instrument_keys=keys,
+            triples=triples,
+            all_instruments=all_,
+        )
+
+        await ws.send_text(
+            json.dumps(
+                {
+                    "type": "subscribed",
+                    "topic": "feed",
+                    "status": "connected",
+                    "instrument_keys": list(sub.instrument_keys),
+                    "all": sub.all_instruments,
+                    "manual_override": bool(override_acquired),
+                }
+            )
+        )
+        await _pump_with_client_listener(
+            ws, sub,
+            manual_override_key=override_key if override_acquired else None,
+        )
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.exception("[ws-all-feeds] connection lifecycle failed")
+        try:
+            await ws.close(code=1011, reason="Live feed connection failed")
+        except Exception:
+            pass
+    finally:
+        if override_acquired and override_key:
+            live_feed_service.release_manual_override(override_key)
 
 
 @router.websocket("/list-feeds")
