@@ -152,7 +152,125 @@ PERFORMANCE_SNAPSHOT_CONNECT_TIMEOUT_MS = max(
 )
 
 MARKET_TIMEZONE = _str("MARKET_TIMEZONE", "Asia/Kolkata")
+# Canonical market-data WebSocket window. End is exclusive.
+MARKET_SESSION_START = _str("MARKET_SESSION_START", "09:00")
+MARKET_SESSION_END = _str("MARKET_SESSION_END", "15:45")
+MARKET_SESSION_DAYS = _csv("MARKET_SESSION_DAYS", "mon,tue,wed,thu,fri")
 MARKET_TIME_FORMAT = _str("MARKET_TIME_FORMAT", "%Y-%m-%d %H:%M:%S %Z")
+
+
+def _market_hhmm(value: str, fallback: tuple[int, int]) -> tuple[int, int]:
+    try:
+        hour_text, minute_text = str(value).strip().split(":", 1)
+        hour, minute = int(hour_text), int(minute_text)
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour, minute
+    except (TypeError, ValueError):
+        pass
+    return fallback
+
+
+def market_session_is_trading_day(day) -> bool:
+    """Shared weekday and Upstox exchange-holiday gate."""
+    from datetime import date
+    if not isinstance(day, date):
+        return False
+    day_names = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+    allowed = {day_names[x[:3].lower()] for x in MARKET_SESSION_DAYS if x[:3].lower() in day_names}
+    if day.weekday() not in (allowed or {0, 1, 2, 3, 4}):
+        return False
+    try:
+        from services.market_holiday_service import market_holiday_service
+        holiday = market_holiday_service.get_holiday(day.isoformat())
+        if holiday.get("status") == "error":
+            import logging
+            logging.getLogger(__name__).warning(
+                "[market-session] holiday lookup failed for %s; allowing configured weekday: %s",
+                day, holiday.get("error"),
+            )
+            return True
+        return not bool(holiday.get("is_holiday"))
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception(
+            "[market-session] holiday lookup unavailable for %s; allowing configured weekday",
+            day,
+        )
+        return True
+
+
+def market_session_is_open(at=None) -> bool:
+    """Return whether market WebSocket connections are allowed at the supplied time."""
+    from datetime import datetime, time as dt_time
+    from zoneinfo import ZoneInfo
+    try:
+        market_tz = ZoneInfo(MARKET_TIMEZONE)
+    except Exception:
+        market_tz = ZoneInfo("Asia/Kolkata")
+    now = at or datetime.now(market_tz)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=market_tz)
+    else:
+        now = now.astimezone(market_tz)
+    start_h, start_m = _market_hhmm(MARKET_SESSION_START, (9, 0))
+    end_h, end_m = _market_hhmm(MARKET_SESSION_END, (15, 45))
+    return (
+        market_session_is_trading_day(now.date())
+        and dt_time(start_h, start_m) <= now.time().replace(tzinfo=None) < dt_time(end_h, end_m)
+    )
+
+
+def market_session_status() -> dict:
+    """Public, secret-free market schedule state for browser clients."""
+    from datetime import datetime, timedelta, time as dt_time
+    from zoneinfo import ZoneInfo
+    try:
+        market_tz = ZoneInfo(MARKET_TIMEZONE)
+    except Exception:
+        market_tz = ZoneInfo("Asia/Kolkata")
+    now = datetime.now(market_tz)
+    start_h, start_m = _market_hhmm(MARKET_SESSION_START, (9, 0))
+    end_h, end_m = _market_hhmm(MARKET_SESSION_END, (15, 45))
+    start = dt_time(start_h, start_m)
+    end = dt_time(end_h, end_m)
+    trading_day = market_session_is_trading_day(now.date())
+    is_open = trading_day and start <= now.time().replace(tzinfo=None) < end
+    holiday = {}
+    if not trading_day and now.weekday() < 5:
+        try:
+            from services.market_holiday_service import market_holiday_service
+            holiday = market_holiday_service.get_holiday(now.date().isoformat())
+        except Exception:
+            pass
+    rows = holiday.get("holidays") or []
+    holiday_description = rows[0].get("description") if rows and isinstance(rows[0], dict) else None
+    next_open = None
+    for offset in range(0, 16):
+        candidate_day = now.date() + timedelta(days=offset)
+        if not market_session_is_trading_day(candidate_day):
+            continue
+        candidate = datetime.combine(candidate_day, start, tzinfo=market_tz)
+        if candidate > now:
+            next_open = candidate
+            break
+    return {
+        "status": "ok",
+        "date": now.date().isoformat(),
+        "time": now.isoformat(),
+        "timezone": MARKET_TIMEZONE,
+        "day_of_week": now.strftime("%A"),
+        "is_weekend": now.weekday() >= 5,
+        "is_holiday": bool(holiday.get("is_holiday")),
+        "is_trading_day": trading_day,
+        "is_open": is_open,
+        "start_time": start.strftime("%H:%M"),
+        "end_time": end.strftime("%H:%M"),
+        "next_open_at": next_open.isoformat() if next_open else None,
+        "next_open_label": next_open.strftime("%a %d %b %Y %H:%M %Z") if next_open else None,
+        "message": "Market feed session is active." if is_open else (
+            holiday_description or ("Weekend; market feed is closed." if now.weekday() >= 5 else "Outside the configured market feed window.")
+        ),
+    }
 
 # ---------------------------------------------------------------------------
 # Telegram — disabled in the V5 professional platform profile
