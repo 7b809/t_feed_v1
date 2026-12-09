@@ -223,11 +223,17 @@ def _market_schedule_for_instrument(instrument_key: str) -> dict[str, Any]:
     # Domestic chart and feed use the same environment-configured window.
     status = config.market_session_status()
     holidays = [status["date"]] if status.get("is_holiday") else []
+    weekday_map = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
+    weekdays = sorted({
+        weekday_map[item[:3].lower()]
+        for item in config.MARKET_SESSION_DAYS
+        if item[:3].lower() in weekday_map
+    })
     return {
         "profile": "india_regular",
         "label": "India Market",
         "timezone": config.MARKET_TIMEZONE,
-        "weekdays": [1, 2, 3, 4, 5],
+        "weekdays": weekdays or [1, 2, 3, 4, 5],
         "sessions": [
             {
                 "name": "Regular Session",
