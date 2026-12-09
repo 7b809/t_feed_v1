@@ -217,6 +217,7 @@ class SecretRedactingFormatter(logging.Formatter):
         re.compile(r"(?i)(bot)\d{5,}:[A-Za-z0-9_-]{20,}"),
         re.compile(r"(?i)(\b[A-Z0-9_]*(?:TOKEN|API[_-]?KEY|PASSWORD|PASSWD|SECRET|AUTHORIZATION)\b\s*[=:]\s*)(["']?)([^"'\s,};&]+)"),
         re.compile(r"(?i)([?&](?:access_token|api_key|token|secret|password)=)([^&\s]+)"),
+        re.compile(r"(?i)(\bAuthorization\s*[:=]\s*(?:Bearer|Basic)\s+)([^\s,;]+)"),
     )
 
     def format(self, record: logging.LogRecord) -> str:
