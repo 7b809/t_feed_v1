@@ -946,12 +946,22 @@ async def _pump_with_client_listener(ws: WebSocket, sub) -> None:
                 except Exception:
                     pass
 
+    async def _market_close_loop():
+        while live_feed_service.is_market_session_open():
+            await asyncio.sleep(1)
+        try:
+            await ws.close(code=1000, reason="Market feed session ended")
+        except Exception:
+            pass
+
     send_task = asyncio.create_task(_send_loop())
     recv_task = asyncio.create_task(_recv_loop())
+    market_task = asyncio.create_task(_market_close_loop())
 
     try:
         done, pending = await asyncio.wait(
-            [send_task, recv_task], return_when=asyncio.FIRST_COMPLETED
+            [send_task, recv_task, market_task],
+            return_when=asyncio.FIRST_COMPLETED,
         )
         for t in pending:
             t.cancel()
@@ -962,6 +972,7 @@ async def _pump_with_client_listener(ws: WebSocket, sub) -> None:
     finally:
         send_task.cancel()
         recv_task.cancel()
+        market_task.cancel()
         await live_broadcast.unsubscribe(sub.id)
         try:
             await ws.close()
@@ -1001,6 +1012,12 @@ def _guest_single_chart_requested(ws: WebSocket) -> bool:
 
 
 async def _authorize_chart_websocket(ws: WebSocket, *, allow_guest: bool = True) -> bool:
+    if not live_feed_service.is_market_session_open():
+        await ws.close(
+            code=1013,
+            reason="Market feed is outside the configured trading session",
+        )
+        return False
     mode = _websocket_access_mode(ws)
     if mode == "admin":
         return True
