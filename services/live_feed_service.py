@@ -10,9 +10,11 @@ SR integration + level isolation
 * On start, every subscribed instrument is registered with
   ``live_sr_levels_service``.
 * The shared market-data WebSocket is gated to the configured weekday,
-  non-holiday session window [09:16, 15:40) Asia/Kolkata. Outside that
+  non-holiday market session (09:00–15:45 IST by default). Outside that
   window it remains disconnected; the archive manager starts it at the
   next eligible session and stops it at the end of the window.
+* Explicit chart overrides use a separate, temporary shared streamer with
+  reference-counted instrument leases; they never open the global feed gate.
 * A mid-session SR backfill runs BEFORE the streamer thread is spawned,
   so the dashboard has OR/SR levels immediately when the feed starts.
 * Each tick is forwarded to ``live_sr_levels_service.on_tick`` so the
@@ -865,10 +867,15 @@ class LiveFeedService:
             logger.exception("Failed to publish feed snapshot")
 
     def status(self) -> dict[str, Any]:
+        with self._manual_override_lock:
+            manual_override_instruments = len(self._manual_overrides)
+            manual_override_clients = sum(self._manual_overrides.values())
         return {
             "running": bool(self._thread and self._thread.is_alive()),
             "mode": config.UPSTOX_WS_MODE,
             "instrument_count": len(self._subscribed),
+            "manual_override_instrument_count": manual_override_instruments,
+            "manual_override_client_count": manual_override_clients,
             "ltp_cached": len(self._latest_ltp),
             "generation": self._generation,
             "started_at": (
