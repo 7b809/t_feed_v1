@@ -342,7 +342,9 @@ def test_first_eligible_signal_stays_locked_while_waiting_for_live_price(tmp_pat
     }
     waiting = service.process_snapshots(
         record, "1m", initial,
-        ltp_provider=lambda key: {"ltp": None, "stale": True},
+        ltp_provider=lambda key: {
+            "ltp": None, "stale": True, "reason": "no_tick_received"
+        },
     )
     assert waiting["state"] == "waiting_for_live_entry_price"
 

@@ -330,6 +330,8 @@ class SandboxSupertrendSignalService:
 
             live_quote = self._get_live_quote(ltp_provider, target_key)
             entry = _number(live_quote.get("ltp"))
+            status_key = f"{isolation_id}|{interval}"
+            previous_state = (self._status.get(status_key) or {}).get("state")
             if entry is None or entry <= 0 or live_quote.get("stale") is True:
                 state = {
                     "state": "waiting_for_live_entry_price",
@@ -338,8 +340,31 @@ class SandboxSupertrendSignalService:
                     "target_instrument_key": target_key,
                     "quote": live_quote,
                 }
-                self._status[f"{isolation_id}|{interval}"] = state
+                self._status[status_key] = state
+                if previous_state != "waiting_for_live_entry_price":
+                    logger.warning(
+                        "[SANDBOX-LTP] LIVE_ENTRY_PRICE_UNAVAILABLE | isolation=%s | "
+                        "interval=%s | signal=%s | target_role=%s | target_key=%s | "
+                        "ltp=%s | stale=%s | age=%s | received_at=%s | reason=%s",
+                        isolation_id, interval, first_signal.get("signal"), target_role,
+                        target_key, live_quote.get("ltp"), live_quote.get("stale"),
+                        live_quote.get("age_seconds"), live_quote.get("received_at"),
+                        live_quote.get("reason") or "unspecified",
+                    )
+                else:
+                    logger.debug(
+                        "[SANDBOX-LTP] Still waiting | isolation=%s | interval=%s | target_key=%s | reason=%s",
+                        isolation_id, interval, target_key,
+                        live_quote.get("reason") or "unspecified",
+                    )
                 return state
+
+            logger.info(
+                "[SANDBOX-LTP] LIVE_ENTRY_PRICE_AVAILABLE | isolation=%s | interval=%s | "
+                "target_role=%s | target_key=%s | ltp=%.2f | age=%s | received_at=%s",
+                isolation_id, interval, target_role, target_key, entry,
+                live_quote.get("age_seconds"), live_quote.get("received_at"),
+            )
 
             # Capture a current live quote for both option legs for the group alert.
             # Reuse the selected leg's already-validated quote so the entry and

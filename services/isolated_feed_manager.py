@@ -84,6 +84,7 @@ class IsolatedFeedManager:
         self._market_listener = None
         self._market_listener_isolation_id = None
         self._pending_monitor_keys = set()
+        self._first_tick_seen = set()
 
     def _ensure_loop(self):
         with self._lock:
@@ -140,6 +141,9 @@ class IsolatedFeedManager:
                 "Superseded isolated Supertrend workers old_isolation=%s new_isolation=%s",
                 self._active_isolation_id, isolation_id,
             )
+        if self._active_isolation_id != isolation_id:
+            with self._lock:
+                self._first_tick_seen.clear()
         self._active_isolation_id = isolation_id
         self._active_isolation_record = dict(record)
         self._attach_market_tick_listener(record, isolation_id)
@@ -156,6 +160,10 @@ class IsolatedFeedManager:
                 self._tasks[task_key] = future
                 status_key = "|".join(str(part) for part in task_key)
                 self._status[status_key] = {"state": "starting", "instrument_key": key, "interval": interval}
+                logger.info(
+                    "Supertrend worker scheduled | isolation=%s | role=%s | key=%s | interval=%s",
+                    isolation_id, role, key, interval,
+                )
         logger.info("Supertrend capture scheduled isolation=%s legs=%d intervals=%s", isolation_id, len(valid), self.supertrend_intervals)
 
 
@@ -173,6 +181,7 @@ class IsolatedFeedManager:
         self._market_listener_isolation_id = None
         with self._lock:
             self._pending_monitor_keys.clear()
+            self._first_tick_seen.clear()
 
     def _attach_market_tick_listener(self, record: dict, isolation_id: str):
         """Monitor the actual Upstox feed messages, not Supertrend candle frames."""
@@ -209,6 +218,8 @@ class IsolatedFeedManager:
                     return
                 for key in keys.intersection(feeds):
                     with self._lock:
+                        first_tick = key not in self._first_tick_seen
+                        self._first_tick_seen.add(key)
                         if key in self._pending_monitor_keys:
                             continue
                         self._pending_monitor_keys.add(key)
@@ -220,7 +231,19 @@ class IsolatedFeedManager:
                             "stale": bool(instrument.get("stale", True)),
                             "age_seconds": instrument.get("age_seconds"),
                             "received_at": instrument.get("last_recv"),
+                            "reason": (
+                                "no_tick_received" if instrument.get("status") == "no_data"
+                                else "stale_market_tick" if instrument.get("stale") is True
+                                else None
+                            ),
                         }
+                        if first_tick:
+                            logger.info(
+                                "[SANDBOX-LTP] LIVE_TICK_RECEIVED | isolation=%s | key=%s | "
+                                "ltp=%s | stale=%s | age=%s | received_at=%s",
+                                isolation_id, key, quote["ltp"], quote["stale"],
+                                quote["age_seconds"], quote["received_at"],
+                            )
                         loop = self._loop
                         if loop is None or not loop.is_running():
                             with self._lock:
@@ -243,10 +266,30 @@ class IsolatedFeedManager:
                             key, isolation_id,
                         )
 
+            # Register the listener first so the first tick after subscribe is not lost.
             feed.add_message_listener(_on_market_message)
             self._market_feed = feed
             self._market_listener = _on_market_message
             self._market_listener_isolation_id = isolation_id
+
+            # Startup restoration bypasses IsolationService's normal subscribe
+            # call. Subscribe here as well; MarketFeedService.subscribe() is
+            # idempotent, so the normal isolation path remains safe.
+            newly_subscribed = feed.subscribe(sorted(keys))
+            health = feed.get_health() or {}
+            registered_keys = set((health.get("instruments") or {}).keys())
+            missing_keys = keys - registered_keys
+            logger.info(
+                "[SANDBOX-LTP] OPTION_LEG_SUBSCRIPTION | isolation=%s | requested=%s | "
+                "newly_subscribed=%s | registered=%s",
+                isolation_id, sorted(keys), newly_subscribed, sorted(registered_keys.intersection(keys)),
+            )
+            if missing_keys:
+                logger.error(
+                    "[SANDBOX-LTP] OPTION_LEG_SUBSCRIPTION_INCOMPLETE | isolation=%s | "
+                    "missing=%s | feed_running=%s",
+                    isolation_id, sorted(missing_keys), health.get("running"),
+                )
             logger.info(
                 "Sandbox market-tick listener attached | isolation=%s | instruments=%s",
                 isolation_id, sorted(keys),
@@ -301,7 +344,10 @@ class IsolatedFeedManager:
                 await asyncio.sleep(min(_until_session(now), 60))
                 continue
             try:
-                logger.info("%s WS connecting role=%s symbol=%s endpoint=/ws/supertrend", indicator.upper(), role, symbol)
+                logger.info(
+                    "%s WS connecting role=%s symbol=%s key=%s interval=%s endpoint=/ws/supertrend",
+                    indicator.upper(), role, symbol, key, interval,
+                )
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
                     connected_at = _now().isoformat()
                     self._status[task_key] = {
@@ -309,8 +355,8 @@ class IsolatedFeedManager:
                         "connected_at": connected_at,
                     }
                     logger.info(
-                        "%s feed connected | role=%s | instrument=%s | at=%s",
-                        indicator.upper(), role, symbol, connected_at,
+                        "%s feed connected | role=%s | instrument=%s | key=%s | interval=%s | at=%s",
+                        indicator.upper(), role, symbol, key, interval, connected_at,
                     )
                     backoff = ISOLATED_WS_INITIAL_BACKOFF_SECONDS
                     while True:
@@ -333,14 +379,14 @@ class IsolatedFeedManager:
                                 raw = raw.decode("utf-8")
                             payload = json.loads(raw)
                         except (UnicodeDecodeError, json.JSONDecodeError):
-                            logger.warning("%s WS received non-JSON frame key=%s", indicator, key)
+                            logger.warning("%s WS received non-JSON frame key=%s interval=%s", indicator, key, interval)
                             continue
                         if not isinstance(payload, dict):
                             continue
                         body = payload.get("data") if isinstance(payload.get("data"), dict) else payload
                         data_scope = body.get("data_scope") or payload.get("data_scope")
                         if self.require_today_scope and data_scope != "today_only":
-                            logger.warning("%s frame rejected: data_scope=%s key=%s", indicator.upper(), data_scope, key)
+                            logger.warning("%s frame rejected: data_scope=%s key=%s interval=%s", indicator.upper(), data_scope, key, interval)
                             continue
                         frame_interval = body.get("interval") or payload.get("interval")
                         if frame_interval and str(frame_interval).lower() != interval:
@@ -366,14 +412,23 @@ class IsolatedFeedManager:
                                 market_feed = get_feed_service()
                                 if market_feed is None:
                                     return {"ltp": None, "stale": True, "reason": "market_feed_unavailable"}
-                                health = market_feed.get_health()
-                                instrument = (health.get("instruments") or {}).get(instrument_key) or {}
+                                health = market_feed.get_health() or {}
+                                instruments = health.get("instruments") or {}
+                                instrument = instruments.get(instrument_key) or {}
                                 ltp = market_feed.get_ltp(instrument_key)
+                                reason = None
+                                if instrument_key not in instruments:
+                                    reason = "instrument_not_subscribed"
+                                elif instrument.get("status") == "no_data" or ltp is None:
+                                    reason = "no_tick_received"
+                                elif instrument.get("stale") is True:
+                                    reason = "stale_market_tick"
                                 return {
                                     "ltp": ltp,
                                     "stale": bool(instrument.get("stale", True)),
                                     "age_seconds": instrument.get("age_seconds"),
                                     "received_at": instrument.get("last_recv"),
+                                    "reason": reason,
                                 }
 
                             outcome = await asyncio.to_thread(
@@ -382,7 +437,7 @@ class IsolatedFeedManager:
                             )
                             if outcome.get("state") not in {
                                 "waiting_for_snapshot", "waiting_for_first_signal",
-                                "already_processed",
+                                "waiting_for_live_entry_price", "already_processed",
                             }:
                                 logger.info(
                                     "Sandbox signal evaluation | interval=%s | state=%s",
@@ -407,13 +462,13 @@ class IsolatedFeedManager:
                         event = payload.get("event")
                         if event == "connection_ack":
                             logger.info(
-                                "%s WS acknowledged | role=%s | instrument=%s",
-                                indicator.upper(), role, symbol,
+                                "%s WS acknowledged | role=%s | instrument=%s | key=%s | interval=%s",
+                                indicator.upper(), role, symbol, key, interval,
                             )
                         elif event == "snapshot":
                             logger.debug(
-                                "%s WS initial snapshot received | role=%s | instrument=%s",
-                                indicator.upper(), role, symbol,
+                                "%s WS initial snapshot received | role=%s | instrument=%s | key=%s | interval=%s",
+                                indicator.upper(), role, symbol, key, interval,
                             )
                         self._status[task_key] = {
                             "state": "receiving", "file": str(path), "last_event": event,
@@ -424,12 +479,12 @@ class IsolatedFeedManager:
                 raise
             except Exception as exc:
                 self._status[task_key] = {"state": "reconnecting", "file": str(path), "error_type": type(exc).__name__}
-                logger.warning("%s WS error role=%s key=%s error_type=%s; retry=%ss",
-                               indicator.upper(), role, key, type(exc).__name__, backoff)
+                logger.warning("%s WS error role=%s key=%s interval=%s error_type=%s; retry=%ss",
+                               indicator.upper(), role, key, interval, type(exc).__name__, backoff)
                 if backoff == ISOLATED_WS_INITIAL_BACKOFF_SECONDS:
                     logger.warning(
-                        "%s feed interrupted | role=%s | instrument=%s | error_type=%s",
-                        indicator.upper(), role, symbol, type(exc).__name__,
+                        "%s feed interrupted | role=%s | instrument=%s | key=%s | interval=%s | error_type=%s",
+                        indicator.upper(), role, symbol, key, interval, type(exc).__name__,
                     )
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, ISOLATED_WS_MAX_BACKOFF_SECONDS)

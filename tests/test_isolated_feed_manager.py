@@ -25,6 +25,15 @@ def test_market_feed_listener_dispatches_actual_ticks_once_per_pending_instrumen
         def __init__(self):
             self.listener = None
             self.removed = []
+            self.subscribed = []
+        def subscribe(self, keys):
+            self.subscribed.extend(keys)
+            return list(keys)
+        def get_health(self):
+            return {"running": True, "instruments": {
+                "NSE_FO|111": {"stale": False},
+                "NSE_FO|222": {"stale": False},
+            }}
         def add_message_listener(self, callback):
             self.listener = callback
         def remove_message_listener(self, callback):
@@ -65,6 +74,7 @@ def test_market_feed_listener_dispatches_actual_ticks_once_per_pending_instrumen
     }
     manager._attach_market_tick_listener(record, record["isolation_id"])
     assert feed.listener is not None
+    assert feed.subscribed == ["NSE_FO|111", "NSE_FO|222"]
     feed.listener({"NSE_FO|111": {"ltpc": {"ltp": 50.0}}})
     feed.listener({"NSE_FO|111": {"ltpc": {"ltp": 51.0}}})
     assert len(scheduled) == 1
@@ -80,6 +90,15 @@ def test_market_tick_listener_detaches_previous_isolation_before_replacing(monke
         def __init__(self):
             self.listeners = []
             self.removed = []
+            self.subscribed = []
+        def subscribe(self, keys):
+            self.subscribed.extend(keys)
+            return list(keys)
+        def get_health(self):
+            return {"running": True, "instruments": {
+                key: {"stale": False}
+                for key in self.subscribed
+            }}
         def add_message_listener(self, callback):
             self.listeners.append(callback)
         def remove_message_listener(self, callback):
