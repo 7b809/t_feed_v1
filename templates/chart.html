@@ -1552,7 +1552,6 @@ let reconnectTimer = null;
 let reconnectAttempts = 0;
 let pageClosing = false;
 let manualOverrideActive = false; // memory-only; never restored after reload
-let suppressNextSocketReconnect = false;
 let isLoadingHistory = false;
 let hasMoreHistory = true;
 const reconnectMaximumDelay = 15000;
@@ -4107,9 +4106,9 @@ function closeChartSocket(reason) {
   const socket = chartSocket;
   chartSocket = null;
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
-    suppressNextSocketReconnect = true;
+    socket.__intentionalChartClose = true;
     try { socket.close(1000, reason || "Chart connection closed"); }
-    catch (error) { suppressNextSocketReconnect = false; console.warn("Chart socket close failed:", error); }
+    catch (error) { console.warn("Chart socket close failed:", error); }
   }
 }
 function updateManualFeedButton() {
@@ -4167,7 +4166,7 @@ function connectWebSocket() {
   socket.addEventListener("error", error => console.error("Chart WebSocket error:", error));
   socket.addEventListener("close", () => {
     if (chartSocket === socket) chartSocket = null;
-    if (suppressNextSocketReconnect) { suppressNextSocketReconnect = false; return; }
+    if (socket.__intentionalChartClose) return;
     if (!pageClosing) scheduleReconnect();
   });
 }
