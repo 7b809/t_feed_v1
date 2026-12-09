@@ -4171,6 +4171,16 @@ function connectWebSocket() {
     if (socket.__intentionalChartClose || pageClosing) return;
     // Policy/capacity failures are not transient network failures. Stop
     // the override so the browser does not hammer a backend that denied it.
+    if (manualOverrideActive && event && event.code === 4001) {
+      manualOverrideActive = false;
+      updateManualFeedButton();
+      refreshMarketFeedSession().then(() => {
+        updateManualFeedButton();
+        if (isMarketOpenNow()) connectWebSocket();
+        else setConnectionStatus("closed", getFeedPausedLabel());
+      }).catch(() => setConnectionStatus("closed", getFeedPausedLabel()));
+      return;
+    }
     if (manualOverrideActive && event && (event.code === 1008 || event.code === 1013)) {
       manualOverrideActive = false;
       updateManualFeedButton();
