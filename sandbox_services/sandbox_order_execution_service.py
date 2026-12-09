@@ -264,11 +264,30 @@ class SandboxOrderExecutionService:
             strike = match.group(1) if match else "na"
         strike = re.sub(r"\D", "", strike) or "na"
 
-        internal_order_id = SandboxOrderExecutionService._internal_order_id(document)
-        digest = hashlib.sha256(internal_order_id.encode("utf-8")).hexdigest()
+        # Use the first signal's confirmed IST time as the readable suffix.
+        # Example: st_buy_27800_1m_0924. This keeps the broker tag meaningful
+        # and within the API's 20-character limit for standard 5-digit strikes.
+        confirmed_time = str(signal.get("confirmed_time") or "").strip()
+        tag_time = "0000"
+        if confirmed_time:
+            try:
+                parsed_time = datetime.fromisoformat(confirmed_time.replace("Z", "+00:00"))
+                if parsed_time.tzinfo is not None:
+                    parsed_time = parsed_time.astimezone(IST)
+                tag_time = parsed_time.strftime("%H%M")
+            except ValueError:
+                time_match = re.search(r"(?<!\\d)([01]\\d|2[0-3]):?([0-5]\\d)(?!\\d)", confirmed_time)
+                if time_match:
+                    tag_time = "".join(time_match.groups())
+
         base = f"st_{direction}_{strike}_1m"
-        suffix_length = max(0, min(4, 20 - len(base) - 1))
-        tag = f"{base}_{digest[:suffix_length]}" if suffix_length else base[:20]
+        tag = f"{base}_{tag_time}"
+        # Preserve the direction, interval, and time suffix if an unusual
+        # six-digit strike would otherwise exceed the broker's 20-char cap.
+        if len(tag) > 20:
+            overflow = len(tag) - 20
+            strike = strike[:-overflow] if len(strike) > overflow else strike
+            tag = f"st_{direction}_{strike}_1m_{tag_time}"
         return tag[:20]
 
     @staticmethod

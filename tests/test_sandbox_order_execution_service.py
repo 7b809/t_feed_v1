@@ -101,6 +101,10 @@ def test_supertrend_tags_are_readable_deterministic_and_within_schema_limit():
     assert buy_tag.startswith("st_buy_27800_1m_")
     assert len(buy_tag) <= 20
     assert service._tag(plan) == buy_tag
+    assert buy_tag == "st_buy_27800_1m_0931"
+
+    plan["first_signal"]["confirmed_time"] = "2026-12-08T13:54:00+05:30"
+    assert service._tag(plan) == "st_buy_27800_1m_1354"
 
     plan["first_signal"]["signal"] = "sell"
     plan["target"]["strike"] = 27800
