@@ -410,11 +410,9 @@ class LiveFeedService:
 
             self._manual_overrides.pop(key, None)
             streamer_to_restart = self._manual_override_streamer
-            if not self._manual_overrides:
-                if self._manual_override_stop is not None:
-                    self._manual_override_stop.set()
-            else:
-                self._manual_override_reconfigure.set()
+            self._manual_override_reconfigure.set()
+            if not self._manual_overrides and self._manual_override_stop is not None:
+                self._manual_override_stop.set()
 
         if streamer_to_restart is not None:
             try:
@@ -484,7 +482,34 @@ class LiveFeedService:
                         "instruments=%d mode=%s",
                         len(keys), config.UPSTOX_WS_MODE,
                     )
-                    streamer.connect()
+                    market_guard_stop = threading.Event()
+
+                    def _stop_at_market_open() -> None:
+                        while not market_guard_stop.wait(1.0):
+                            if self._market_session_open():
+                                logger.info(
+                                    "[manual-feed] market session opened; "
+                                    "stopping off-session upstream stream"
+                                )
+                                try:
+                                    streamer.disconnect()
+                                except Exception:
+                                    logger.exception(
+                                        "[manual-feed] market-open disconnect failed"
+                                    )
+                                return
+
+                    market_guard = threading.Thread(
+                        target=_stop_at_market_open,
+                        name="manual-feed-market-guard",
+                        daemon=True,
+                    )
+                    market_guard.start()
+                    try:
+                        streamer.connect()
+                    finally:
+                        market_guard_stop.set()
+                        market_guard.join(timeout=2)
                     self._manual_override_reconfigure.wait(
                         max(1, config.UPSTOX_WS_RECONNECT_INTERVAL)
                     )
