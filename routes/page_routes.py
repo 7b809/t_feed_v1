@@ -35,7 +35,6 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
-from core import config  # (likely already imported; add if missing)
 from core.auth import is_authenticated
 
 from services.instrument_registry import instrument_registry
