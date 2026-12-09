@@ -184,19 +184,19 @@ def market_session_is_trading_day(day) -> bool:
         holiday = market_holiday_service.get_holiday(day.isoformat())
         if holiday.get("status") == "error":
             import logging
-            logging.getLogger(__name__).warning(
-                "[market-session] holiday lookup failed for %s; allowing configured weekday: %s",
+            logging.getLogger(__name__).error(
+                "[market-session] holiday lookup failed for %s; keeping feed closed: %s",
                 day, holiday.get("error"),
             )
-            return True
+            return False
         return not bool(holiday.get("is_holiday"))
     except Exception:
         import logging
         logging.getLogger(__name__).exception(
-            "[market-session] holiday lookup unavailable for %s; allowing configured weekday",
+            "[market-session] holiday lookup unavailable for %s; keeping feed closed",
             day,
         )
-        return True
+        return False
 
 
 def market_session_is_open(at=None) -> bool:
@@ -236,12 +236,14 @@ def market_session_status() -> dict:
     trading_day = market_session_is_trading_day(now.date())
     is_open = trading_day and start <= now.time().replace(tzinfo=None) < end
     holiday = {}
+    holiday_status_unavailable = False
     if not trading_day and now.weekday() < 5:
         try:
             from services.market_holiday_service import market_holiday_service
             holiday = market_holiday_service.get_holiday(now.date().isoformat())
+            holiday_status_unavailable = holiday.get("status") == "error"
         except Exception:
-            pass
+            holiday_status_unavailable = True
     rows = holiday.get("holidays") or []
     holiday_description = rows[0].get("description") if rows and isinstance(rows[0], dict) else None
     next_open = None
@@ -270,6 +272,7 @@ def market_session_status() -> dict:
         "day_of_week": now.strftime("%A"),
         "is_weekend": now.weekday() >= 5,
         "is_holiday": bool(holiday.get("is_holiday")),
+        "holiday_status_unavailable": holiday_status_unavailable,
         "is_trading_day": trading_day,
         "is_open": is_open,
         "start_time": start.strftime("%H:%M"),
@@ -277,6 +280,8 @@ def market_session_status() -> dict:
         "next_open_at": next_open.isoformat() if next_open else None,
         "next_open_label": next_open.strftime("%a %d %b %Y %H:%M %Z") if next_open else None,
         "message": "Market feed session is active." if is_open else (
+            "Exchange holiday status unavailable; feed remains closed."
+            if holiday_status_unavailable else
             holiday_description or ("Weekend; market feed is closed." if now.weekday() >= 5 else "Outside the configured market feed window.")
         ),
     }
