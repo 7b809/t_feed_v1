@@ -215,7 +215,7 @@ class SecretRedactingFormatter(logging.Formatter):
 
     _PATTERNS = (
         re.compile(r"(?i)(bot)\d{5,}:[A-Za-z0-9_-]{20,}"),
-        re.compile(r"(?i)(\b(?:token|api[_-]?key|password|passwd|secret)\b\s*[=:]\s*)([^\s&;,]+)"),
+        re.compile(r"(?i)(\b[A-Z0-9_]*(?:TOKEN|API[_-]?KEY|PASSWORD|PASSWD|SECRET|AUTHORIZATION)\b\s*[=:]\s*)(["']?)([^"'\s,};&]+)"),
         re.compile(r"(?i)([?&](?:access_token|api_key|token|secret|password)=)([^&\s]+)"),
     )
 
@@ -224,8 +224,13 @@ class SecretRedactingFormatter(logging.Formatter):
         for pattern in self._PATTERNS:
             if pattern.groups == 1:
                 rendered = pattern.sub("[REDACTED]", rendered)
-            else:
+            elif pattern.groups == 2:
                 rendered = pattern.sub(r"\1[REDACTED]", rendered)
+            else:
+                rendered = pattern.sub(
+                    lambda match: match.group(1) + match.group(2) + "[REDACTED]",
+                    rendered,
+                )
         return rendered
 
 

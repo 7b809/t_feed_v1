@@ -33,10 +33,11 @@ def test_log_formatter_redacts_telegram_bot_tokens_and_secret_assignments():
     record = logging.LogRecord(
         "security_test", logging.ERROR, __file__, 1,
         "request failed url=https://api.telegram.org/bot123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef/sendMessage "
-        "API_KEY=sample-secret-value",
+        "API_KEY=sample-secret-value TELEGRAM_BOT_TOKEN=another-secret-value",
         (), None,
     )
     rendered = formatter.format(record)
     assert "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef" not in rendered
     assert "sample-secret-value" not in rendered
+    assert "another-secret-value" not in rendered
     assert "[REDACTED]" in rendered
