@@ -1189,7 +1189,10 @@ const SUBSCRIBE_URL = `/api/upstox/subscribe`;
 // INSTRUMENT-SPECIFIC MARKET SESSIONS
 // ============================================================
 const MARKET_SESSION_CONFIG = {{ market_schedule | tojson }};
-const MARKET_TZ = "Asia/Kolkata";
+const MARKET_TZ = MARKET_SESSION_CONFIG.timezone || "Asia/Kolkata";
+const MARKET_SESSION_STATUS_URL = "/market-session";
+let marketFeedSessionAllowed = false;
+let marketFeedSessionPollId = null;
 const IST_UTC_OFFSET_MIN = 330;
 const SESSION_START_OFFSET_SECONDS = 13500; // Existing 09:15 IST candle/session anchor
 
@@ -1360,7 +1363,22 @@ function getMarketSessionState(now = new Date()) {
 }
 
 function isMarketOpenNow() {
-  return getMarketSessionState().isOpen;
+  return getMarketSessionState().isOpen && marketFeedSessionAllowed;
+}
+
+async function refreshMarketFeedSession() {
+  const wasOpen = isMarketOpenNow();
+  try {
+    const response = await fetch(MARKET_SESSION_STATUS_URL, { cache: "no-store" });
+    if (!response.ok) throw new Error("Market session endpoint returned " + response.status);
+    const payload = await response.json();
+    marketFeedSessionAllowed = Boolean(payload && payload.is_open);
+  } catch (error) {
+    // Fail closed: no live connection without authoritative server status.
+    marketFeedSessionAllowed = false;
+    console.warn("[market] unable to confirm market session; feed paused", error);
+  }
+  if (wasOpen !== isMarketOpenNow()) updateMarketStatusUI();
 }
 
 function getFeedPausedLabel() {
@@ -2100,7 +2118,7 @@ function updateLivePriceLabel(open) {
 
 function updateMarketStatusUI() {
   const sessionState = getMarketSessionState();
-  const open = sessionState.isOpen;
+  const open = isMarketOpenNow();
   const giftNifty = MARKET_SESSION_CONFIG && MARKET_SESSION_CONFIG.profile === "gift_nifty";
   const changed = lastMarketOpenState !== null && lastMarketOpenState !== open;
   const previousOpen = lastMarketOpenState;
@@ -2184,17 +2202,26 @@ function updateMarketStatusUI() {
 }
 
 function startMarketStatusWatcher() {
+  refreshMarketFeedSession().catch(() => {});
   try { updateMarketStatusUI(); } catch (err) { console.warn("Market status init failed:", err); }
   if (marketStatusIntervalId) clearInterval(marketStatusIntervalId);
   marketStatusIntervalId = window.setInterval(() => {
     try { updateMarketStatusUI(); } catch (err) { console.warn("Market status tick failed:", err); }
   }, 1000);
+  if (marketFeedSessionPollId) clearInterval(marketFeedSessionPollId);
+  marketFeedSessionPollId = window.setInterval(() => {
+    refreshMarketFeedSession().catch(() => {});
+  }, 5000);
 }
 
 function stopMarketStatusWatcher() {
   if (marketStatusIntervalId) {
     clearInterval(marketStatusIntervalId);
     marketStatusIntervalId = null;
+  }
+  if (marketFeedSessionPollId) {
+    clearInterval(marketFeedSessionPollId);
+    marketFeedSessionPollId = null;
   }
 }
 
@@ -4738,6 +4765,7 @@ async function bootstrapChart() {
     LoadingOverlay.hide(260);
 
     await checkSubscriptionStatus();
+    await refreshMarketFeedSession();
 
     if (isMarketOpenNow()) {
       try { connectWebSocket(); } catch (err) { console.error("WebSocket init failed:", err); }
@@ -4758,6 +4786,10 @@ if (document.readyState === "complete" || document.readyState === "interactive")
     requestAnimationFrame(() => bootstrapChart());
   });
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshMarketFeedSession().catch(() => {});
+});
 
 window.addEventListener("beforeunload", () => {
   pageClosing = true;
