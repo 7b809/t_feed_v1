@@ -12,7 +12,12 @@ myenv/
 data/
 2026-*/
 2027-*/
-
+temp
+tests
+test
+output
+results
+analysis
 logs/
 *.log
 .DS_Store
