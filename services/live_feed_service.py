@@ -497,19 +497,28 @@ class LiveFeedService:
                     market_guard_stop = threading.Event()
 
                     def _stop_at_market_open() -> None:
+                        announced = False
                         while not market_guard_stop.wait(1.0):
                             if self._market_session_open():
-                                logger.info(
-                                    "[manual-feed] market session opened; "
-                                    "stopping off-session upstream stream"
-                                )
+                                if not announced:
+                                    logger.info(
+                                        "[manual-feed] market session opened; "
+                                        "stopping off-session upstream stream"
+                                    )
+                                    announced = True
+                                # Repeat while the session is open to cover the
+                                # narrow race where connect() starts just after
+                                # the first disconnect call.
                                 try:
                                     streamer.disconnect()
                                 except Exception:
-                                    logger.exception(
-                                        "[manual-feed] market-open disconnect failed"
+                                    logger.debug(
+                                        "[manual-feed] market-open disconnect "
+                                        "already closed or unavailable",
+                                        exc_info=True,
                                     )
-                                return
+                            else:
+                                announced = False
 
                     market_guard = threading.Thread(
                         target=_stop_at_market_open,
