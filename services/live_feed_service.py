@@ -472,7 +472,13 @@ class LiveFeedService:
                         self._manual_override_streamer = streamer
                         self._manual_override_reconfigure.clear()
 
-                    streamer.on("message", self._handle_feed)
+                    def _on_manual_message(message: Any) -> None:
+                        try:
+                            self._handle_feed(message)
+                        except Exception:
+                            logger.exception("[manual-feed] tick handler failed")
+
+                    streamer.on("message", _on_manual_message)
                     streamer.on(
                         "error",
                         lambda message: logger.warning(
