@@ -1052,6 +1052,12 @@ async def _authorize_chart_websocket(
     mode = _websocket_access_mode(ws)
     if mode == "admin":
         return True
+    if manual_override and mode == "guest":
+        await ws.close(
+            code=1008,
+            reason="Sign in is required for off-session manual feed access",
+        )
+        return False
     if not allow_guest:
         await ws.close(code=1008, reason="Administrator access required")
         return False
