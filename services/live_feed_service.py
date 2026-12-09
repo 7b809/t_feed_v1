@@ -202,39 +202,8 @@ class LiveFeedService:
     # Market-session gate                                                 #
     # ------------------------------------------------------------------ #
     def _market_session_open(self) -> bool:
-        """Return True only during the configured weekday, non-holiday feed window."""
-        try:
-            market_tz = ZoneInfo(getattr(config, "MARKET_TIMEZONE", "Asia/Kolkata"))
-        except Exception:
-            market_tz = ZoneInfo("Asia/Kolkata")
-        now = datetime.now(market_tz)
-        start = dt_time(MARKET_FEED_START_HOUR, MARKET_FEED_START_MINUTE)
-        stop = dt_time(MARKET_FEED_STOP_HOUR, MARKET_FEED_STOP_MINUTE)
-        if now.weekday() >= 5 or not (start <= now.time() < stop):
-            return False
-
-        day_key = now.date().isoformat()
-        if self._market_day_cache != day_key:
-            allowed = True
-            try:
-                from services.market_holiday_service import market_holiday_service
-                holiday = market_holiday_service.get_holiday(day_key)
-                if holiday.get("status") == "error":
-                    logger.warning(
-                        "[live-feed] holiday lookup failed for %s; "
-                        "allowing weekday session: %s",
-                        day_key, holiday.get("error"),
-                    )
-                else:
-                    allowed = not bool(holiday.get("is_holiday"))
-            except Exception:
-                logger.exception(
-                    "[live-feed] holiday lookup unavailable for %s; "
-                    "allowing weekday session", day_key,
-                )
-            self._market_day_cache = day_key
-            self._market_day_allowed = allowed
-        return bool(self._market_day_allowed)
+        """Return the canonical weekday, non-holiday market-feed state."""
+        return config.market_session_is_open()
 
     def is_market_session_open(self) -> bool:
         """Public session gate used by scheduled token refresh workflows."""
