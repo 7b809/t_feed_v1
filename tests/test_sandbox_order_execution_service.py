@@ -39,7 +39,7 @@ def _config(monkeypatch,enabled=True):
     for key,value in values.items(): monkeypatch.setattr(module,key,value)
 
 def test_accepts_order_without_execution_status(tmp_path,monkeypatch):
-    _config(monkeypatch); seen={}
+    _config(monkeypatch); monkeypatch.setenv("SANDBOX_ORDERS_AUDIT_DIR", str(tmp_path / "data" / "sandbox_orders")); seen={}
     monkeypatch.setattr(module.requests,"post",lambda url,**kw: seen.update(url=url,payload=kw["json"]) or _response(
         {"order_id":"261208000495400","status":"placed","placement_status":"ACCEPTED"}))
     path=tmp_path/"plan.json"; result=SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(),path)
@@ -65,6 +65,7 @@ def test_accepts_order_without_execution_status(tmp_path,monkeypatch):
 
 def test_http_422_response_is_archived_with_validation_body(tmp_path, monkeypatch):
     _config(monkeypatch)
+    monkeypatch.setenv("SANDBOX_ORDERS_AUDIT_DIR", str(tmp_path / "data" / "sandbox_orders"))
     error_body = {"detail": [{"loc": ["body", "lot"], "msg": "Field required", "type": "missing"}]}
     monkeypatch.setattr(module.requests, "post", lambda *a, **k: _response(error_body, 422))
     result = SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(), tmp_path / "422.json")

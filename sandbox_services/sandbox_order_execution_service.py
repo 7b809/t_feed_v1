@@ -113,8 +113,8 @@ def _redact_audit_value(value):
         return [_redact_audit_value(item) for item in value]
     if isinstance(value, str):
         return re.sub(
-            r"(?i)([?&](?:api_token|access_token|auth_token|token|api_key|password|secret)=)[^&\\s]+",
-            r"\\1[REDACTED]",
+            r"(?i)([?&](?:api_token|access_token|auth_token|token|api_key|password|secret)=)[^&\s]+",
+            r"\1[REDACTED]",
             value,
         )
     return value
