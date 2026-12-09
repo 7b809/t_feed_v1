@@ -52,7 +52,11 @@ def test_accepts_order_without_execution_status(tmp_path,monkeypatch):
     assert seen["payload"]["lot"]==1 and seen["payload"]["api_token"]=="secret"
     saved = json.loads(path.read_text())
     assert saved["execution"]["order_id"] == "261208000495400"
-    assert saved["execution"]["internal_order_id"] == saved["execution"]["tag"]
+    assert saved["execution"]["internal_order_id"].startswith("st-")
+    assert len(saved["execution"]["internal_order_id"]) == 27
+    assert saved["execution"]["tag"].startswith("st_buy_27800_1m_")
+    assert len(saved["execution"]["tag"]) <= 20
+    assert seen["payload"]["tag"] == saved["execution"]["tag"]
     audit_path = tmp_path / "data" / "sandbox_orders" / f"{saved['execution']['internal_order_id']}.json"
     audit = json.loads(audit_path.read_text())
     assert len(audit["requests"]) == 1
@@ -71,11 +75,34 @@ def test_http_422_response_is_archived_with_validation_body(tmp_path, monkeypatc
     monkeypatch.setattr(module.requests, "post", lambda *a, **k: _response(error_body, 422))
     result = SandboxOrderExecutionService(tmp_path).place_for_plan(_plan(), tmp_path / "422.json")
     assert result["http_status"] == 422
+    assert result["placement_state"] == "VALIDATION_REJECTED"
+    assert result["order_placed"] is False
+    assert result["validation_error"] == error_body["detail"]
     audit_path = tmp_path / "data" / "sandbox_orders" / f"{result['internal_order_id']}.json"
     audit = json.loads(audit_path.read_text())
     assert audit["requests"][0]["http_status"] == 422
     assert audit["requests"][0]["response_payload"] == error_body
     assert audit["requests"][0]["request_payload"]["api_token"] == "[REDACTED]"
+
+
+
+def test_supertrend_tags_are_readable_deterministic_and_within_schema_limit():
+    plan = _plan()
+    service = SandboxOrderExecutionService()
+    buy_tag = service._tag(plan)
+    assert buy_tag.startswith("st_buy_27800_1m_")
+    assert len(buy_tag) <= 20
+    assert service._tag(plan) == buy_tag
+
+    plan["first_signal"]["signal"] = "sell"
+    plan["target"]["strike"] = 27800
+    sell_tag = service._tag(plan)
+    assert sell_tag.startswith("st_sell_27800_1m_")
+    assert len(sell_tag) <= 20
+    assert sell_tag != buy_tag
+
+    plan["target"]["strike"] = 123456
+    assert len(service._tag(plan)) <= 20
 
 
 def test_requires_exact_placement_contract(tmp_path,monkeypatch):

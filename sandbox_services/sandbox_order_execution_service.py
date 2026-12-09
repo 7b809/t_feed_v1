@@ -223,7 +223,8 @@ class SandboxOrderExecutionService:
         self.root = Path(root or os.getenv("ISOLATED_DATA_DIR", "data/isolated"))
 
     @staticmethod
-    def _tag(document):
+    def _internal_order_id(document):
+        """Stable full-length application/audit identifier for one signal event."""
         signal = document.get("first_signal") or {}
         source = document.get("signal_source") or {}
         raw = "|".join((
@@ -234,6 +235,29 @@ class SandboxOrderExecutionService:
             str(document.get("interval") or ""),
         ))
         return "st-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _tag(document):
+        """Build a readable, deterministic broker tag within the 20-char API limit."""
+        signal = document.get("first_signal") or {}
+        target = document.get("target") or {}
+        direction = str(signal.get("signal") or "").strip().lower()
+        if direction not in {"buy", "sell"}:
+            direction = "unknown"
+
+        strike = str(target.get("strike") or "").strip()
+        if not strike:
+            symbol = str(target.get("trading_symbol") or "").strip().upper()
+            match = re.search(r"(\d{4,6})(?=\s*(?:CE|PE)$)", symbol)
+            strike = match.group(1) if match else "na"
+        strike = re.sub(r"\D", "", strike) or "na"
+
+        internal_order_id = SandboxOrderExecutionService._internal_order_id(document)
+        digest = hashlib.sha256(internal_order_id.encode("utf-8")).hexdigest()
+        base = f"st_{direction}_{strike}_1m"
+        suffix_length = max(0, min(4, 20 - len(base) - 1))
+        tag = f"{base}_{digest[:suffix_length]}" if suffix_length else base[:20]
+        return tag[:20]
 
     @staticmethod
     def _option_type(document):
@@ -266,7 +290,9 @@ class SandboxOrderExecutionService:
                 logger.warning("Sandbox placement skipped: attempt already persisted | tag=%s", execution.get("tag"))
                 return execution
 
-            option_type, tag = self._option_type(document), self._tag(document)
+            option_type = self._option_type(document)
+            internal_order_id = self._internal_order_id(document)
+            tag = self._tag(document)
             if option_type not in {"CE", "PE"}:
                 execution.update({
                     "mode": "sandbox_only", "order_placed": False,
@@ -312,7 +338,7 @@ class SandboxOrderExecutionService:
             execution.update({
                 "mode": "sandbox_only", "order_placed": False,
                 "placement_attempted": True, "placement_state": "request_in_progress",
-                "internal_order_id": tag,
+                "internal_order_id": internal_order_id,
                 "tag": tag, "option_type": option_type,
                 "underlying_key": payload["underlying_key"],
                 "budget_min": budget_min, "budget_max": budget_max, "lot": lot,
@@ -340,7 +366,7 @@ class SandboxOrderExecutionService:
                 tag, option_type, budget_min, budget_max, lot, payload["execute"],
             )
             audit_request_id = _audit_request_start(
-                tag, "placement", url, payload,
+                internal_order_id, "placement", url, payload,
                 metadata={
                     "isolation_id": document.get("isolation_id"),
                     "interval": interval,
@@ -351,7 +377,26 @@ class SandboxOrderExecutionService:
                 response = requests.post(url, json=payload, timeout=SANDBOX_HTTP_TIMEOUT_SECONDS)
                 body = _response_body(response)
                 status_code = getattr(response, "status_code", None)
-                _audit_request_finish(tag, audit_request_id, status_code, body)
+                _audit_request_finish(internal_order_id, audit_request_id, status_code, body)
+                if int(status_code or 0) == 422:
+                    validation_details = body.get("detail", body)
+                    execution.update({
+                        "http_status": status_code,
+                        "response": body,
+                        "response_received_at_ist": _now(),
+                        "order_placed": False,
+                        "placement_state": "VALIDATION_REJECTED",
+                        "validation_error": validation_details,
+                        "error": "Sandbox API rejected the placement payload with HTTP 422; automatic retry is suppressed.",
+                    })
+                    _atomic_write(path, document)
+                    logger.error(
+                        "Sandbox placement validation rejected; retry suppressed | tag=%s | internal_order_id=%s | details=%s",
+                        tag, internal_order_id, validation_details,
+                    )
+                    _notify_placement(document, execution)
+                    return execution
+
                 order_id = str(body.get("order_id") or "").strip() or None
                 accepted = (
                     200 <= int(status_code or 0) < 300
@@ -392,7 +437,7 @@ class SandboxOrderExecutionService:
                                    tag, status_code, body.get("status"), body.get("placement_status"), bool(order_id))
                 _notify_placement(document, execution)
             except requests.RequestException as exc:
-                _audit_request_finish(tag, audit_request_id, error=f"{type(exc).__name__}: {str(exc)[:500]}")
+                _audit_request_finish(internal_order_id, audit_request_id, error=f"{type(exc).__name__}: {str(exc)[:500]}")
                 execution.update({
                     "placement_state": "outcome_unknown",
                     "error": f"{type(exc).__name__}: {str(exc)[:500]}",
@@ -402,7 +447,7 @@ class SandboxOrderExecutionService:
                 logger.exception("Sandbox placement outcome unknown; retry suppressed | tag=%s", tag)
                 _notify_placement(document, execution)
             except Exception as exc:
-                _audit_request_finish(tag, audit_request_id, error=f"{type(exc).__name__}: {str(exc)[:500]}")
+                _audit_request_finish(internal_order_id, audit_request_id, error=f"{type(exc).__name__}: {str(exc)[:500]}")
                 execution.update({
                     "placement_state": "internal_error",
                     "error": f"{type(exc).__name__}: {str(exc)[:500]}",
