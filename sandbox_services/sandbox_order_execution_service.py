@@ -280,15 +280,10 @@ class SandboxOrderExecutionService:
                 if time_match:
                     tag_time = "".join(time_match.groups())
 
-        base = f"st_{direction}_{strike}_1m"
-        tag = f"{base}_{tag_time}"
-        # Preserve the direction, interval, and time suffix if an unusual
-        # six-digit strike would otherwise exceed the broker's 20-char cap.
-        if len(tag) > 20:
-            overflow = len(tag) - 20
-            strike = strike[:-overflow] if len(strike) > overflow else strike
-            tag = f"st_{direction}_{strike}_1m_{tag_time}"
-        return tag[:20]
+        # Broker tags are limited to 20 characters. Compact direction
+        # codes preserve the complete strike and HHMM timestamp for both sides.
+        direction_code = {"buy": "b", "sell": "s"}.get(direction, "u")
+        return f"st_{direction_code}_{strike}_1m_{tag_time}"[:20]
 
     @staticmethod
     def _option_type(document):

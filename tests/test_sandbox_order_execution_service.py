@@ -54,7 +54,7 @@ def test_accepts_order_without_execution_status(tmp_path,monkeypatch):
     assert saved["execution"]["order_id"] == "261208000495400"
     assert saved["execution"]["internal_order_id"].startswith("st-")
     assert len(saved["execution"]["internal_order_id"]) == 27
-    assert saved["execution"]["tag"].startswith("st_buy_27800_1m_")
+    assert saved["execution"]["tag"].startswith("st_b_27800_1m_")
     assert len(saved["execution"]["tag"]) <= 20
     assert seen["payload"]["tag"] == saved["execution"]["tag"]
     audit_path = tmp_path / "data" / "sandbox_orders" / f"{saved['execution']['internal_order_id']}.json"
@@ -98,18 +98,18 @@ def test_supertrend_tags_are_readable_deterministic_and_within_schema_limit():
     plan = _plan()
     service = SandboxOrderExecutionService()
     buy_tag = service._tag(plan)
-    assert buy_tag.startswith("st_buy_27800_1m_")
+    assert buy_tag.startswith("st_b_27800_1m_")
     assert len(buy_tag) <= 20
     assert service._tag(plan) == buy_tag
-    assert buy_tag == "st_buy_27800_1m_0931"
+    assert buy_tag == "st_b_27800_1m_0931"
 
     plan["first_signal"]["confirmed_time"] = "2026-12-08T13:54:00+05:30"
-    assert service._tag(plan) == "st_buy_27800_1m_1354"
+    assert service._tag(plan) == "st_b_27800_1m_1354"
 
     plan["first_signal"]["signal"] = "sell"
     plan["target"]["strike"] = 27800
     sell_tag = service._tag(plan)
-    assert sell_tag.startswith("st_sell_27800_1m_")
+    assert sell_tag.startswith("st_s_27800_1m_")
     assert len(sell_tag) <= 20
     assert sell_tag != buy_tag
 
@@ -120,11 +120,11 @@ def test_supertrend_tags_are_readable_deterministic_and_within_schema_limit():
 
 def test_strike_is_parsed_after_expiry_not_from_expiry_digits():
     plan = _plan()
-    assert SandboxOrderExecutionService._tag(plan).startswith("st_buy_27800_1m_")
+    assert SandboxOrderExecutionService._tag(plan).startswith("st_b_27800_1m_")
 
     plan["target"]["trading_symbol"] = "BANKNIFTY26D0848500PE"
     plan["first_signal"]["signal"] = "sell"
-    assert SandboxOrderExecutionService._tag(plan).startswith("st_sell_48500_1m_")
+    assert SandboxOrderExecutionService._tag(plan).startswith("st_s_48500_1m_")
 
 
 def test_requires_exact_placement_contract(tmp_path,monkeypatch):
