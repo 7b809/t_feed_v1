@@ -329,6 +329,14 @@ class LiveFeedService:
         key = str(instrument_key or "").strip()
         if not key or self._market_session_open():
             return False
+        with self._manual_override_lock:
+            if key in self._manual_overrides:
+                self._manual_overrides[key] += 1
+                logger.info(
+                    "[manual-feed] lease acquired key=%s refs=%d",
+                    key, self._manual_overrides[key],
+                )
+                return True
         if _load_sdk() is None:
             logger.error("[manual-feed] SDK unavailable; rejecting override for %s", key)
             return False
@@ -342,6 +350,8 @@ class LiveFeedService:
 
         streamer_to_restart = None
         with self._manual_override_lock:
+            # Another chart may have acquired this key while token validation
+            # was in progress; share its lease instead of creating a duplicate.
             if key in self._manual_overrides:
                 self._manual_overrides[key] += 1
                 logger.info(
