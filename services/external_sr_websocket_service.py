@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 import websockets
 from websockets.exceptions import ConnectionClosed
+from core import config
 
 logger = logging.getLogger(__name__)
 
@@ -51,13 +52,12 @@ def _parse_hhmm(value: str, fallback: tuple[int, int]) -> tuple[int, int]:
 class ExternalSRWebSocketService:
     CONFIGS = ("15/3", "15/15", "15/30")
 
-    # Market window (IST), configurable but defaulting to 09:00-16:00.
-    # The close boundary is exclusive: an active socket is closed at 16:00.
+    # Compatibility attributes derived from the canonical application settings.
     MARKET_OPEN_HOUR, MARKET_OPEN_MIN = _parse_hhmm(
-        os.getenv("EXTERNAL_SR_WINDOW_START", "09:00"), (9, 0)
+        config.MARKET_SESSION_START, (9, 0)
     )
     MARKET_CLOSE_HOUR, MARKET_CLOSE_MIN = _parse_hhmm(
-        os.getenv("EXTERNAL_SR_WINDOW_END", "16:00"), (16, 0)
+        config.MARKET_SESSION_END, (15, 45)
     )
 
     # Maximum wait on a quiet socket before re-checking the configured
@@ -99,7 +99,7 @@ class ExternalSRWebSocketService:
         if not self.log_dir.is_absolute():
             self.log_dir = project_root / self.log_dir
         self.log_dir = self.log_dir.resolve()
-        self._market_tz = ZoneInfo(os.getenv("MARKET_TIMEZONE", "Asia/Kolkata"))
+        self._market_tz = ZoneInfo(config.MARKET_TIMEZONE)
         self._log_lock = threading.Lock()
         self._lock = threading.RLock()
         # Last S/R shape written per instrument/config. Heartbeats and
@@ -116,26 +116,9 @@ class ExternalSRWebSocketService:
     # Market-hours gate helpers
     # ------------------------------------------------------------------
     def _within_market_window(self, at: datetime | None = None) -> bool:
-        """True iff connections are allowed at ``at`` (defaults to now IST).
-
-        ``TEST_EMA`` short-circuits this and always returns True.
-        """
         if self.test_ema:
             return True
-        now = at or datetime.now(self._market_tz)
-        if now.weekday() >= 5:  # Sat / Sun
-            return False
-        start = now.replace(
-            hour=self.MARKET_OPEN_HOUR,
-            minute=self.MARKET_OPEN_MIN,
-            second=0, microsecond=0,
-        )
-        end = now.replace(
-            hour=self.MARKET_CLOSE_HOUR,
-            minute=self.MARKET_CLOSE_MIN,
-            second=0, microsecond=0,
-        )
-        return start <= now < end
+        return config.market_session_is_open(at)
 
     def _seconds_until_next_window(self) -> float:
         """Seconds until the next configured weekday opening (0 if inside)."""
