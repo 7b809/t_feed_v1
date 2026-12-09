@@ -245,9 +245,18 @@ def market_session_status() -> dict:
     rows = holiday.get("holidays") or []
     holiday_description = rows[0].get("description") if rows and isinstance(rows[0], dict) else None
     next_open = None
+    day_names = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+    allowed_days = {day_names[x[:3].lower()] for x in MARKET_SESSION_DAYS if x[:3].lower() in day_names}
+    allowed_days = allowed_days or {0, 1, 2, 3, 4}
     for offset in range(0, 16):
         candidate_day = now.date() + timedelta(days=offset)
-        if not market_session_is_trading_day(candidate_day):
+        # Today must pass the actual holiday gate. Future dates are only
+        # estimated from the configured weekdays to avoid 15 provider calls
+        # every time a browser polls this public endpoint.
+        if candidate_day == now.date():
+            if not trading_day:
+                continue
+        elif candidate_day.weekday() not in allowed_days:
             continue
         candidate = datetime.combine(candidate_day, start, tzinfo=market_tz)
         if candidate > now:
