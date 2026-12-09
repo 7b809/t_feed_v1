@@ -322,6 +322,16 @@ class LiveFeedService:
         key = str(instrument_key or "").strip()
         if not key or self._market_session_open():
             return False
+        if _load_sdk() is None:
+            logger.error("[manual-feed] SDK unavailable; rejecting override for %s", key)
+            return False
+        try:
+            if not token_service.get_access_token():
+                logger.warning("[manual-feed] no access token; rejecting override for %s", key)
+                return False
+        except Exception:
+            logger.exception("[manual-feed] token validation failed for %s", key)
+            return False
 
         with self._manual_override_lock:
             current = self._manual_overrides.get(key)
