@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 # --------------------------------------------------------------------------- #
 # Paths + project name                                                        #
@@ -209,6 +210,25 @@ class PlainTextHandler(logging.FileHandler):
 # --------------------------------------------------------------------------- #
 # Formatter                                                                   #
 # --------------------------------------------------------------------------- #
+class SecretRedactingFormatter(logging.Formatter):
+    """Redact credentials from rendered records, including exception tracebacks."""
+
+    _PATTERNS = (
+        re.compile(r"(?i)(bot)\d{5,}:[A-Za-z0-9_-]{20,}"),
+        re.compile(r"(?i)(\b(?:token|api[_-]?key|password|passwd|secret)\b\s*[=:]\s*)([^\s&;,]+)"),
+        re.compile(r"(?i)([?&](?:access_token|api_key|token|secret|password)=)([^&\s]+)"),
+    )
+
+    def format(self, record: logging.LogRecord) -> str:
+        rendered = super().format(record)
+        for pattern in self._PATTERNS:
+            if pattern.groups == 1:
+                rendered = pattern.sub("[REDACTED]", rendered)
+            else:
+                rendered = pattern.sub(r"\1[REDACTED]", rendered)
+        return rendered
+
+
 def _build_formatter() -> logging.Formatter:
     """
     Shared formatter used by every handler.
@@ -219,7 +239,7 @@ def _build_formatter() -> logging.Formatter:
     different modules interleave. ``[%(filename)s:%(lineno)d]`` and
     ``[%(funcName)s]`` pinpoint the exact source line of every record.
     """
-    return logging.Formatter(
+    return SecretRedactingFormatter(
         "%(asctime)s [%(levelname)s] [%(name)s] "
         "[%(filename)s:%(lineno)d] [%(funcName)s]: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",

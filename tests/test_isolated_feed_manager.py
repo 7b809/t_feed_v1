@@ -95,3 +95,15 @@ def test_market_tick_listener_detaches_previous_isolation_before_replacing(monke
     manager._attach_market_tick_listener(second, "iso-2")
     assert old_listener in feed.removed
     assert manager._market_listener_isolation_id == "iso-2"
+
+
+def test_supertrend_jsonl_file_is_created_before_first_frame(tmp_path):
+    from services.isolated_feed_manager import IsolatedFeedManager
+
+    manager = IsolatedFeedManager()
+    manager.root = tmp_path
+    path = manager._file_path(
+        "2026-12-08", "isolated", "NSE_FO|111", "supertrend", interval="1m"
+    )
+    assert path.is_file()
+    assert path.read_text(encoding="utf-8") == ""

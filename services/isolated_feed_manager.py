@@ -275,7 +275,11 @@ class IsolatedFeedManager:
         folder = self.root / indicator
         folder.mkdir(parents=True, exist_ok=True)
         suffix = f"_{interval}" if indicator == "supertrend" and interval and interval != "1m" else ""
-        return folder / f"{trade_date}_{role}_{_safe(key)}{suffix}.jsonl"
+        path = folder / f"{trade_date}_{role}_{_safe(key)}{suffix}.jsonl"
+        # Create the daily capture file before the first WebSocket frame arrives.
+        # An empty capture is now distinct from a missing path.
+        path.touch(exist_ok=True)
+        return path
 
     async def _run_feed(self, isolation_id, trade_date, role, key, symbol, indicator, isolation_record, interval=None):
         encoded = quote(key, safe="")
@@ -297,7 +301,7 @@ class IsolatedFeedManager:
                 await asyncio.sleep(min(_until_session(now), 60))
                 continue
             try:
-                logger.info("%s WS connecting role=%s symbol=%s url=%s", indicator.upper(), role, symbol, url)
+                logger.info("%s WS connecting role=%s symbol=%s endpoint=/ws/supertrend", indicator.upper(), role, symbol)
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
                     connected_at = _now().isoformat()
                     self._status[task_key] = {
@@ -419,13 +423,13 @@ class IsolatedFeedManager:
                 self._status[task_key] = {"state": "stopped", "file": str(path)}
                 raise
             except Exception as exc:
-                self._status[task_key] = {"state": "reconnecting", "file": str(path), "error": str(exc)}
-                logger.warning("%s WS error role=%s key=%s: %s; retry=%ss",
-                               indicator.upper(), role, key, exc, backoff)
+                self._status[task_key] = {"state": "reconnecting", "file": str(path), "error_type": type(exc).__name__}
+                logger.warning("%s WS error role=%s key=%s error_type=%s; retry=%ss",
+                               indicator.upper(), role, key, type(exc).__name__, backoff)
                 if backoff == ISOLATED_WS_INITIAL_BACKOFF_SECONDS:
                     logger.warning(
-                        "%s feed interrupted | role=%s | instrument=%s | error=%s",
-                        indicator.upper(), role, symbol, exc,
+                        "%s feed interrupted | role=%s | instrument=%s | error_type=%s",
+                        indicator.upper(), role, symbol, type(exc).__name__,
                     )
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, ISOLATED_WS_MAX_BACKOFF_SECONDS)
