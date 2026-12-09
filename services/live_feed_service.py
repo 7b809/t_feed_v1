@@ -369,7 +369,12 @@ class LiveFeedService:
 
             self._manual_overrides[key] = 1
             worker = self._manual_override_thread
-            if worker is None or not worker.is_alive():
+            previous_stop = self._manual_override_stop
+            if (
+                worker is None
+                or not worker.is_alive()
+                or (previous_stop is not None and previous_stop.is_set())
+            ):
                 stop_event = threading.Event()
                 self._manual_override_stop = stop_event
                 worker = threading.Thread(
