@@ -1,0 +1,56 @@
+PRODUCTION RESET POINT
+======================
+
+Project: 7b809/t_feed_v1
+Branch: ema_v1
+Reset point date: 2026-12-11
+
+LAST KNOWN STABLE COMMIT
+------------------------
+Commit ID: 9e96ed87480bb21ba30758cf94d71e522e8cf821
+Commit message: feat(instruments): add search fallback enable flag
+Commit date: 2026-12-02T09:32:47Z (UTC)
+
+Commit URL:
+https://github.com/7b809/t_feed_v1/commit/9e96ed87480bb21ba30758cf94d71e522e8cf821
+
+PURPOSE
+-------
+This commit is recorded as the production rollback/reset point as of
+2026-12-11. If a major production crash or deployment regression occurs
+and a rollback is required, use the commit ID above to restore the
+application code to this known checkpoint.
+
+ROLLBACK COMMANDS
+-----------------
+Run from the project repository after preserving any required local changes
+and production logs:
+
+    git fetch origin
+    git checkout ema_v1
+    git reset --hard 9e96ed87480bb21ba30758cf94d71e522e8cf821
+
+Then rebuild/reinstall dependencies if required and restart the production
+service using the project's deployment procedure.
+
+IMPORTANT SAFETY NOTES
+----------------------
+1. Confirm the target repository and branch before running rollback commands.
+2. Preserve a backup of the current deployment, logs, and any uncommitted
+   configuration or data before resetting.
+3. A hard reset discards uncommitted tracked-file changes in the working tree.
+4. This reset restores Git-tracked application code only. It does not
+   automatically roll back MongoDB data, external services, environment
+   variables, uploaded files, or other runtime state.
+5. Do not force-push this reset to the remote branch as a routine rollback.
+   For production recovery, prefer deploying the checked-out commit. If the
+   remote branch itself must be moved, review and approve that operation
+   separately.
+
+MAINTENANCE
+-----------
+This is a dated recovery checkpoint, not a guarantee that every future
+deployment is safe. After a later release is validated in production,
+update this file deliberately with the newly approved reset-point commit
+and date. Keep the previous checkpoint in release/deployment records if
+needed.
