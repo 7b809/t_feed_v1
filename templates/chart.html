@@ -3564,9 +3564,21 @@ document.querySelectorAll("#indicatorToggleBar .label-toggle-btn[data-indicator]
   leftInput.value  = String(indicatorState.srLevels.leftBars);
   rightInput.value = String(indicatorState.srLevels.rightBars);
 
-  const todayKey = getTodayDateKeyIST();
-  if (startInput) startInput.value = todayKey;
-  if (endInput)   endInput.value   = todayKey;
+  // Default range: start date is 3 calendar days before today (IST),
+  // and end date is today. The range is inclusive.
+  function getDefaultStartDateKey() {
+    const todayKey = getTodayDateKeyIST();
+    const [year, month, day] = todayKey.split("-").map(Number);
+    const startDate = new Date(Date.UTC(year, month - 1, day - 3));
+    return startDate.toISOString().slice(0, 10);
+  }
+
+  function setDefaultDateRange() {
+    if (startInput) startInput.value = getDefaultStartDateKey();
+    if (endInput)   endInput.value   = getTodayDateKeyIST();
+  }
+
+  setDefaultDateRange();
 
   let hintTimer = null;
   function showHint(text, isError) {
@@ -3628,9 +3640,7 @@ document.querySelectorAll("#indicatorToggleBar .label-toggle-btn[data-indicator]
   }
 
   function resetToToday() {
-    const today = getTodayDateKeyIST();
-    if (startInput) startInput.value = today;
-    if (endInput)   endInput.value   = today;
+    setDefaultDateRange();
     leftInput.value  = String({{ sr_left_bars | tojson }});
     rightInput.value = String({{ sr_right_bars | tojson }});
     applyParams();
