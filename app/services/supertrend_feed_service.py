@@ -118,9 +118,15 @@ class SupertrendFeedService:
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=IST)
             if ts.astimezone(IST).date() == today:
-                result.append({k: item[k] for k in (
+                # Retain the optional Pine-derived reference field while
+                # remaining backward-compatible with persisted older records.
+                record = {k: item[k] for k in (
                     "signal", "price", "confirmed_time", "confirmed_time_price"
-                )})
+                ) if k in item}
+                for reference_field in ("enter_at", "sell_at"):
+                    if reference_field in item:
+                        record[reference_field] = item[reference_field]
+                result.append(record)
         return result
 
     async def bootstrap(self) -> None:
@@ -349,6 +355,21 @@ class SupertrendFeedService:
         return {"signals": emissions, "heartbeat": self._heartbeat(key, interval, runtime)}
 
     def _signal_event(self, key: str, interval: str, meta: dict, signal: dict) -> dict:
+        reference_field = "enter_at" if signal.get("signal") == "sell" else "sell_at"
+        reference_value = signal.get(reference_field)
+        if reference_value is not None:
+            logger.info(
+                "Supertrend signal reference ready instrument=%s interval=%s "
+                "signal=%s %s=%.4f",
+                key, interval, signal.get("signal"), reference_field,
+                float(reference_value),
+            )
+        else:
+            logger.warning(
+                "Supertrend signal has no reference value instrument=%s interval=%s "
+                "signal=%s timestamp=%s",
+                key, interval, signal.get("signal"), signal.get("confirmed_time"),
+            )
         return {
             "event": "supertrend_signal", "indicator": "supertrend",
             "instrument_key": key, "interval": interval,

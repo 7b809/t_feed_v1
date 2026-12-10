@@ -1,6 +1,10 @@
 """TradingView-compatible Supertrend calculation and confirmed signal extraction."""
 from __future__ import annotations
+import logging
+import math
 from typing import Any, Iterable
+
+logger = logging.getLogger(__name__)
 
 class SupertrendCalculationError(ValueError):
     pass
@@ -79,12 +83,40 @@ def calculate_supertrend(candles: Iterable[dict[str, Any]], period: int = 10,
         if trend != old_trend:
             signal = "buy" if trend == 1 else "sell"
             band = final_up if signal == "buy" else final_dn
-            signals.append({
+            signal_price = float(close)
+            trigger_price = float(band)
+            signal_record = {
                 "signal": signal,
-                "price": round(float(band), 4),
+                # Keep the existing field contract: price is the Supertrend
+                # band and confirmed_time_price is the signal candle close.
+                "price": round(trigger_price, 4),
                 "confirmed_time": candle.get("timestamp"),
-                "confirmed_time_price": round(float(close), 4),
-            })
+                "confirmed_time_price": round(signal_price, 4),
+            }
+
+            # Match the Pine calcDynamicLevel() formula for each signal.
+            # SELL -> enter_at (61.8% extension)
+            # BUY  -> sell_at  (161.8% extension)
+            try:
+                if not (math.isfinite(signal_price) and math.isfinite(trigger_price)):
+                    raise ValueError("signal or trigger price is not finite")
+                if signal == "sell":
+                    signal_record["enter_at"] = round(
+                        signal_price - 0.618 * (trigger_price - signal_price), 4
+                    )
+                else:
+                    signal_record["sell_at"] = round(
+                        signal_price - 1.618 * (trigger_price - signal_price), 4
+                    )
+            except (TypeError, ValueError, OverflowError):
+                # Reference-price calculation must never interrupt the
+                # Supertrend calculation or suppress an otherwise valid signal.
+                logger.warning(
+                    "Supertrend reference price skipped signal=%s timestamp=%s",
+                    signal, candle.get("timestamp"), exc_info=True,
+                )
+
+            signals.append(signal_record)
         last_line, last_atr = (final_up if trend == 1 else final_dn), atr
         prev_up, prev_dn, prev_close = final_up, final_dn, close
     return signals, {
