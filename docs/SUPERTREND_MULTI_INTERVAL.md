@@ -131,3 +131,21 @@ is included in the WebSocket snapshot `signals[]`, live
 `supertrend_signal` events, and persisted per-instrument JSON `signals[]`
 for every configured interval. Older persisted signals without this object
 remain readable and are not retroactively recalculated.
+
+## Running the Supertrend pytest checks
+
+The focused reference-calculation tests cover BUY and SELL formulas, exact
+unrounded inputs and expression strings, the four-decimal result contract,
+calculator-generated signal fields, and invalid numeric inputs.
+
+Run them from the repository root:
+
+```bash
+python -m pytest -q tests/test_supertrend_reference_calculation.py
+```
+
+Run the complete test suite (when additional tests are added) with:
+
+```bash
+python -m pytest -q
+```
