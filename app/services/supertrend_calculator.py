@@ -6,6 +6,44 @@ from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
 
+def _build_reference_calculation(
+    signal: str, signal_price: float, trigger_price: float
+) -> dict[str, Any] | None:
+    """Build Pine reference price and an auditable record from exact inputs."""
+    if not (math.isfinite(signal_price) and math.isfinite(trigger_price)):
+        raise ValueError("signal or trigger price is not finite")
+
+    if signal == "sell":
+        target, multiplier = "enter_at", 0.618
+        formula = "signal_price - 0.618 * (trigger_price - signal_price)"
+    elif signal == "buy":
+        target, multiplier = "sell_at", 1.618
+        formula = "signal_price - 1.618 * (trigger_price - signal_price)"
+    else:
+        return None
+
+    # repr() preserves a round-trippable representation of the exact float
+    # values used by the calculation, rather than rounded display fields.
+    expression = (
+        f"{repr(signal_price)} - {repr(multiplier)} * "
+        f"({repr(trigger_price)} - {repr(signal_price)})"
+    )
+    result = round(
+        signal_price - multiplier * (trigger_price - signal_price), 4
+    )
+    return {
+        "target": target,
+        "formula": formula,
+        "inputs": {
+            "signal_price": signal_price,
+            "trigger_price": trigger_price,
+            "multiplier": multiplier,
+        },
+        "expression": expression,
+        "result": result,
+    }
+
+
 class SupertrendCalculationError(ValueError):
     pass
 
@@ -95,19 +133,16 @@ def calculate_supertrend(candles: Iterable[dict[str, Any]], period: int = 10,
             }
 
             # Match the Pine calcDynamicLevel() formula for each signal.
-            # SELL -> enter_at (61.8% extension)
-            # BUY  -> sell_at  (161.8% extension)
+            # Keep the exact calculation inputs in the metadata; only the
+            # public reference price/result retain the existing 4-decimal format.
             try:
-                if not (math.isfinite(signal_price) and math.isfinite(trigger_price)):
-                    raise ValueError("signal or trigger price is not finite")
-                if signal == "sell":
-                    signal_record["enter_at"] = round(
-                        signal_price - 0.618 * (trigger_price - signal_price), 4
-                    )
-                else:
-                    signal_record["sell_at"] = round(
-                        signal_price - 1.618 * (trigger_price - signal_price), 4
-                    )
+                reference_calculation = _build_reference_calculation(
+                    signal, signal_price, trigger_price
+                )
+                if reference_calculation is not None:
+                    target = reference_calculation["target"]
+                    signal_record[target] = reference_calculation["result"]
+                    signal_record["reference_calculation"] = reference_calculation
             except (TypeError, ValueError, OverflowError):
                 # Reference-price calculation must never interrupt the
                 # Supertrend calculation or suppress an otherwise valid signal.

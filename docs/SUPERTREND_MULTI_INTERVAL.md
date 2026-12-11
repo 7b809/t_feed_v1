@@ -108,3 +108,26 @@ Omitting `interval` from latest/subscribe retains the legacy default `1m`.
 - Existing 1m WebSocket URLs and `supertrend:{instrument_key}` channel remain unchanged.
 - Existing clients can continue using the old REST endpoints without an interval parameter.
 - The shared Supertrend ATR period, multiplier and ATR method apply to all intervals.
+
+## Pine reference-price calculation metadata
+
+Every newly calculated confirmed signal includes a `reference_calculation`
+object alongside the existing backward-compatible `price`,
+`confirmed_time_price`, and applicable `enter_at` or `sell_at` field.
+
+- BUY signals calculate `sell_at` using
+  `signal_price - 1.618 * (trigger_price - signal_price)`.
+- SELL signals calculate `enter_at` using
+  `signal_price - 0.618 * (trigger_price - signal_price)`.
+
+The object contains `target`, the formula string, the exact float inputs
+(`signal_price`, `trigger_price`, and `multiplier`), a human-readable
+`expression` built from those same unrounded inputs, and `result`.
+The result is rounded to four decimal places exactly as the existing
+`sell_at`/`enter_at` value, so both values match.
+
+Because calculation happens once in the shared calculator, the same metadata
+is included in the WebSocket snapshot `signals[]`, live
+`supertrend_signal` events, and persisted per-instrument JSON `signals[]`
+for every configured interval. Older persisted signals without this object
+remain readable and are not retroactively recalculated.

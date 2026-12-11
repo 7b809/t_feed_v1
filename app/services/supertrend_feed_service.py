@@ -126,6 +126,11 @@ class SupertrendFeedService:
                 for reference_field in ("enter_at", "sell_at"):
                     if reference_field in item:
                         record[reference_field] = item[reference_field]
+                reference_calculation = item.get("reference_calculation")
+                if isinstance(reference_calculation, dict):
+                    # Copy the nested payload so snapshots and persisted state
+                    # retain the exact calculation metadata from the calculator.
+                    record["reference_calculation"] = dict(reference_calculation)
                 result.append(record)
         return result
 
