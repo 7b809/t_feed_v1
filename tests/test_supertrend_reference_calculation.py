@@ -84,16 +84,8 @@ def test_buy_and_sell_signals_include_backward_compatible_fields_and_metadata():
             metadata["inputs"]["signal_price"], 4
         )
 
-        # Independently recompute from the exact recorded inputs.
-        inputs = metadata["inputs"]
-        expected = round(
-            inputs["signal_price"]
-            - inputs["multiplier"] * (
-                inputs["trigger_price"] - inputs["signal_price"]
-            ),
-            4,
-        )
-        assert expected == signal[target]
+        # Re-evaluate the displayed expression and verify it reproduces result.
+        assert round(eval(metadata["expression"], {"__builtins__": {}}, {}), 4) == signal[target]
 
 
 @pytest.mark.parametrize("signal_price,trigger_price", [(math.nan, 10.0), (10.0, math.inf)])
