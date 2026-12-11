@@ -5,52 +5,123 @@ Project: 7b809/t_feed_v1
 Branch: ema_v1
 Reset point date: 2026-12-11
 
-LAST KNOWN STABLE COMMIT
-------------------------
-Commit ID: 9e96ed87480bb21ba30758cf94d71e522e8cf821
-Commit message: feat(instruments): add search fallback enable flag
-Commit date: 2026-12-02T09:32:47Z (UTC)
+CURRENT APPROVED STABLE CHECKPOINT
+----------------------------------
+
+Commit ID: d6ca794069aaf6832ca154efbdad28d71ab3c6b9
+Commit message: ci(supertrend): run reference calculation pytest checks
+Commit date: 2026-12-11T05:56:05Z (UTC)
 
 Commit URL:
-https://github.com/7b809/t_feed_v1/commit/9e96ed87480bb21ba30758cf94d71e522e8cf821
+https://github.com/7b809/t_feed_v1/commit/d6ca794069aaf6832ca154efbdad28d71ab3c6b9
+
+STABILITY AND VALIDATION STATUS
+-------------------------------
+
+As of 2026-12-11, this commit is recorded as the approved production
+reset/rollback checkpoint for the ema_v1 branch.
+
+Supertrend calculation validation completed:
+
+1. Automated tests:
+   - The Supertrend reference calculation test module completed
+     successfully on the Ubuntu server.
+   - Result: 6 passed, 0 failed.
+   - The full currently collected pytest suite also completed with
+     6 passed, 0 failed.
+
+2. Manual live-mode verification:
+   - The generated Supertrend values were manually checked while the
+     application was operating in live mode.
+   - The calculated values were reviewed and confirmed accurate.
+
+3. Manual historical-mode verification:
+   - The generated Supertrend values were manually checked against
+     historical-mode processing.
+   - The calculated values were reviewed and confirmed accurate.
+
+4. Cross-mode validation:
+   - Based on the manual checks performed on 2026-12-11, the calculated
+     values were confirmed accurate in both live mode and historical mode.
+
+The manual live-mode and historical-mode validation described above was
+performed by the project operator. The automated pytest result is recorded
+separately from those manual checks.
+
+REFERENCE DATA LOCATION
+-----------------------
+
+Use the following NIFTY option instrument storage location as a reference
+when reviewing or rechecking the generated Supertrend data:
+
+Project directory:
+    ema/
+
+Instrument storage directory:
+    ema/storage/mega/nifty/25650_CE/
+
+Relative path from the ema project root:
+    storage/mega/nifty/25650_CE/
+
+For the 1-minute Supertrend state, inspect:
+    storage/mega/nifty/25650_CE/supertrend.json
+
+For other configured intervals, inspect the corresponding interval-specific
+Supertrend JSON files in the same instrument directory, where present.
+
+Use the stored instrument data as a practical reference when comparing
+historical calculations, live-generated values, and persisted Supertrend
+signals. Confirm the instrument and interval before comparing values.
 
 PURPOSE
 -------
-This commit is recorded as the production rollback/reset point as of
-2026-12-11. If a major production crash or deployment regression occurs
-and a rollback is required, use the commit ID above to restore the
-application code to this known checkpoint.
+
+This commit is the approved recovery point because the Supertrend calculation
+changes have passed the available automated tests and the project operator
+has manually verified the calculated values in both live and historical
+modes.
+
+If a major production crash or deployment regression occurs and rollback is
+required, restore the application code to the commit ID recorded above.
 
 ROLLBACK COMMANDS
 -----------------
-Run from the project repository after preserving any required local changes
-and production logs:
+
+Run from the ema project repository after preserving required local changes,
+production logs, and any runtime data that must be retained:
 
     git fetch origin
     git checkout ema_v1
-    git reset --hard 9e96ed87480bb21ba30758cf94d71e522e8cf821
+    git reset --hard d6ca794069aaf6832ca154efbdad28d71ab3c6b9
 
 Then rebuild/reinstall dependencies if required and restart the production
 service using the project's deployment procedure.
 
 IMPORTANT SAFETY NOTES
 ----------------------
+
 1. Confirm the target repository and branch before running rollback commands.
 2. Preserve a backup of the current deployment, logs, and any uncommitted
    configuration or data before resetting.
 3. A hard reset discards uncommitted tracked-file changes in the working tree.
 4. This reset restores Git-tracked application code only. It does not
    automatically roll back MongoDB data, external services, environment
-   variables, uploaded files, or other runtime state.
-5. Do not force-push this reset to the remote branch as a routine rollback.
+   variables, uploaded files, or runtime-generated storage data.
+5. The storage/mega/nifty/25650_CE reference directory contains runtime
+   instrument data and should be backed up separately if it must be retained.
+6. Do not force-push this reset to the remote branch as a routine rollback.
    For production recovery, prefer deploying the checked-out commit. If the
    remote branch itself must be moved, review and approve that operation
    separately.
+7. The reset-point documentation update is committed after the checkpoint
+   commit. The rollback target intentionally remains the application
+   checkpoint d6ca794069aaf6832ca154efbdad28d71ab3c6b9.
 
 MAINTENANCE
 -----------
-This is a dated recovery checkpoint, not a guarantee that every future
-deployment is safe. After a later release is validated in production,
-update this file deliberately with the newly approved reset-point commit
-and date. Keep the previous checkpoint in release/deployment records if
-needed.
+
+This is a dated recovery checkpoint based on the validation status recorded
+on 2026-12-11. After a later release is validated in production, update this
+file deliberately with the newly approved reset-point commit and date.
+
+Keep previous checkpoint details in release/deployment records if needed.
