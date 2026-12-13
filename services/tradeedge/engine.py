@@ -521,6 +521,7 @@ class MultiInstrumentTradeEdgeEngine:
         self.index_engine = TradeEdgeEngine()
         self.option_engines = {}
         self.selection = None
+        self.selection_day = None
         self.status_value = "stopped"
         self.last_option_error = None
         self._controller_stop = threading.Event()
@@ -542,6 +543,7 @@ class MultiInstrumentTradeEdgeEngine:
         today = self._today()
         saved = self.index_engine.repo.get_option_selection(today)
         if saved:
+            self.selection_day = today
             return saved
         first = self._first_candle()
         if not first:
@@ -558,6 +560,7 @@ class MultiInstrumentTradeEdgeEngine:
             "selection_source": "NIFTY_09:15_FIRST_CANDLE",
         })
         self.index_engine.repo.save_option_selection(today, selection)
+        self.selection_day = today
         logger.info(
             "[tradeedge] daily option pair selected date=%s average=%.2f strike=%s expiry=%s CE=%s PE=%s",
             today, average, selection["strike"], selection["expiry"],
@@ -619,12 +622,30 @@ class MultiInstrumentTradeEdgeEngine:
             self.status_value = "running"
             return True
 
+    def _stop_option_engines(self):
+        for key, engine in list(self.option_engines.items()):
+            try:
+                engine.stop()
+            except Exception:
+                logger.exception("[tradeedge] daily option rollover stop failed key=%s", key)
+        self.option_engines.clear()
+
     def _controller(self):
         while not self._controller_stop.is_set():
             try:
+                today = self._today()
+                if self.selection_day and self.selection_day != today:
+                    logger.info(
+                        "[tradeedge] trading-day rollover old_day=%s new_day=%s; rotating option contracts",
+                        self.selection_day, today,
+                    )
+                    self._stop_option_engines()
+                    self.selection = None
+                    self.selection_day = None
+                    self.last_option_error = None
+                    self.status_value = "waiting_first_candle"
                 if self._try_start_options():
-                    logger.info("[tradeedge] index + CE/PE engines are ready")
-                    return
+                    logger.debug("[tradeedge] daily CE/PE engines remain ready day=%s", today)
             except Exception as exc:
                 self.last_option_error = f"{type(exc).__name__}: {exc}"
                 self.status_value = "options_error"
@@ -636,29 +657,24 @@ class MultiInstrumentTradeEdgeEngine:
         if not getattr(config, "TRADEEDGE_ENABLED", False):
             self.status_value = "disabled"
             return False
-        if self.index_engine.ready:
+        if self.index_engine.ready and self._controller_thread and self._controller_thread.is_alive():
             return True
-        self.status_value = "starting"
-        if not self.index_engine.start():
-            self.status_value = self.index_engine.status_value
-            return False
+        if not self.index_engine.ready:
+            self.status_value = "starting"
+            if not self.index_engine.start():
+                self.status_value = self.index_engine.status_value
+                return False
         self._controller_stop.clear()
         try:
-            if self._try_start_options():
-                pass
-            else:
-                self._controller_thread = threading.Thread(
-                    target=self._controller, name="xm-tradeedge-option-selector", daemon=True
-                )
-                self._controller_thread.start()
+            self._try_start_options()
         except Exception as exc:
             self.last_option_error = f"{type(exc).__name__}: {exc}"
             self.status_value = "options_error"
             logger.exception("[tradeedge] option pair initialization failed; index engine remains active")
-            self._controller_thread = threading.Thread(
-                target=self._controller, name="xm-tradeedge-option-selector", daemon=True
-            )
-            self._controller_thread.start()
+        self._controller_thread = threading.Thread(
+            target=self._controller, name="xm-tradeedge-option-selector", daemon=True
+        )
+        self._controller_thread.start()
         return True
 
     def status(self):
@@ -720,6 +736,7 @@ class MultiInstrumentTradeEdgeEngine:
         self.option_engines.clear()
         self.index_engine.stop()
         self.selection = None
+        self.selection_day = None
         self.status_value = "stopped"
         logger.info("[tradeedge] multi-instrument engine stopped")
 
