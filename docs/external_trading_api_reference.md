@@ -1241,6 +1241,8 @@ POST /api/external/v1/options/place-by-budget
 
 This endpoint uses the same budget-filtered option-order service described in [Section 4.2](#b-budget-option-workflow-request-fields). Its request model defaults differ slightly from `/orders/place-service`:
 
+`use_atm_strike` is an optional boolean and defaults to `false`. When true, the service rounds the underlying LTP to the nearest strike interval inferred from the fetched option chain (half-up at exact midpoints), selects the exact rounded CE/PE strike, and ignores `budget_min` and `budget_max` for validation and selection. The selected option's LTP is still needed for enrichment and LIMIT pricing. If the rounded strike is absent from the fetched chain, the result is `NO_MATCHES`.
+
 | Field | Default on this route |
 |---|---|
 | `underlying_key` | service default NIFTY |
@@ -1321,7 +1323,7 @@ for the existing response enrichment and LIMIT-order price handling.
 Possible non-error outcomes include:
 
 - `PREVIEW`: preview generated, no broker order submitted.
-- `NO_MATCHES`: no contract matched the premium range.
+- `NO_MATCHES`: no contract matched the premium range, or the rounded ATM strike was unavailable.
 - `SUCCESS`: execution completed without a reported partial failure.
 - `PARTIAL_SUCCESS`: one or more placements succeeded and one or more failed; HTTP 207.
 
