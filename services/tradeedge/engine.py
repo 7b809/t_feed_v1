@@ -1,0 +1,471 @@
+"""XM-TradeEdgePro: isolated NIFTY 50 1m signal engine."""
+from __future__ import annotations
+
+import html
+import queue
+import threading
+import time
+import uuid
+from collections import deque
+from datetime import datetime, timedelta, timezone, time as clock_time
+from zoneinfo import ZoneInfo
+
+from pymongo import MongoClient, ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+from core import config
+from core.logger import get_logger
+from services.tradeedge.indicator_calculator import calculate_series
+from services.tradeedge.strategy import (
+    MinuteCandleBuilder, TradeLifecycle, detect_signal, parse_time,
+)
+
+logger = get_logger(__file__)
+
+
+class TradeEdgeRepository:
+    def __init__(self):
+        self.client = None
+        self.lock = threading.Lock()
+        self.owner = str(uuid.uuid4())
+        self.lock_id = f"{getattr(config, 'TRADEEDGE_INSTRUMENT_KEY', 'NSE_INDEX|Nifty 50')}:1m"
+
+    def db(self):
+        if self.client is None:
+            with self.lock:
+                if self.client is None:
+                    if not config.MONGO_URI:
+                        raise RuntimeError("MONGO_URL/MONGO_URI is not configured")
+                    self.client = MongoClient(config.MONGO_URI, serverSelectionTimeoutMS=4000,
+                                              connectTimeoutMS=4000, socketTimeoutMS=8000,
+                                              retryWrites=True, appname="NG7-XM-TradeEdgePro")
+        return self.client[config.MONGO_DB]
+
+    def collections(self):
+        db = self.db()
+        return {name: db[f"tradeedge_{name}"] for name in
+                ("candles", "signals", "active_state", "events", "alert_outbox", "locks")}
+
+    def indexes(self):
+        c = self.collections()
+        c["candles"].create_index([("instrument_key", 1), ("timeframe", 1), ("timestamp", 1)], unique=True)
+        for name in ("signals", "events", "alert_outbox"):
+            c[name].create_index("event_key", unique=True)
+        c["alert_outbox"].create_index([("status", 1), ("next_attempt_at", 1)])
+
+    def acquire(self):
+        now = datetime.now(timezone.utc)
+        try:
+            doc = self.collections()["locks"].find_one_and_update(
+                {"_id": self.lock_id, "$or": [{"lease_until": {"$lte": now}}, {"owner": self.owner}]},
+                {"$set": {"owner": self.owner, "lease_until": now + timedelta(seconds=45)}},
+                upsert=True, return_document=ReturnDocument.AFTER)
+            return bool(doc and doc.get("owner") == self.owner)
+        except DuplicateKeyError:
+            return False
+
+    def renew(self):
+        now = datetime.now(timezone.utc)
+        result = self.collections()["locks"].update_one(
+            {"_id": self.lock_id, "owner": self.owner},
+            {"$set": {"lease_until": now + timedelta(seconds=45)}})
+        return result.matched_count == 1
+
+    def release(self):
+        try:
+            self.collections()["locks"].delete_one({"_id": self.lock_id, "owner": self.owner})
+        except Exception:
+            logger.exception("[tradeedge] lease release failed")
+
+    def save_bar(self, instrument, bar):
+        self.collections()["candles"].update_one(
+            {"instrument_key": instrument, "timeframe": "1m", "timestamp": bar["timestamp"]},
+            {"$set": {**bar, "instrument_key": instrument, "timeframe": "1m",
+                      "updated_at": datetime.now(timezone.utc)}}, upsert=True)
+
+    def save_state(self, state, indicators):
+        self.collections()["active_state"].replace_one(
+            {"_id": self.lock_id}, {"_id": self.lock_id, "state": state,
+             "indicators": indicators, "updated_at": datetime.now(timezone.utc)}, upsert=True)
+
+    @staticmethod
+    def event_key(instrument, event):
+        return f"{instrument}|1m|{event.get('timestamp')}|{event.get('trade_id')}|{event.get('event_type')}"
+
+    def record_event(self, instrument, event):
+        key = self.event_key(instrument, event)
+        now = datetime.now(timezone.utc)
+        doc = {**event, "event_key": key, "instrument_key": instrument, "timeframe": "1m",
+               "strategy_tag": getattr(config, "TRADEEDGE_STRATEGY_TAG", "XM_TRADEEDGE_PRO"),
+               "status": "pending", "attempts": 0, "next_attempt_at": now, "created_at": now}
+        try:
+            self.collections()["alert_outbox"].insert_one(dict(doc))
+        except DuplicateKeyError:
+            return False
+        try:
+            self.collections()["events"].update_one({"event_key": key}, {"$setOnInsert": doc}, upsert=True)
+            if event.get("event_type") == "ENTRY":
+                self.collections()["signals"].update_one({"event_key": key}, {"$setOnInsert": doc}, upsert=True)
+        except Exception:
+            logger.exception("[tradeedge] event persistence incomplete; outbox retained key=%s", key)
+        return True
+
+    def pending(self):
+        return list(self.collections()["alert_outbox"].find(
+            {"status": "pending", "next_attempt_at": {"$lte": datetime.now(timezone.utc)}}
+        ).sort("created_at", 1).limit(20))
+
+    def mark_alert(self, key, success, error=None):
+        now = datetime.now(timezone.utc)
+        if success:
+            update = {"$set": {"status": "sent", "sent_at": now, "last_error": None}}
+        else:
+            doc = self.collections()["alert_outbox"].find_one({"event_key": key}, {"attempts": 1}) or {}
+            attempts = int(doc.get("attempts", 0)) + 1
+            status = "pending" if getattr(config, "TRADEEDGE_ALERT_RETRY_ENABLED", True) else "failed"
+            update = {"$set": {"status": status, "attempts": attempts, "last_error": error,
+                               "next_attempt_at": now + timedelta(seconds=min(300, 2 ** min(attempts, 8)))}}
+        self.collections()["alert_outbox"].update_one({"event_key": key}, update)
+
+    def signals(self, limit):
+        return list(self.collections()["signals"].find({}, {"_id": 0}).sort("created_at", -1).limit(limit))
+
+    def close(self):
+        if self.client:
+            self.client.close()
+            self.client = None
+
+
+def _format_alert(event):
+    def ist(value):
+        dt = parse_time(value)
+        return dt.strftime("%d-%b-%Y %I:%M:%S %p IST") if dt else str(value or "—")
+    kind = str(event.get("event_type", "EVENT"))
+    title = str(event.get("signal") or kind).replace("_", " ")
+    price = float(event.get("price", event.get("entry_price", 0)) or 0)
+    rows = [
+        f"• <b>Instrument:</b> NIFTY 50",
+        f"• <b>Signal:</b> {html.escape(title)}",
+        f"• <b>Trade ID:</b> <code>{html.escape(str(event.get('trade_id') or '—'))}</code>",
+        f"• <b>Signal #:</b> {event.get('signal_seq', '—')}",
+        f"• <b>Time:</b> {html.escape(ist(event.get('timestamp')))}",
+        f"• <b>Price:</b> <code>{price:,.2f}</code>",
+    ]
+    if kind == "ENTRY":
+        for label, key in (("Entry", "entry_price"), ("Initial SL", "initial_sl"),
+                           ("TP1", "tp1"), ("TP2", "tp2"), ("TP3", "tp3")):
+            if event.get(key) is not None:
+                rows.append(f"• <b>{label}:</b> <code>{float(event[key]):,.2f}</code>")
+        for label, key in (("RSI", "rsi"), ("EMA150", "ema150"), ("EMA250", "ema250"),
+                           ("HMA55", "hma55"), ("MACD histogram", "macd_hist"), ("ADX", "adx")):
+            rows.append(f"• <b>{label}:</b> {event.get(key) if event.get(key) is not None else '—'}")
+        rows.append(f"• <b>Trend:</b> {html.escape(str(event.get('trend_state') or '—'))}")
+    return "<b>XM-TRADEEDGE PRO</b>\\n" + "\\n".join(rows) + "\\n\\n<i>1m · Confirmed candle close · Signal only</i>"
+
+
+class TradeEdgeEngine:
+    def __init__(self):
+        self.repo = TradeEdgeRepository()
+        self.builder = MinuteCandleBuilder()
+        self.queue = queue.Queue(maxsize=5000)
+        self.bars = deque(maxlen=10000)
+        self.lifecycle = TradeLifecycle()
+        self.latest = {}
+        self.ready = False
+        self.status_value = "stopped"
+        self.last_error = None
+        self.last_timestamp = None
+        self.started_at = None
+        self.lease_acquired = False
+        self.listener_added = False
+        self.stop_event = threading.Event()
+        self.worker = None
+        self.lock = threading.RLock()
+        self.last_renewal = 0.0
+        self.day_cache = {}
+        self.instrument = getattr(config, "TRADEEDGE_INSTRUMENT_KEY", "NSE_INDEX|Nifty 50")
+
+    def status(self):
+        return {"enabled": bool(getattr(config, "TRADEEDGE_ENABLED", False)),
+                "status": self.status_value, "ready": self.ready,
+                "started_at": getattr(self, "started_at", None),
+                "instrument_key": self.instrument, "timeframe": "1m",
+                "signal_mode": "bar_close", "recovery_mode": "rebuild",
+                "bars_loaded": len(self.bars), "last_candle": self.last_timestamp,
+                "last_error": self.last_error}
+
+    def filters(self):
+        return {
+            "strong_signals_only": getattr(config, "TRADEEDGE_STRONG_SIGNALS_ONLY", False),
+            "consolidation_filter": getattr(config, "TRADEEDGE_CONSOLIDATION_FILTER", False),
+            "high_volume_filter": getattr(config, "TRADEEDGE_HIGH_VOLUME_FILTER", False),
+            "trend_cloud_filter": getattr(config, "TRADEEDGE_TREND_CLOUD_FILTER", False),
+            "trend_cloud_period": getattr(config, "TRADEEDGE_TREND_CLOUD_PERIOD", "New"),
+        }
+
+    def trading_day(self, day):
+        key = day.isoformat()
+        if key not in self.day_cache:
+            try:
+                self.day_cache[key] = bool(config.market_session_is_trading_day(day))
+            except Exception:
+                logger.exception("[tradeedge] exchange calendar failed date=%s", key)
+                self.day_cache[key] = False
+        return self.day_cache[key]
+
+    def in_session(self, dt):
+        if not self.trading_day(dt.date()):
+            return False
+        try:
+            sh, sm = map(int, getattr(config, "TRADEEDGE_MARKET_START", "09:15").split(":"))
+            eh, em = map(int, getattr(config, "TRADEEDGE_MARKET_END", "15:30").split(":"))
+            return clock_time(sh, sm) <= dt.time().replace(tzinfo=None) < clock_time(eh, em)
+        except Exception:
+            logger.exception("[tradeedge] invalid strategy session configuration")
+            return False
+
+    def load_history(self):
+        from services.live_sr_calc_service import live_sr_calc_service
+        days = max(1, min(30, int(getattr(config, "TRADEEDGE_HISTORICAL_LOOKBACK_DAYS", 30))))
+        source = live_sr_calc_service.build_series_for_day(self.instrument, lookback_days=days)
+        now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+        cutoff = now.replace(second=0, microsecond=0)
+        bars, seen = [], set()
+        for raw in source:
+            dt = parse_time(raw.get("time") or raw.get("timestamp"))
+            if dt is None:
+                continue
+            dt = dt.replace(second=0, microsecond=0)
+            if dt >= cutoff or not self.in_session(dt) or dt.isoformat() in seen:
+                continue
+            seen.add(dt.isoformat())
+            bars.append({"timestamp": dt.isoformat(), "open": float(raw["open"]),
+                         "high": float(raw["high"]), "low": float(raw["low"]),
+                         "close": float(raw["close"]), "volume": float(raw.get("volume") or 0)})
+        bars.sort(key=lambda x: x["timestamp"])
+        return bars[-int(getattr(config, "TRADEEDGE_HISTORICAL_LOOKBACK", 2000)):]
+
+    def rebuild_history(self):
+        bars = self.load_history()
+        minimum = int(getattr(config, "TRADEEDGE_MIN_WARMUP_BARS", 500))
+        if len(bars) < minimum:
+            raise RuntimeError(f"Insufficient completed history: {len(bars)} bars; minimum={minimum}")
+        factor = 7.0 if getattr(config, "TRADEEDGE_TREND_CLOUD_PERIOD", "New") == "Long term" else 4.0
+        enriched = calculate_series(bars, trend_cloud_factor=factor)
+        lifecycle = TradeLifecycle()
+        previous = None
+        for bar in enriched:
+            if previous is not None:
+                lifecycle.on_bar(bar, detect_signal(bar, previous, self.filters()))
+            previous = bar
+        self.bars = deque(enriched, maxlen=10000)
+        self.lifecycle = lifecycle
+        self.latest = enriched[-1]
+        self.last_timestamp = enriched[-1]["timestamp"]
+        self.repo.save_state(lifecycle.snapshot(), self.latest)
+        return len(enriched)
+
+    def start(self):
+        if not getattr(config, "TRADEEDGE_ENABLED", False):
+            self.status_value = "disabled"
+            return False
+        with self.lock:
+            if self.worker and self.worker.is_alive():
+                return self.ready
+            self.status_value = "starting"
+            try:
+                if not getattr(config, "TRADEEDGE_STATE_PERSISTENCE_ENABLED", True):
+                    raise RuntimeError("TradeEdge requires state persistence")
+                self.repo.indexes()
+                if not self.repo.acquire():
+                    self.status_value = "standby"
+                    logger.warning("[tradeedge] another worker owns the strategy lease")
+                    return False
+                self.lease_acquired = True
+                count = self.rebuild_history()
+                self.builder.reset()
+                self.stop_event.clear()
+                self.worker = threading.Thread(target=self.run, name="xm-tradeedge-worker", daemon=True)
+                self.worker.start()
+                from services.live_feed_service import live_feed_service
+                live_feed_service.add_feed_listener(self.on_feed)
+                self.listener_added = True
+                self.ready = True
+                self.status_value = "running"
+                self.started_at = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
+                logger.info("[tradeedge] started instrument=%s candles=%d last=%s",
+                            self.instrument, count, self.last_timestamp)
+                self.notify("XM-TradeEdgePro Started",
+                            f"Instrument: NIFTY 50\\nTimeframe: 1m\\nSignal: confirmed close\\nRecovery: rebuild\\nCandles rebuilt: {count}")
+                return True
+            except Exception as exc:
+                self.ready = False
+                self.status_value = "error"
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                logger.exception("[tradeedge] startup failed; signal engine remains disabled")
+                self.notify("XM-TradeEdgePro Startup Failed", self.last_error, "ERROR")
+                if self.lease_acquired:
+                    self.repo.release()
+                    self.lease_acquired = False
+                return False
+
+    def on_feed(self, instrument_key, feed, current_ts=None):
+        if not self.ready or instrument_key != self.instrument:
+            return
+        try:
+            from services.live_feed_service import live_feed_service
+            tick = live_feed_service._extract_tick(feed) or {}
+            snapshot = tick.get("candle_1m") or {}
+            stamp = next((snapshot.get(k) for k in ("timestamp", "start_time", "ts", "time")
+                          if snapshot.get(k) is not None), None) or tick.get("ltt") or current_ts
+            if stamp is None:
+                return
+            self.queue.put_nowait((stamp, tick.get("ltp"), snapshot.get("volume"), snapshot))
+        except queue.Full:
+            logger.error("[tradeedge] input queue full; tick dropped")
+        except Exception:
+            logger.exception("[tradeedge] live feed callback failed")
+
+    def run(self):
+        while not self.stop_event.is_set():
+            try:
+                item = self.queue.get(timeout=1)
+                self.consume(*item)
+            except queue.Empty:
+                pass
+            except Exception:
+                logger.exception("[tradeedge] live processing error")
+            try:
+                self.dispatch_alerts()
+                if time.monotonic() - self.last_renewal >= 15:
+                    if not self.repo.renew():
+                        self.ready = False
+                        self.status_value = "lease_lost"
+                        self.stop_event.set()
+                        logger.error("[tradeedge] lease lost; processing stopped")
+                    self.last_renewal = time.monotonic()
+            except Exception:
+                logger.exception("[tradeedge] worker maintenance error")
+                self.ready = False
+                self.status_value = "error"
+                self.stop_event.set()
+        logger.info("[tradeedge] worker stopped")
+
+    def consume(self, stamp, ltp, volume, snapshot):
+        bar = self.builder.update(stamp, ltp, volume, snapshot)
+        if not bar:
+            return
+        dt = parse_time(bar["timestamp"])
+        if dt is None or not self.in_session(dt):
+            return
+        if self.last_timestamp and bar["timestamp"] <= self.last_timestamp:
+            return
+        self.process_bar(bar)
+
+    def process_bar(self, bar):
+        with self.lock:
+            if self.bars and bar["timestamp"] <= self.bars[-1]["timestamp"]:
+                return
+            self.bars.append(bar)
+            factor = 7.0 if getattr(config, "TRADEEDGE_TREND_CLOUD_PERIOD", "New") == "Long term" else 4.0
+            series = calculate_series(list(self.bars), trend_cloud_factor=factor)
+            current, previous = series[-1], series[-2] if len(series) > 1 else None
+            signal = detect_signal(current, previous, self.filters()) if previous else None
+            events = self.lifecycle.on_bar(current, signal)
+            self.latest = current
+            self.last_timestamp = bar["timestamp"]
+            self.repo.save_bar(self.instrument, bar)
+            for event in events:
+                event.update({k: current.get(k) for k in
+                              ("rsi", "ema150", "ema250", "hma55", "macd_hist", "adx", "trend_state")})
+                event["instrument_key"] = self.instrument
+                self.repo.record_event(self.instrument, event)
+            self.repo.save_state(self.lifecycle.snapshot(), current)
+            logger.info("[tradeedge] closed candle=%s close=%.2f signal=%s events=%d",
+                        bar["timestamp"], bar["close"], signal["signal"] if signal else "none", len(events))
+
+    def dispatch_alerts(self):
+        if not getattr(config, "TRADEEDGE_TELEGRAM_ENABLED", True):
+            return
+        for event in self.repo.pending():
+            try:
+                from services.telegram_service import telegram_service
+                ok = telegram_service.send_message(
+                    "XM-TRADEEDGE PRO", _format_alert(event),
+                    level="SUCCESS" if event.get("event_type") == "ENTRY" else "INFO")
+                self.repo.mark_alert(event["event_key"], bool(ok),
+                                     None if ok else "telegram_disabled_or_send_failed")
+            except Exception as exc:
+                logger.exception("[tradeedge] Telegram dispatch failed key=%s", event.get("event_key"))
+                self.repo.mark_alert(event["event_key"], False, type(exc).__name__)
+
+    def notify(self, title, message, level="INFO"):
+        if not getattr(config, "TRADEEDGE_TELEGRAM_ENABLED", True):
+            return
+        try:
+            from services.telegram_service import telegram_service
+            telegram_service.send_message(title, message, level=level)
+        except Exception:
+            logger.exception("[tradeedge] lifecycle notification failed")
+
+    def status_indicators(self):
+        return dict(self.latest)
+
+    def active_trade(self):
+        return self.lifecycle.snapshot().get("active_trade")
+
+    def signals(self, limit=100):
+        try:
+            return self.repo.signals(max(1, min(int(limit), 500)))
+        except Exception:
+            logger.exception("[tradeedge] signal history read failed")
+            return []
+
+    def rebuild(self):
+        if not self.ready:
+            return {"status": "not_ready", "detail": self.status_value}
+        try:
+            from services.live_feed_service import live_feed_service
+            live_feed_service.remove_feed_listener(self.on_feed)
+            self.listener_added = False
+            while not self.queue.empty():
+                try:
+                    self.queue.get_nowait()
+                except queue.Empty:
+                    break
+            with self.lock:
+                count = self.rebuild_history()
+                self.builder.reset()
+            live_feed_service.add_feed_listener(self.on_feed)
+            self.listener_added = True
+            return {"status": "ok", "bars": count, "last_candle": self.last_timestamp}
+        except Exception as exc:
+            logger.exception("[tradeedge] manual rebuild failed")
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            return {"status": "error", "detail": self.last_error}
+
+    def stop(self):
+        self.ready = False
+        self.stop_event.set()
+        try:
+            from services.live_feed_service import live_feed_service
+            if self.listener_added:
+                live_feed_service.remove_feed_listener(self.on_feed)
+                self.listener_added = False
+        except Exception:
+            logger.exception("[tradeedge] listener cleanup failed")
+        if self.worker and self.worker.is_alive():
+            self.worker.join(timeout=10)
+        worker_alive = bool(self.worker and self.worker.is_alive())
+        self.worker = None
+        self.status_value = "worker_stuck" if worker_alive else "stopped"
+        if worker_alive:
+            logger.error("[tradeedge] worker did not stop; lease retained until expiry")
+        elif self.lease_acquired:
+            self.repo.release()
+            self.lease_acquired = False
+            self.repo.close()
+        logger.info("[tradeedge] stopped status=%s", self.status_value)
+
+
+tradeedge_engine = TradeEdgeEngine()

@@ -276,6 +276,7 @@ from routes.live_sr_calc_routes import router as live_sr_calc_router
 from routes.api_explorer_route import router as api_explorer_router
 from routes.sandbox_routes import router as sandbox_router
 from routes.option_contracts_routes import router as option_contracts_router
+from routes.tradeedge_routes import router as tradeedge_router
 
 from upstox_app.apis.expired_instruments_api import (
     router as expired_instruments_router,
@@ -297,6 +298,7 @@ from services.token_service import token_service
 from services.market_holiday_service import market_holiday_service
 from services.scheduler_service import scheduler_service
 from services.telegram_service import telegram_service
+from services.tradeedge.engine import tradeedge_engine
 from token_tasks.telegram_token_bot import telegram_token_bot
 
 logger = get_logger(__file__)
@@ -869,6 +871,11 @@ async def app_lifespan(app: FastAPI):
             _run_config_validation()
         else:
             feed_started = await asyncio.to_thread(live_feed_service.start)
+            tradeedge_started = await asyncio.to_thread(tradeedge_engine.start)
+            logger.info(
+                "[performance-viewer] XM-TradeEdgePro start=%s status=%s",
+                tradeedge_started, tradeedge_engine.status().get("status"),
+            )
             logger.info(
                 "[performance-viewer] read-only startup complete "
                 "snapshot_source=%s.%s live_index_feed_started=%s "
@@ -926,6 +933,13 @@ async def app_lifespan(app: FastAPI):
             _run_full_refresh_sync, "startup", loop
         )
         result["holiday_gate"] = holiday_gate
+
+        # XM-TradeEdgePro rebuilds completed 1m candles before registering its listener.
+        tradeedge_started = await asyncio.to_thread(tradeedge_engine.start)
+        logger.info(
+            "[startup] XM-TradeEdgePro start=%s status=%s",
+            tradeedge_started, tradeedge_engine.status().get("status"),
+        )
 
         # ---- Wait for external EMA V2 S/R, then dummy-order catch-up --- #
         # Isolation has requested the external EMA V2 subscriptions,
@@ -1162,6 +1176,7 @@ async def app_lifespan(app: FastAPI):
         )
 
         stop_targets = [
+            ("XM-TradeEdgePro", tradeedge_engine.stop),
             ("Live-feed archive", live_feed_archive_service.stop),
             ("Live feed", live_feed_service.stop),
             ("External SR WebSocket", __import__("services.external_sr_websocket_service", fromlist=["external_sr_websocket_service"]).external_sr_websocket_service.stop),
@@ -1368,6 +1383,7 @@ app.include_router(readiness_router, dependencies=_AUTH)
 app.include_router(api_explorer_router, dependencies=_AUTH)
 app.include_router(position_api_router, dependencies=_AUTH)  # /api/positions/*
 app.include_router(option_contracts_router, dependencies=_AUTH)  # /admin/option-contracts/*
+app.include_router(tradeedge_router, dependencies=_AUTH)  # /api/tradeedge/*
 
 # The order router was already commented out in the original file:
 # app.include_router(order_router)   # commented 2026-11-04 for testing
