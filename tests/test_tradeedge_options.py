@@ -65,3 +65,15 @@ def test_option_pair_rejects_empty_search_result():
         assert "No registered" in str(exc)
     else:
         raise AssertionError("Expected missing contract to be rejected")
+
+
+def test_lifecycle_trade_ids_are_instrument_specific():
+    from services.tradeedge.strategy import TradeLifecycle
+
+    stamp = "2026-12-14T09:16:00+05:30"
+    bar = {"timestamp": stamp, "close": 100, "high": 100, "low": 100, "atr14": 2}
+    signal = {"timestamp": stamp, "price": 100, "side": "LONG", "signal": "BUY"}
+    index_trade = TradeLifecycle(instrument_tag="NIFTY_50").on_bar(bar, signal)[0]
+    option_trade = TradeLifecycle(instrument_tag="NIFTY_25450_CE").on_bar(bar, signal)[0]
+    assert index_trade["trade_id"] != option_trade["trade_id"]
+    assert option_trade["trade_id"].startswith("NIFTY_25450_CE_")

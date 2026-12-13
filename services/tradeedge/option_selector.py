@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 from typing import Any, Callable
 
+from services.normalization import normalize_underlying
+
 
 class OptionSelectionError(RuntimeError):
     pass
@@ -34,7 +36,12 @@ def resolve_option_pair(first_candle_average: float, search_fn: Callable[..., di
             actual_strike = int(float(first.get("strike")))
         except (TypeError, ValueError):
             raise OptionSelectionError(f"First {side} search result has invalid strike metadata")
-        if actual_strike != strike or str(first.get("type") or "").upper() != side:
+        actual_underlying = normalize_underlying(first.get("underlying"))
+        if (
+            actual_strike != strike
+            or str(first.get("type") or "").upper() != side
+            or actual_underlying not in {"NIFTY", "NIFTY 50"}
+        ):
             raise OptionSelectionError(
                 f"First {side} search result did not match requested NIFTY {strike} {side}"
             )

@@ -174,7 +174,7 @@ def _format_alert(event):
                            ("HMA55", "hma55"), ("MACD histogram", "macd_hist"), ("ADX", "adx")):
             rows.append(f"• <b>{label}:</b> {event.get(key) if event.get(key) is not None else '—'}")
         rows.append(f"• <b>Trend:</b> {html.escape(str(event.get('trend_state') or '—'))}")
-    return "<b>XM-TRADEEDGE PRO</b>\\n" + "\\n".join(rows) + "\\n\\n<i>1m · Confirmed candle close · Signal only</i>"
+    return "<b>XM-TRADEEDGE PRO</b>\n" + "\n".join(rows) + "\n\n<i>1m · Confirmed candle close · Signal only</i>"
 
 
 class TradeEdgeEngine:
@@ -298,7 +298,8 @@ class TradeEdgeEngine:
                 self.repo.indexes()
                 if not self.repo.acquire():
                     self.status_value = "standby"
-                    logger.warning("[tradeedge] another worker owns the strategy lease")
+                    logger.warning("[tradeedge] another worker owns the strategy lease instrument=%s", self.instrument)
+                    self.repo.close()
                     return False
                 self.lease_acquired = True
                 count = self.rebuild_history()
@@ -315,7 +316,7 @@ class TradeEdgeEngine:
                 logger.info("[tradeedge] started instrument=%s candles=%d last=%s",
                             self.instrument, count, self.last_timestamp)
                 self.notify("XM-TradeEdgePro Started",
-                            f"Instrument: {self.instrument_meta.get('trading_symbol') or self.instrument}\\nTimeframe: 1m\\nSignal: confirmed close\\nRecovery: rebuild\\nCandles rebuilt: {count}")
+                            f"Instrument: {self.instrument_meta.get('trading_symbol') or self.instrument}\nTimeframe: 1m\nSignal: confirmed close\nRecovery: rebuild\nCandles rebuilt: {count}")
                 return True
             except Exception as exc:
                 self.ready = False
@@ -439,7 +440,18 @@ class TradeEdgeEngine:
         return dict(self.latest)
 
     def active_trade(self):
-        return self.lifecycle.snapshot().get("active_trade")
+        trade = self.lifecycle.snapshot().get("active_trade")
+        if not trade:
+            return None
+        return {
+            **trade,
+            "instrument_key": self.instrument,
+            "trading_symbol": self.instrument_meta.get("trading_symbol") or self.instrument,
+            "underlying": self.instrument_meta.get("underlying") or "NIFTY",
+            "strike": self.instrument_meta.get("strike_price"),
+            "type": self.instrument_meta.get("strike_type"),
+            "expiry": self.instrument_meta.get("expiry"),
+        }
 
     def signals(self, limit=100):
         try:
@@ -553,7 +565,7 @@ class MultiInstrumentTradeEdgeEngine:
         )
         self.index_engine.notify(
             "XM-TradeEdgePro · Option Pair Selected",
-            f"Underlying: NIFTY 50\\nFirst candle average: {average:,.2f}\\nSelected strike: {selection['strike']}\\nExpiry: {selection['expiry']}\\nCE: {selection['ce']['trading_symbol']}\\nPE: {selection['pe']['trading_symbol']}\\nSelection is fixed for this trading day.",
+            f"Underlying: NIFTY 50\nFirst candle average: {average:,.2f}\nSelected strike: {selection['strike']}\nExpiry: {selection['expiry']}\nCE: {selection['ce']['trading_symbol']}\nPE: {selection['pe']['trading_symbol']}\nSelection is fixed for this trading day.",
             "INFO",
         )
         return selection
