@@ -574,6 +574,8 @@ class MultiInstrumentTradeEdgeEngine:
         return selection
 
     def _start_option(self, side, meta):
+        if self._controller_stop.is_set():
+            raise RuntimeError("TradeEdge is shutting down; option start cancelled")
         key = str(meta.get("instrument_key") or "").strip()
         if not key:
             raise RuntimeError(f"{side} instrument search returned an empty instrument_key")
@@ -599,6 +601,8 @@ class MultiInstrumentTradeEdgeEngine:
         return engine
 
     def _try_start_options(self):
+        if self._controller_stop.is_set():
+            return False
         with self._lock:
             selection = self._load_or_select_pair()
             if not selection:
@@ -615,7 +619,14 @@ class MultiInstrumentTradeEdgeEngine:
                     failures.append(f"{side.upper()}: {type(exc).__name__}: {exc}")
                     logger.exception("[tradeedge] option engine start failed side=%s key=%s", side, key)
             if failures:
-                self.last_option_error = "; ".join(failures)
+                message = "; ".join(failures)
+                if message != self.last_option_error:
+                    self.index_engine.notify(
+                        "XM-TradeEdgePro · Option Engine Warning",
+                        message,
+                        "ERROR",
+                    )
+                self.last_option_error = message
                 self.status_value = "options_partial"
                 return False
             self.last_option_error = None
@@ -647,7 +658,14 @@ class MultiInstrumentTradeEdgeEngine:
                 if self._try_start_options():
                     logger.debug("[tradeedge] daily CE/PE engines remain ready day=%s", today)
             except Exception as exc:
-                self.last_option_error = f"{type(exc).__name__}: {exc}"
+                message = f"{type(exc).__name__}: {exc}"
+                if message != self.last_option_error:
+                    self.index_engine.notify(
+                        "XM-TradeEdgePro · Option Selection Failed",
+                        message,
+                        "ERROR",
+                    )
+                self.last_option_error = message
                 self.status_value = "options_error"
                 logger.exception("[tradeedge] option selection/recovery cycle failed")
             self._controller_stop.wait(30)
