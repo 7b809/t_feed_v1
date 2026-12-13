@@ -554,11 +554,27 @@ def place_option_orders_by_budget(
                 "A valid underlying LTP is required for ATM-strike selection.",
                 {"underlying_key": clean_key, "underlying_ltp": underlying_ltp},
             )
-        atm_strike, strike_interval = _round_to_strike_interval(
-            underlying_ltp_f,
-            raw_contracts if isinstance(raw_contracts, list) else [],
-        )
+        try:
+            atm_strike, strike_interval = _round_to_strike_interval(
+                underlying_ltp_f,
+                raw_contracts if isinstance(raw_contracts, list) else [],
+            )
+        except Exception as exc:
+            logger.exception(
+                "ATM strike calculation failed | underlying=%s | spot=%s",
+                clean_key, underlying_ltp_f,
+            )
+            return _failed(
+                "ATM_SELECTION",
+                "ATM_STRIKE_CALCULATION_FAILED",
+                f"Could not calculate the rounded ATM strike: {exc}",
+                {"underlying_key": clean_key, "underlying_ltp": underlying_ltp},
+            )
         if atm_strike is None or strike_interval is None:
+            logger.warning(
+                "ATM strike interval unavailable | underlying=%s | side=%s | contracts=%s",
+                clean_key, side, len(raw_contracts) if isinstance(raw_contracts, list) else 0,
+            )
             return _failed(
                 "ATM_SELECTION",
                 "STRIKE_INTERVAL_UNAVAILABLE",
