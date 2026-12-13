@@ -307,6 +307,7 @@ class TradeEdgeEngine:
                 if self.lease_acquired:
                     self.repo.release()
                     self.lease_acquired = False
+                self.repo.close()
                 return False
 
     def on_feed(self, instrument_key, feed, current_ts=None):
@@ -464,6 +465,8 @@ class TradeEdgeEngine:
         elif self.lease_acquired:
             self.repo.release()
             self.lease_acquired = False
+            self.repo.close()
+        elif self.repo.client is not None:
             self.repo.close()
         logger.info("[tradeedge] stopped status=%s", self.status_value)
 
