@@ -92,6 +92,42 @@ def _finite_positive(value: Any, field_name: str) -> float:
     return number
 
 
+def _round_to_strike_interval(
+    underlying_ltp: float,
+    contracts: list[dict[str, Any]],
+) -> tuple[Optional[float], Optional[float]]:
+    """
+    Round spot to the chain's strike interval using conventional half-up rounding.
+
+    The smallest positive gap between distinct available strikes is used as the
+    interval. This avoids assuming a fixed 50-point interval for every index.
+    """
+    strikes: set[float] = set()
+    for contract in contracts:
+        if not isinstance(contract, dict):
+            continue
+        try:
+            strike = float(contract.get("strike_price"))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(strike) and strike > 0:
+            strikes.add(strike)
+
+    ordered = sorted(strikes)
+    gaps = [
+        right - left
+        for left, right in zip(ordered, ordered[1:])
+        if math.isfinite(right - left) and right - left > 0
+    ]
+    if not gaps:
+        return None, None
+
+    interval = min(gaps)
+    # floor(x + 0.5) gives predictable half-up behavior at exact midpoints.
+    rounded_strike = math.floor((underlying_ltp / interval) + 0.5) * interval
+    return round(float(rounded_strike), 4), round(float(interval), 4)
+
+
 # ---------------------------------------------------------------------------
 # Contract field extraction
 # ---------------------------------------------------------------------------
@@ -382,6 +418,7 @@ def place_option_orders_by_budget(
     budget_min: float,
     budget_max: float,
     option_type: str,
+    use_atm_strike: bool = False,
     expiry: Optional[str] = None,
     offset_override: Optional[float] = None,
     execute: bool = False,
@@ -405,10 +442,16 @@ def place_option_orders_by_budget(
         order_kind = str(order_type or "LIMIT").strip().upper()
         validity_code = str(validity or "DAY").strip().upper()
 
-        minimum = _finite_positive(budget_min, "budget_min")
-        maximum = _finite_positive(budget_max, "budget_max")
-        if maximum < minimum:
-            raise ValueError("budget_max must be greater than or equal to budget_min.")
+        # Budget values remain required for API compatibility, but are not
+        # validated or used for selection in ATM-strike mode.
+        if use_atm_strike:
+            minimum = None
+            maximum = None
+        else:
+            minimum = _finite_positive(budget_min, "budget_min")
+            maximum = _finite_positive(budget_max, "budget_max")
+            if maximum < minimum:
+                raise ValueError("budget_max must be greater than or equal to budget_min.")
         if side not in {"CE", "PE"}:
             raise ValueError("option_type must be CE or PE.")
         if tx_type not in {"BUY", "SELL"}:
@@ -447,9 +490,10 @@ def place_option_orders_by_budget(
         )
 
     logger.info(
-        "Budget option flow started | underlying=%s | side=%s | premium=[%.2f, %.2f] | "
-        "execute=%s | max_orders=%s | lot=%s | tx=%s",
-        clean_key, side, minimum, maximum, execute, max_orders, lot, tx_type,
+        "Option order flow started | underlying=%s | side=%s | selection=%s | "
+        "premium=[%s, %s] | execute=%s | max_orders=%s | lot=%s | tx=%s",
+        clean_key, side, "ATM_STRIKE" if use_atm_strike else "BUDGET",
+        minimum, maximum, execute, max_orders, lot, tx_type,
     )
 
     try:
@@ -498,6 +542,33 @@ def place_option_orders_by_budget(
     invalid_rows = 0
     seen_keys: set[str] = set()
 
+    atm_strike: Optional[float] = None
+    strike_interval: Optional[float] = None
+    if use_atm_strike:
+        if underlying_ltp_f is None or not math.isfinite(underlying_ltp_f) or underlying_ltp_f <= 0:
+            return _failed(
+                "ATM_SELECTION",
+                "UNDERLYING_LTP_UNAVAILABLE",
+                "A valid underlying LTP is required for ATM-strike selection.",
+                {"underlying_key": clean_key, "underlying_ltp": underlying_ltp},
+            )
+        atm_strike, strike_interval = _round_to_strike_interval(
+            underlying_ltp_f,
+            raw_contracts if isinstance(raw_contracts, list) else [],
+        )
+        if atm_strike is None or strike_interval is None:
+            return _failed(
+                "ATM_SELECTION",
+                "STRIKE_INTERVAL_UNAVAILABLE",
+                "Could not determine a strike interval from the available option-chain contracts.",
+                {"underlying_key": clean_key, "underlying_ltp": underlying_ltp},
+            )
+        logger.info(
+            "ATM strike resolved | underlying=%s | spot=%.4f | interval=%.4f | "
+            "rounded_strike=%.4f | side=%s",
+            clean_key, underlying_ltp_f, strike_interval, atm_strike, side,
+        )
+
     for contract in raw_contracts:
         if not isinstance(contract, dict):
             invalid_rows += 1
@@ -521,16 +592,26 @@ def place_option_orders_by_budget(
             missing_ltp_count += 1
             continue
 
-        if minimum <= ltp <= maximum:
+        try:
+            strike_price = float(contract.get("strike_price"))
+        except (TypeError, ValueError):
+            invalid_rows += 1
+            continue
+        if not math.isfinite(strike_price):
+            invalid_rows += 1
+            continue
+
+        if use_atm_strike:
+            if not math.isclose(strike_price, atm_strike, rel_tol=0.0, abs_tol=1e-6):
+                continue
+        elif not (minimum <= ltp <= maximum):
+            continue
+
+        if use_atm_strike or minimum <= ltp <= maximum:
             try:
                 atm_distance = abs(float(contract.get("strike_offset") or 0))
             except (TypeError, ValueError):
                 atm_distance = float("inf")
-            try:
-                strike_price = float(contract.get("strike_price") or 0)
-            except (TypeError, ValueError):
-                strike_price = 0.0
-
             trading_symbol = _pick_contract_field(contract, *_SYMBOL_KEYS)
             if not trading_symbol:
                 trading_symbol = _derive_trading_symbol(contract, symbol, side)
@@ -608,6 +689,16 @@ def place_option_orders_by_budget(
         "underlying_key": clean_key,
         "underlying_symbol": chain.get("underlying_symbol") or symbol,
         "underlying_ltp": underlying_ltp,
+        "selection_mode": "ATM_STRIKE" if use_atm_strike else "BUDGET",
+        "atm_selection": (
+            {
+                "underlying_ltp": underlying_ltp_f,
+                "strike_interval": strike_interval,
+                "rounded_strike": atm_strike,
+                "rounding": "nearest_interval_half_up",
+                "basis": "underlying_index_ltp",
+            } if use_atm_strike else None
+        ),
         "expiry_requested": expiry,
         "expiry_keyword": chain.get("expiry_keyword"),
         "expiry_used": chain.get("expiry_used"),
@@ -621,11 +712,16 @@ def place_option_orders_by_budget(
             "is_amo": is_amo,
             "slice_order": slice_order,
         },
-        "budget_range": {
-            "min": minimum,
-            "max": maximum,
-            "basis": "option_contract_market_data_ltp",
-        },
+        "budget_range": (
+            {
+                "min": minimum,
+                "max": maximum,
+                "basis": "option_contract_market_data_ltp",
+            } if not use_atm_strike else {
+                "ignored": True,
+                "reason": "use_atm_strike=true; selection is based on underlying LTP",
+            }
+        ),
         "matching_contracts_count": len(matches),
         "selected_contracts_count": len(selected),
         "max_orders": max_orders,
@@ -657,6 +753,9 @@ def place_option_orders_by_budget(
         },
         "placement_results": [],
         "note": (
+            "ATM mode rounds the underlying LTP to the option-chain strike interval; "
+            "budget_min and budget_max are ignored."
+            if use_atm_strike else
             "Budget range filters each option contract's observed premium (LTP), "
             "not total lot value or required margin. Execution is opt-in."
         ),
