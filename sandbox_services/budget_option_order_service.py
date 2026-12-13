@@ -652,7 +652,10 @@ def place_option_orders_by_budget(
                 "premium_total": margin_info["premium_total"],
                 "required_margin": margin_info["required_margin"],
                 "margin_basis": margin_info["margin_basis"],
-                "_midpoint_distance": abs(ltp - ((minimum + maximum) / 2.0)),
+                "_midpoint_distance": (
+                    abs(ltp - ((minimum + maximum) / 2.0))
+                    if not use_atm_strike else 0.0
+                ),
                 "_atm_distance": atm_distance,
                 "_strike_sort": strike_price,
             })
@@ -661,7 +664,7 @@ def place_option_orders_by_budget(
     missing_lot = sum(1 for m in matches if not m.get("lot_size"))
     if missing_symbol or missing_lot:
         logger.warning(
-            "Budget option enrichment incomplete | matches=%s | missing_symbol=%s | "
+            "Option contract enrichment incomplete | matches=%s | missing_symbol=%s | "
             "missing_lot_size=%s | source=option_chain",
             len(matches), missing_symbol, missing_lot,
         )
