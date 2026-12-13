@@ -24,11 +24,12 @@ logger = get_logger(__file__)
 
 
 class TradeEdgeRepository:
-    def __init__(self):
+    def __init__(self, instrument_key=None):
         self.client = None
         self.lock = threading.Lock()
         self.owner = str(uuid.uuid4())
-        self.lock_id = f"{getattr(config, 'TRADEEDGE_INSTRUMENT_KEY', 'NSE_INDEX|Nifty 50')}:1m"
+        key = instrument_key or getattr(config, "TRADEEDGE_INSTRUMENT_KEY", "NSE_INDEX|Nifty 50")
+        self.lock_id = f"{key}:1m"
 
     def db(self):
         if self.client is None:
@@ -44,7 +45,7 @@ class TradeEdgeRepository:
     def collections(self):
         db = self.db()
         return {name: db[f"tradeedge_{name}"] for name in
-                ("candles", "signals", "active_state", "events", "alert_outbox", "locks")}
+                ("candles", "signals", "active_state", "events", "alert_outbox", "locks", "option_selection")}
 
     def indexes(self):
         c = self.collections()
@@ -110,11 +111,6 @@ class TradeEdgeRepository:
             logger.exception("[tradeedge] event persistence incomplete; outbox retained key=%s", key)
         return True
 
-    def pending(self):
-        return list(self.collections()["alert_outbox"].find(
-            {"status": "pending", "next_attempt_at": {"$lte": datetime.now(timezone.utc)}}
-        ).sort("created_at", 1).limit(20))
-
     def mark_alert(self, key, success, error=None):
         now = datetime.now(timezone.utc)
         if success:
@@ -127,8 +123,25 @@ class TradeEdgeRepository:
                                "next_attempt_at": now + timedelta(seconds=min(300, 2 ** min(attempts, 8)))}}
         self.collections()["alert_outbox"].update_one({"event_key": key}, update)
 
-    def signals(self, limit):
-        return list(self.collections()["signals"].find({}, {"_id": 0}).sort("created_at", -1).limit(limit))
+    def signals(self, limit, instrument_keys=None):
+        query = {"instrument_key": {"$in": list(instrument_keys)}} if instrument_keys else {}
+        return list(self.collections()["signals"].find(query, {"_id": 0}).sort("created_at", -1).limit(limit))
+
+    def pending(self, instrument_key=None):
+        query = {"status": "pending", "next_attempt_at": {"$lte": datetime.now(timezone.utc)}}
+        if instrument_key:
+            query["instrument_key"] = instrument_key
+        return list(self.collections()["alert_outbox"].find(query).sort("created_at", 1).limit(20))
+
+    def get_option_selection(self, trading_day):
+        return self.collections()["option_selection"].find_one({"_id": str(trading_day)}, {"_id": 0})
+
+    def save_option_selection(self, trading_day, selection):
+        self.collections()["option_selection"].update_one(
+            {"_id": str(trading_day)},
+            {"$set": {**selection, "trading_day": str(trading_day), "updated_at": datetime.now(timezone.utc)}},
+            upsert=True,
+        )
 
     def close(self):
         if self.client:
@@ -144,7 +157,8 @@ def _format_alert(event):
     title = str(event.get("signal") or kind).replace("_", " ")
     price = float(event.get("price", event.get("entry_price", 0)) or 0)
     rows = [
-        f"• <b>Instrument:</b> NIFTY 50",
+        f"• <b>Instrument:</b> {html.escape(str(event.get('trading_symbol') or event.get('instrument_key') or 'NIFTY 50'))}",
+        f"• <b>Contract:</b> {html.escape(str(event.get('strike') or 'INDEX'))} {html.escape(str(event.get('type') or ''))} · Expiry {html.escape(str(event.get('expiry') or '—'))}",
         f"• <b>Signal:</b> {html.escape(title)}",
         f"• <b>Trade ID:</b> <code>{html.escape(str(event.get('trade_id') or '—'))}</code>",
         f"• <b>Signal #:</b> {event.get('signal_seq', '—')}",
@@ -164,12 +178,16 @@ def _format_alert(event):
 
 
 class TradeEdgeEngine:
-    def __init__(self):
-        self.repo = TradeEdgeRepository()
+    def __init__(self, instrument_key=None, instrument_meta=None):
+        self.instrument = instrument_key or getattr(config, "TRADEEDGE_INSTRUMENT_KEY", "NSE_INDEX|Nifty 50")
+        self.instrument_meta = dict(instrument_meta or {})
+        raw_tag = str(self.instrument_meta.get("trading_symbol") or self.instrument.split("|")[-1])
+        self.instrument_tag = "".join(ch if ch.isalnum() else "_" for ch in raw_tag).strip("_")[:48] or "TRADEEDGE"
+        self.repo = TradeEdgeRepository(self.instrument)
         self.builder = MinuteCandleBuilder()
         self.queue = queue.Queue(maxsize=5000)
         self.bars = deque(maxlen=10000)
-        self.lifecycle = TradeLifecycle()
+        self.lifecycle = TradeLifecycle(instrument_tag=self.instrument_tag)
         self.latest = {}
         self.ready = False
         self.status_value = "stopped"
@@ -183,13 +201,14 @@ class TradeEdgeEngine:
         self.lock = threading.RLock()
         self.last_renewal = 0.0
         self.day_cache = {}
-        self.instrument = getattr(config, "TRADEEDGE_INSTRUMENT_KEY", "NSE_INDEX|Nifty 50")
 
     def status(self):
         return {"enabled": bool(getattr(config, "TRADEEDGE_ENABLED", False)),
                 "status": self.status_value, "ready": self.ready,
                 "started_at": getattr(self, "started_at", None),
-                "instrument_key": self.instrument, "timeframe": "1m",
+                "instrument_key": self.instrument, "trading_symbol": self.instrument_meta.get("trading_symbol"),
+                "role": "INDEX" if self.instrument == getattr(config, "TRADEEDGE_INSTRUMENT_KEY", "NSE_INDEX|Nifty 50") else "OPTION",
+                "timeframe": "1m",
                 "signal_mode": "bar_close", "recovery_mode": "rebuild",
                 "bars_loaded": len(self.bars), "last_candle": self.last_timestamp,
                 "last_error": self.last_error}
@@ -252,7 +271,7 @@ class TradeEdgeEngine:
             raise RuntimeError(f"Insufficient completed history: {len(bars)} bars; minimum={minimum}")
         factor = 7.0 if getattr(config, "TRADEEDGE_TREND_CLOUD_PERIOD", "New") == "Long term" else 4.0
         enriched = calculate_series(bars, trend_cloud_factor=factor)
-        lifecycle = TradeLifecycle()
+        lifecycle = TradeLifecycle(instrument_tag=self.instrument_tag)
         previous = None
         for bar in enriched:
             if previous is not None:
@@ -296,7 +315,7 @@ class TradeEdgeEngine:
                 logger.info("[tradeedge] started instrument=%s candles=%d last=%s",
                             self.instrument, count, self.last_timestamp)
                 self.notify("XM-TradeEdgePro Started",
-                            f"Instrument: NIFTY 50\\nTimeframe: 1m\\nSignal: confirmed close\\nRecovery: rebuild\\nCandles rebuilt: {count}")
+                            f"Instrument: {self.instrument_meta.get('trading_symbol') or self.instrument}\\nTimeframe: 1m\\nSignal: confirmed close\\nRecovery: rebuild\\nCandles rebuilt: {count}")
                 return True
             except Exception as exc:
                 self.ready = False
@@ -379,7 +398,14 @@ class TradeEdgeEngine:
             for event in events:
                 event.update({k: current.get(k) for k in
                               ("rsi", "ema150", "ema250", "hma55", "macd_hist", "adx", "trend_state")})
-                event["instrument_key"] = self.instrument
+                event.update({
+                    "instrument_key": self.instrument,
+                    "trading_symbol": self.instrument_meta.get("trading_symbol") or self.instrument,
+                    "underlying": self.instrument_meta.get("underlying") or "NIFTY",
+                    "strike": self.instrument_meta.get("strike_price"),
+                    "type": self.instrument_meta.get("strike_type"),
+                    "expiry": self.instrument_meta.get("expiry"),
+                })
                 self.repo.record_event(self.instrument, event)
             self.repo.save_state(self.lifecycle.snapshot(), current)
             logger.info("[tradeedge] closed candle=%s close=%.2f signal=%s events=%d",
@@ -388,7 +414,7 @@ class TradeEdgeEngine:
     def dispatch_alerts(self):
         if not getattr(config, "TRADEEDGE_TELEGRAM_ENABLED", True):
             return
-        for event in self.repo.pending():
+        for event in self.repo.pending(self.instrument):
             try:
                 from services.telegram_service import telegram_service
                 ok = telegram_service.send_message(
@@ -417,7 +443,7 @@ class TradeEdgeEngine:
 
     def signals(self, limit=100):
         try:
-            return self.repo.signals(max(1, min(int(limit), 500)))
+            return self.repo.signals(max(1, min(int(limit), 500)), [self.instrument])
         except Exception:
             logger.exception("[tradeedge] signal history read failed")
             return []
@@ -471,4 +497,225 @@ class TradeEdgeEngine:
         logger.info("[tradeedge] stopped status=%s", self.status_value)
 
 
-tradeedge_engine = TradeEdgeEngine()
+
+class MultiInstrumentTradeEdgeEngine:
+    """Coordinates one index engine and its first-candle-selected CE/PE engines.
+
+    Option contracts are selected once per IST trading day and persisted.
+    Every contract owns a separate worker, candle builder, strategy lifecycle
+    and Mongo lease. No order execution is performed.
+    """
+    def __init__(self):
+        self.index_engine = TradeEdgeEngine()
+        self.option_engines = {}
+        self.selection = None
+        self.status_value = "stopped"
+        self.last_option_error = None
+        self._controller_stop = threading.Event()
+        self._controller_thread = None
+        self._lock = threading.RLock()
+
+    def _today(self):
+        return datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata"))).date().isoformat()
+
+    def _first_candle(self):
+        today = self._today()
+        for bar in list(self.index_engine.bars):
+            dt = parse_time(bar.get("timestamp"))
+            if dt and dt.date().isoformat() == today and dt.strftime("%H:%M") == "09:15":
+                return bar
+        return None
+
+    def _load_or_select_pair(self):
+        today = self._today()
+        saved = self.index_engine.repo.get_option_selection(today)
+        if saved:
+            return saved
+        first = self._first_candle()
+        if not first:
+            return None
+        average = (float(first["high"]) + float(first["low"])) / 2.0
+        from services.tradeedge.option_selector import resolve_option_pair
+        from services.instrument_search_service import search_instrument_registry
+        selection = resolve_option_pair(average, search_instrument_registry)
+        selection.update({
+            "first_candle_timestamp": first["timestamp"],
+            "first_candle_high": float(first["high"]),
+            "first_candle_low": float(first["low"]),
+            "first_candle_average": average,
+            "selection_source": "NIFTY_09:15_FIRST_CANDLE",
+        })
+        self.index_engine.repo.save_option_selection(today, selection)
+        logger.info(
+            "[tradeedge] daily option pair selected date=%s average=%.2f strike=%s expiry=%s CE=%s PE=%s",
+            today, average, selection["strike"], selection["expiry"],
+            selection["ce"]["instrument_key"], selection["pe"]["instrument_key"],
+        )
+        self.index_engine.notify(
+            "XM-TradeEdgePro · Option Pair Selected",
+            f"Underlying: NIFTY 50\\nFirst candle average: {average:,.2f}\\nSelected strike: {selection['strike']}\\nExpiry: {selection['expiry']}\\nCE: {selection['ce']['trading_symbol']}\\nPE: {selection['pe']['trading_symbol']}\\nSelection is fixed for this trading day.",
+            "INFO",
+        )
+        return selection
+
+    def _start_option(self, side, meta):
+        key = str(meta.get("instrument_key") or "").strip()
+        if not key:
+            raise RuntimeError(f"{side} instrument search returned an empty instrument_key")
+        existing = self.option_engines.get(key)
+        if existing and existing.ready:
+            return existing
+        engine = existing or TradeEdgeEngine(key, meta)
+        started = engine.start()
+        if not started:
+            raise RuntimeError(
+                f"{side} engine could not start for {key}: {engine.status_value} "
+                f"({engine.last_error or 'history warm-up or lease unavailable'})"
+            )
+        from services.live_feed_service import live_feed_service
+        if not live_feed_service.subscribe_instrument(key):
+            engine.stop()
+            raise RuntimeError(f"Live feed subscription failed for {side} {key}")
+        self.option_engines[key] = engine
+        logger.info(
+            "[tradeedge] option engine running side=%s symbol=%s key=%s bars=%d",
+            side, meta.get("trading_symbol"), key, len(engine.bars),
+        )
+        return engine
+
+    def _try_start_options(self):
+        with self._lock:
+            selection = self._load_or_select_pair()
+            if not selection:
+                self.status_value = "waiting_first_candle"
+                return False
+            self.selection = selection
+            failures = []
+            for side in ("ce", "pe"):
+                meta = selection.get(side) or {}
+                key = str(meta.get("instrument_key") or "")
+                try:
+                    self._start_option(side.upper(), meta)
+                except Exception as exc:
+                    failures.append(f"{side.upper()}: {type(exc).__name__}: {exc}")
+                    logger.exception("[tradeedge] option engine start failed side=%s key=%s", side, key)
+            if failures:
+                self.last_option_error = "; ".join(failures)
+                self.status_value = "options_partial"
+                return False
+            self.last_option_error = None
+            self.status_value = "running"
+            return True
+
+    def _controller(self):
+        while not self._controller_stop.is_set():
+            try:
+                if self._try_start_options():
+                    logger.info("[tradeedge] index + CE/PE engines are ready")
+                    return
+            except Exception as exc:
+                self.last_option_error = f"{type(exc).__name__}: {exc}"
+                self.status_value = "options_error"
+                logger.exception("[tradeedge] option selection/recovery cycle failed")
+            self._controller_stop.wait(30)
+        logger.info("[tradeedge] option controller stopped")
+
+    def start(self):
+        if not getattr(config, "TRADEEDGE_ENABLED", False):
+            self.status_value = "disabled"
+            return False
+        if self.index_engine.ready:
+            return True
+        self.status_value = "starting"
+        if not self.index_engine.start():
+            self.status_value = self.index_engine.status_value
+            return False
+        self._controller_stop.clear()
+        try:
+            if self._try_start_options():
+                pass
+            else:
+                self._controller_thread = threading.Thread(
+                    target=self._controller, name="xm-tradeedge-option-selector", daemon=True
+                )
+                self._controller_thread.start()
+        except Exception as exc:
+            self.last_option_error = f"{type(exc).__name__}: {exc}"
+            self.status_value = "options_error"
+            logger.exception("[tradeedge] option pair initialization failed; index engine remains active")
+            self._controller_thread = threading.Thread(
+                target=self._controller, name="xm-tradeedge-option-selector", daemon=True
+            )
+            self._controller_thread.start()
+        return True
+
+    def status(self):
+        index_status = self.index_engine.status()
+        options = [engine.status() for engine in self.option_engines.values()]
+        return {
+            "enabled": bool(getattr(config, "TRADEEDGE_ENABLED", False)),
+            "status": self.status_value if self.index_engine.ready else index_status["status"],
+            "ready": bool(index_status.get("ready") and self.selection and len(options) == 2 and all(x.get("ready") for x in options)),
+            "timeframe": "1m",
+            "signal_mode": "bar_close",
+            "recovery_mode": "rebuild",
+            "index": index_status,
+            "option_selection": self.selection,
+            "options": options,
+            "last_option_error": self.last_option_error,
+        }
+
+    def status_indicators(self, instrument_key=None):
+        if not instrument_key or instrument_key == self.index_engine.instrument:
+            return self.index_engine.status_indicators()
+        engine = self.option_engines.get(instrument_key)
+        if not engine:
+            raise KeyError(f"TradeEdge instrument is not active: {instrument_key}")
+        return engine.status_indicators()
+
+    def active_trade(self, instrument_key=None):
+        if not instrument_key or instrument_key == self.index_engine.instrument:
+            return self.index_engine.active_trade()
+        engine = self.option_engines.get(instrument_key)
+        return engine.active_trade() if engine else None
+
+    def signals(self, limit=100):
+        keys = [self.index_engine.instrument, *self.option_engines.keys()]
+        try:
+            return self.index_engine.repo.signals(max(1, min(int(limit), 500)), keys)
+        except Exception:
+            logger.exception("[tradeedge] combined signal history read failed")
+            return []
+
+    def rebuild(self):
+        results = {"index": self.index_engine.rebuild(), "options": {}}
+        for key, engine in list(self.option_engines.items()):
+            results["options"][key] = engine.rebuild()
+        failed = [v for v in [results["index"], *results["options"].values()] if v.get("status") != "ok"]
+        return {"status": "error" if failed else "ok", "results": results}
+
+    def stop(self):
+        self._controller_stop.set()
+        thread = self._controller_thread
+        if thread and thread.is_alive():
+            thread.join(timeout=5)
+        self._controller_thread = None
+        for engine in list(self.option_engines.values()):
+            try:
+                engine.stop()
+            except Exception:
+                logger.exception("[tradeedge] option engine shutdown failed key=%s", engine.instrument)
+        self.option_engines.clear()
+        self.index_engine.stop()
+        self.selection = None
+        self.status_value = "stopped"
+        logger.info("[tradeedge] multi-instrument engine stopped")
+
+    def status_indicators_all(self):
+        result = {self.index_engine.instrument: self.index_engine.status_indicators()}
+        for key, engine in self.option_engines.items():
+            result[key] = engine.status_indicators()
+        return result
+
+
+tradeedge_engine = MultiInstrumentTradeEdgeEngine()

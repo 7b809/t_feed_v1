@@ -374,69 +374,8 @@ def search_instruments(
     query: str = Query(..., min_length=1, max_length=50),
     limit: int = Query(default=15, ge=1, le=50),
 ) -> dict[str, Any]:
-    q = str(query or "").strip()
-    if not q:
-        return {
-            "query": query,
-            "count": 0,
-            "total_matches": 0,
-            "results": [],
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-        }
-
-    q_lower = q.lower()
-    q_upper = q.upper()
-
-    from services.instrument_registry import instrument_registry
-
-    scored: list[dict[str, Any]] = []
-    for e in instrument_registry.all():
-        sym = str(e.get("trading_symbol") or "")
-        sym_lower = sym.lower()
-        und = str(e.get("underlying") or "").lower()
-        stk = str(e.get("strike_price") or "")
-        typ = str(e.get("strike_type") or "").upper()
-
-        score = 0
-        if q_lower and q_lower in sym_lower:
-            score += 10
-            if sym_lower.startswith(q_lower):
-                score += 5
-        if q_lower and q_lower in und:
-            score += 3
-        if stk and (q_lower == stk or stk.startswith(q_lower)):
-            score += 4
-        if typ and q_upper == typ:
-            score += 2
-
-        if score > 0:
-            scored.append({
-                "_score": score,
-                "instrument_key": e.get("instrument_key"),
-                "trading_symbol": e.get("trading_symbol"),
-                "underlying": e.get("underlying"),
-                "strike": e.get("strike_price"),
-                "type": e.get("strike_type"),
-                "expiry": e.get("expiry"),
-                "is_index": bool(e.get("is_index")),
-            })
-
-    scored.sort(key=lambda x: (
-        -int(x.get("_score") or 0),
-        str(x.get("trading_symbol") or ""),
-    ))
-
-    trimmed = scored[:limit]
-    for r in trimmed:
-        r.pop("_score", None)
-
-    return {
-        "query": query,
-        "count": len(trimmed),
-        "total_matches": len(scored),
-        "results": trimmed,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-    }
+    from services.instrument_search_service import search_instrument_registry
+    return search_instrument_registry(query, limit)
 
 
 @router.get("/instrument-sr/{instrument_key:path}")

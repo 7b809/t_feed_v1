@@ -114,8 +114,9 @@ class MinuteCandleBuilder:
 
 
 class TradeLifecycle:
-    def __init__(self, state=None):
+    def __init__(self, state=None, instrument_tag="NIFTY"):
         self.state = dict(state or {})
+        self.instrument_tag = "".join(ch if ch.isalnum() else "_" for ch in str(instrument_tag or "NIFTY"))[:48] or "NIFTY"
         self.state.setdefault("signal_seq", 0)
         self.state.setdefault("active_trade", None)
 
@@ -131,7 +132,7 @@ class TradeLifecycle:
             stamp = parse_time(signal["timestamp"])
             if stamp is None:
                 raise ValueError("Signal timestamp is invalid")
-            trade_id = f"NIFTY_{side}_{stamp.strftime('%Y%m%d_%H%M%S')}_IST_{seq:04d}"
+            trade_id = f"{self.instrument_tag}_{side}_{stamp.strftime('%Y%m%d_%H%M%S')}_IST_{seq:04d}"
             band = float(atr14) * 2.2
             stop = float(bar["low"]) - band if side == "LONG" else float(bar["high"]) + band
             risk = abs(entry - stop)

@@ -10,11 +10,20 @@ def status():
     return tradeedge_engine.status()
 
 
+@router.get("/instruments")
+def instruments():
+    return {
+        "status": tradeedge_engine.status(),
+        "indicators": tradeedge_engine.status_indicators_all(),
+    }
+
+
 @router.get("/indicators")
-def indicators():
-    if not tradeedge_engine.status()["ready"]:
-        raise HTTPException(status_code=503, detail="TradeEdge engine is not ready")
-    return tradeedge_engine.status_indicators()
+def indicators(instrument_key: str | None = None):
+    try:
+        return tradeedge_engine.status_indicators(instrument_key)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/signals")
@@ -24,8 +33,8 @@ def signals(limit: int = Query(100, ge=1, le=500)):
 
 
 @router.get("/active-trade")
-def active_trade():
-    return {"active_trade": tradeedge_engine.active_trade()}
+def active_trade(instrument_key: str | None = None):
+    return {"active_trade": tradeedge_engine.active_trade(instrument_key)}
 
 
 @router.post("/rebuild")
