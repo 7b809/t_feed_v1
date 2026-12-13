@@ -21,12 +21,12 @@ def _contract(strike, side, ltp):
     }
 
 
-def _chain(ce_contracts=None, pe_contracts=None):
+def _chain(ce_contracts=None, pe_contracts=None, underlying_ltp=26125):
     return {
         "status": "SUCCESS",
         "underlying_key": "NSE_INDEX|Nifty 50",
         "underlying_symbol": "NIFTY",
-        "underlying_ltp": 26125,
+        "underlying_ltp": underlying_ltp,
         "expiry_keyword": "current_week",
         "expiry_used": "2026-12-17",
         "ce_contracts": ce_contracts or [],
@@ -136,7 +136,7 @@ def test_atm_mode_returns_no_matches_if_rounded_strike_is_unavailable(monkeypatc
     monkeypatch.setattr(
         budget_service,
         "get_nearest_expiry_option_contracts",
-        lambda **kwargs: _chain(ce_contracts=contracts),
+        lambda **kwargs: _chain(ce_contracts=contracts, underlying_ltp=26150),
     )
 
     result = budget_service.place_option_orders_by_budget(
@@ -175,3 +175,37 @@ def test_default_budget_mode_preserves_premium_filtering(monkeypatch):
     assert result["selection_mode"] == "BUDGET"
     assert result["matching_contracts_count"] == 1
     assert result["selected_contracts"][0]["strike_price"] == 26100
+
+
+
+def test_atm_execute_uses_existing_order_placement_path(monkeypatch):
+    contracts = [
+        _contract(26100, "CE", 15),
+        _contract(26150, "CE", 120),
+    ]
+    placed = {}
+    monkeypatch.setattr(
+        budget_service,
+        "get_nearest_expiry_option_contracts",
+        lambda **kwargs: _chain(ce_contracts=contracts),
+    )
+    monkeypatch.setattr(budget_service, "assert_new_entries_allowed", lambda: None)
+
+    def fake_place_order(**kwargs):
+        placed.update(kwargs)
+        return {"status": "SUCCESS", "response": {"data": {"order_id": "TEST-ORDER"}}}
+
+    monkeypatch.setattr(budget_service, "place_order_service", fake_place_order)
+
+    result = budget_service.place_option_orders_by_budget(
+        budget_min=999,
+        budget_max=1,
+        option_type="CE",
+        use_atm_strike=True,
+        execute=True,
+        verbose=True,
+    )
+
+    assert result["status"] == "SUCCESS"
+    assert placed["instrument_token"] == "NSE_FO|CE|26150"
+    assert result["placement_results"][0]["status"] == "SUCCESS"
