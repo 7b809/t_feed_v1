@@ -127,7 +127,7 @@ Base URL: `https://sandbox.novag7.in/api/external/v1`
 |---|---|---|
 | POST | `/options/contracts` | Fetch nearest-expiry CE and PE option contracts |
 | POST | `/options/expiries` | Fetch available expiries |
-| POST | `/options/place-by-budget` | Preview or place option orders selected by premium range |
+| POST | `/options/place-by-budget` | Preview or place option orders selected by premium range or rounded ATM strike |
 
 ### Portfolio
 
@@ -478,8 +478,9 @@ A budget request is detected when any of `budget_min`, `budget_max`, or `option_
 | Field | Default | Description |
 |---|---|---|
 | `underlying_key` | `NSE_INDEX|Nifty 50` | Underlying index key |
-| `budget_min` | configured `BUGDET_MIN` (default 60) | Minimum option LTP, inclusive |
-| `budget_max` | configured `BUGDET_MAX` (default 70) | Maximum option LTP, inclusive |
+| `budget_min` | configured `BUGDET_MIN` (default 60) | Minimum option LTP, inclusive; ignored when `use_atm_strike=true` |
+| `budget_max` | configured `BUGDET_MAX` (default 70) | Maximum option LTP, inclusive; ignored when `use_atm_strike=true` |
+| `use_atm_strike` | `false` | When true, round underlying LTP to the option-chain strike interval and select that strike; budget values are ignored |
 | `execute` | true on this route | true submits selected orders; false previews |
 | `option_type` | Required | `CE` or `PE` |
 | `expiry` | null | Expiry keyword/date; auto-discovered if omitted |
@@ -1289,6 +1290,33 @@ This endpoint uses the same budget-filtered option-order service described in [S
   "verbose": false
 }
 ```
+
+### ATM strike example — budget values are ignored
+
+```json
+{
+  "api_token": "REPLACE_WITH_YOUR_32_CHARACTER_TOKEN",
+  "underlying_key": "NSE_INDEX|Nifty 50",
+  "budget_min": 60,
+  "budget_max": 70,
+  "option_type": "CE",
+  "use_atm_strike": true,
+  "execute": false,
+  "max_orders": 1,
+  "lot": 1,
+  "verbose": true
+}
+```
+
+When `use_atm_strike=true`, the service derives the smallest positive gap between
+available strikes as the strike interval, then rounds the underlying LTP to the
+nearest interval using half-up rounding (an exact midpoint rounds upward).
+For example, spot 26,125 with a 50-point interval rounds to 26,150.
+The selection is based on the underlying index price, not the option premium.
+The chosen CE/PE contract must exist at that exact rounded strike; if it does
+not, the result is `NO_MATCHES`. Budget values are not used for filtering or
+range validation in this mode. The selected option's own LTP is still required
+for the existing response enrichment and LIMIT-order price handling.
 
 Possible non-error outcomes include:
 
