@@ -83,7 +83,7 @@ class PlaceOrderServiceRequest(BaseModel):
     lot_size_override: Optional[int] = Field(default=None, ge=1, description="Bypass the lot-size map.")
     validity: str = Field(default="DAY", description="DAY or IOC.")
     is_amo: bool = Field(default=False, description="After-market order.")
-    tag: Optional[str] = Field(default=None, description="Upstox order tag (max 20 chars).")
+    tag: Optional[str] = Field(default=None, max_length=40, description="Upstox order tag (max 40 chars).")
     disclosed_quantity: int = Field(default=0, ge=0)
     slice_order: bool = Field(default=True, description="Enable Upstox order slicing (v3 default).")
     algo_name: Optional[str] = Field(default=None, description="Optional algo identifier forwarded to the broker.")

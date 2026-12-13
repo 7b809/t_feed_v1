@@ -103,7 +103,7 @@ class BudgetOptionOrdersRequest(BaseModel):
     order_type: str = Field(default="MARKET", description="Defaults to MARKET; LIMIT uses selected option-chain LTP as its limit price.")
     validity: str = Field(default="DAY", description="DAY or IOC.")
     is_amo: bool = False
-    tag: Optional[str] = Field(default=None, max_length=20)
+    tag: Optional[str] = Field(default=None, max_length=40)
     slice_order: bool = True
     strict_lot_size: bool = Field(default=True, description="Require a valid lot size; contract metadata is preferred.")
     verbose: bool = Field(default=False, description="Return the complete legacy budget-option response when true; otherwise return a compact execution summary.")

@@ -153,3 +153,42 @@ def test_options_budget_request_rejects_inverted_budget_range():
     else:
         raise AssertionError("Expected model validation error for inverted budget range")
 
+def test_order_placement_tag_limit_is_40_characters():
+    accepted = orders_routes.PlaceOrderServiceRequest(
+        instrument_token="NSE_FO|123",
+        tag="T" * 40,
+    )
+    assert accepted.tag == "T" * 40
+
+    try:
+        orders_routes.PlaceOrderServiceRequest(
+            instrument_token="NSE_FO|123",
+            tag="T" * 41,
+        )
+    except Exception as exc:
+        assert "tag" in str(exc)
+    else:
+        raise AssertionError("Expected tag longer than 40 characters to fail validation")
+
+
+def test_budget_option_tag_limit_is_40_characters():
+    accepted = BudgetOptionOrdersRequest(
+        budget_min=5,
+        budget_max=10,
+        option_type="CE",
+        tag="T" * 40,
+    )
+    assert accepted.tag == "T" * 40
+
+    try:
+        BudgetOptionOrdersRequest(
+            budget_min=5,
+            budget_max=10,
+            option_type="CE",
+            tag="T" * 41,
+        )
+    except Exception as exc:
+        assert "tag" in str(exc)
+    else:
+        raise AssertionError("Expected tag longer than 40 characters to fail validation")
+

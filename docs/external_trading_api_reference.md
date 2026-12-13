@@ -357,7 +357,7 @@ The route decides which workflow to run from the presence of those budget-select
 | `lot_size_override` | integer/null | null | Explicit lot-size override |
 | `validity` | string | `DAY` | `DAY` or `IOC` |
 | `is_amo` | boolean | false | After-market order |
-| `tag` | string/null | null | Broker order tag; max 20 in this request model |
+| `tag` | string/null | null | Broker order tag; max 40 characters |
 | `disclosed_quantity` | integer | 0 | Disclosed quantity |
 | `slice_order` | boolean | true | Enable Upstox slicing |
 | `algo_name` | string/null | null | Optional algo identifier forwarded to broker |
