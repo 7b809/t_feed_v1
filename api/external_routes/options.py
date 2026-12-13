@@ -90,8 +90,15 @@ class BudgetOptionOrdersRequest(BaseModel):
         default=None,
         description="Underlying key or alias (NIFTY, SENSEX, BANKNIFTY, etc.); defaults to NIFTY.",
     )
-    budget_min: float = Field(..., gt=0, description="Minimum option premium (inclusive).")
-    budget_max: float = Field(..., gt=0, description="Maximum option premium (inclusive).")
+    use_atm_strike: bool = Field(
+        default=False,
+        description=(
+            "When true, round the underlying LTP to the option-chain strike interval "
+            "and select that CE/PE strike; budget_min and budget_max are ignored."
+        ),
+    )
+    budget_min: float = Field(..., description="Minimum option premium (inclusive); ignored when use_atm_strike=true.")
+    budget_max: float = Field(..., description="Maximum option premium (inclusive); ignored when use_atm_strike=true.")
     option_type: str = Field(..., description="CE or PE.")
     expiry: Optional[str] = Field(default=None, description="Expiry keyword or YYYY-MM-DD; auto-discovered when omitted.")
     offset_override: Optional[float] = Field(default=None, ge=0, description="Optional underlying strike-range override.")
@@ -108,9 +115,22 @@ class BudgetOptionOrdersRequest(BaseModel):
     strict_lot_size: bool = Field(default=True, description="Require a valid lot size; contract metadata is preferred.")
     verbose: bool = Field(default=False, description="Return the complete legacy budget-option response when true; otherwise return a compact execution summary.")
 
+    @field_validator("budget_min")
+    @classmethod
+    def validate_budget_min(cls, value: float, info: ValidationInfo) -> float:
+        if info.data.get("use_atm_strike", False):
+            return value
+        if value <= 0:
+            raise ValueError("budget_min must be greater than zero.")
+        return value
+
     @field_validator("budget_max")
     @classmethod
     def validate_budget_max(cls, value: float, info: ValidationInfo) -> float:
+        if info.data.get("use_atm_strike", False):
+            return value
+        if value <= 0:
+            raise ValueError("budget_max must be greater than zero.")
         budget_min = info.data.get("budget_min")
         if budget_min is not None and value < budget_min:
             raise ValueError("budget_max must be greater than or equal to budget_min.")
@@ -174,10 +194,11 @@ def external_option_expiries(body: AvailableExpiriesRequest):
 @router.post("/place-by-budget")
 def external_place_option_orders_by_budget(body: BudgetOptionOrdersRequest):
     """
-    Preview or place option orders selected by contract premium.
+    Preview or place option orders selected by premium budget or rounded ATM strike.
 
-    The budget range applies to each option contract's option-chain LTP, not
-    the combined lot value or margin. execute=false is a read-only preview.
+    When use_atm_strike=true, the underlying LTP is rounded to the available
+    strike interval and budget_min/budget_max are ignored. execute=false is
+    a read-only preview.
     """
     try:
         result = place_option_orders_by_budget(
@@ -185,6 +206,7 @@ def external_place_option_orders_by_budget(body: BudgetOptionOrdersRequest):
             budget_min=body.budget_min,
             budget_max=body.budget_max,
             option_type=body.option_type,
+            use_atm_strike=body.use_atm_strike,
             expiry=body.expiry,
             offset_override=body.offset_override,
             execute=body.execute,
