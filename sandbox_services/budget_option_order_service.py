@@ -1,8 +1,9 @@
 """
-Budget-filtered option contract order orchestration.
+Option contract order orchestration with premium-budget and rounded-ATM selection.
 
-The budget is an inclusive per-contract premium range based on the option-chain
-market_data.ltp field. It is not the total order value or required margin.
+The budget mode uses an inclusive per-contract premium range based on the
+option-chain market_data.ltp field. ATM mode instead rounds underlying LTP to
+the available strike interval and ignores the budget fields.
 
 Execution is disabled by default. With execute=True the service selects the
 lowest-LTP matches (up to max_orders) and delegates each order to the existing
@@ -317,7 +318,8 @@ def _compact_budget_option_response(
         for contract in selected_source if isinstance(contract, dict)
     ]
     keep_fields = (
-        "status", "mode", "underlying_key", "underlying_symbol", "underlying_ltp",
+        "status", "mode", "selection_mode", "atm_selection",
+        "underlying_key", "underlying_symbol", "underlying_ltp",
         "expiry_requested", "expiry_keyword", "expiry_used", "option_type",
         "execution_settings", "budget_range", "matching_contracts_count",
         "selected_contracts_count", "max_orders", "contracts_missing_ltp_count",
