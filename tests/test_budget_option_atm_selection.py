@@ -209,3 +209,31 @@ def test_atm_execute_uses_existing_order_placement_path(monkeypatch):
     assert result["status"] == "SUCCESS"
     assert placed["instrument_token"] == "NSE_FO|CE|26150"
     assert result["placement_results"][0]["status"] == "SUCCESS"
+
+
+
+def test_options_route_forwards_atm_flag(monkeypatch):
+    from api.external_routes import options as options_routes
+
+    captured = {}
+
+    def fake_budget_service(**kwargs):
+        captured.update(kwargs)
+        return {"status": "PREVIEW", "selected_contracts": []}
+
+    monkeypatch.setattr(
+        options_routes,
+        "place_option_orders_by_budget",
+        fake_budget_service,
+    )
+    body = BudgetOptionOrdersRequest(
+        budget_min=60,
+        budget_max=70,
+        option_type="PE",
+        use_atm_strike=True,
+    )
+
+    result = options_routes.external_place_option_orders_by_budget(body)
+
+    assert result["status"] == "PREVIEW"
+    assert captured["use_atm_strike"] is True
