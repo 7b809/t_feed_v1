@@ -183,13 +183,19 @@ def fetch_latest_ohlc_candle(instrument_key: str, token: str) -> tuple[str, floa
 
 
 def fetch_latest_intraday_candle(instrument_key: str, token: str) -> tuple[str, float, str]:
-    """Prefer History V3 intraday candles; fall back to Market Quote V3 one-minute OHLC."""
-    primary_error = None
+    """Prefer Market Quote V3 one-minute OHLC; fall back to History V3 intraday candles."""
+    try:
+        timestamp, close = fetch_latest_ohlc_candle(instrument_key, token)
+        return timestamp, close, "upstox_v3_market_quote_ohlc_I1"
+    except Exception as ohlc_error:
+        ohlc_message = str(ohlc_error)[:250]
+
     try:
         import upstox_client
     except ImportError as exc:
         raise RuntimeError(
-            "The upstox-python SDK is required for intraday spot retrieval."
+            "Market Quote V3 I1 OHLC failed and the upstox-python SDK is unavailable for History V3 fallback. "
+            f"OHLC error: {ohlc_message}"
         ) from exc
 
     configuration = upstox_client.Configuration()
@@ -200,21 +206,16 @@ def fetch_latest_intraday_candle(instrument_key: str, token: str) -> tuple[str, 
         response = history_api.get_intra_day_candle_data(instrument_key, "minutes", "1")
         data = _field(response, "data")
         candles = _field(data, "candles")
-        if candles:
-            timestamp, close = select_latest_intraday_candle(candles)
-            return timestamp, close, "upstox_v3_intraday_1m_close"
-        primary_error = "History V3 returned no candles (expected outside the current trading day/session)."
-    except Exception as exc:
-        primary_error = f"History V3 request failed: {str(exc)[:250]}"
-
-    try:
-        timestamp, close = fetch_latest_ohlc_candle(instrument_key, token)
-        return timestamp, close, "upstox_v3_market_quote_ohlc_I1"
-    except Exception as fallback_exc:
+        if not candles:
+            raise ValueError("History V3 returned no one-minute candles.")
+        timestamp, close = select_latest_intraday_candle(candles)
+        return timestamp, close, "upstox_v3_intraday_1m_close"
+    except Exception as history_error:
         raise RuntimeError(
             f"No usable one-minute candle for '{instrument_key}'. "
-            f"History V3: {primary_error} Market Quote V3 I1 fallback: {str(fallback_exc)[:250]}"
-        ) from fallback_exc
+            f"Market Quote V3 I1 primary failed: {ohlc_message}. "
+            f"History V3 intraday fallback failed: {str(history_error)[:250]}"
+        ) from history_error
 
 
 def fetch_option_contracts(
