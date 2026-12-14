@@ -753,8 +753,12 @@ class MultiInstrumentTradeEdgeEngine:
         # including contracts that are no longer active after daily rollover.
         try:
             return self.index_engine.repo.signals(max(1, min(int(limit), 500)))
-        except Exception:
-            logger.exception("[tradeedge] combined signal history read failed")
+        except Exception as exc:
+            # Keep database exception text/connection details out of logs.
+            logger.warning(
+                "[tradeedge] combined signal history read failed (%s)",
+                type(exc).__name__,
+            )
             return []
 
     def rebuild(self):
