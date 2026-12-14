@@ -113,8 +113,9 @@ The default is 50. Duplicate keys in one request are de-duplicated. The server v
 
 ## Batch latest-signal REST API
 
-Read the most recent signal object for one or more instruments without opening a
-WebSocket or creating new subscriptions:
+Calculate the current-day signal state for one or more instruments directly from
+Upstox historical and intraday candles. This endpoint does not require an active
+WebSocket subscription or a pre-existing in-memory runtime:
 
 ```http
 POST /api/v1/xm-tradeedgepro/latest/batch
@@ -160,17 +161,19 @@ latest completed candle:
 - `LATEST_SIGNAL`: signal timestamp equals the latest completed candle timestamp.
 - `LAST_SIGNAL`: most recent signal is from an earlier completed candle.
 - `NO_SIGNAL`: current-day data exists, but no signal has been generated today.
-- `UNAVAILABLE`: no initialized runtime exists for the current IST date.
+- `UNAVAILABLE`: no usable completed candle data is available for the requested instrument.
 
 The original calculator signal object is returned unchanged, including `timestamp_iso`,
 `entry`, `initial_sl`, `tp1`, `tp2`, and `tp3`. Each result also includes
 `last_completed_candle_at`, `signal_count`, and `updated_at`.
 
-This endpoint is read-only: it does not subscribe instruments, fetch candles, or
-start a feed. Duplicate keys are de-duplicated. Invalid keys and requests exceeding
-the configured unique-instrument limit return HTTP 422. Missing current-day runtimes
-are represented as instrument-level `unavailable` results so other results remain
-available.
+This endpoint calculates on demand: it fetches the configured historical warm-up
+window and today's intraday candles, filters incomplete candles, and runs the same
+XM-TradeEdgePro calculator used by the feed. It does not subscribe instruments,
+reuse WebSocket in-memory runtime, or write cache/state files. Each instrument is
+calculated independently, so one instrument's upstream failure does not prevent
+other results from being returned. Duplicate keys are de-duplicated. Invalid keys
+and requests exceeding the configured unique-instrument limit return HTTP 422.
 
 Configure the maximum unique instrument count with:
 
@@ -197,11 +200,10 @@ The existing calculator and single-instrument feed are reused without duplicatin
 
 ## Persistence and environment
 
-Per-instrument state remains atomically persisted under:
-
-```text
-storage/mega/_xm_tradeedgepro/{safe_instrument_key}.json
-```
+XM-TradeEdgePro does not persist calculated signals or runtime cache data to
+backend files. WebSocket runtime data, when a client is actively subscribed, is
+ephemeral and exists only to serve that live connection. The batch REST endpoint
+always recalculates from Upstox candle data and does not read that ephemeral state.
 
 Relevant configuration:
 
