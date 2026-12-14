@@ -215,3 +215,62 @@ XM_TRADEEDGEPRO_MAX_WORKERS=3
 XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS=30
 XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION=50
 ```
+
+
+## Advanced batch mode (option chain + XM-TradeEdgePro)
+
+Set adv to true in the batch request to generate the option universe through the
+existing algoai CLI, calculate XM-TradeEdgePro for those contracts, and return
+both datasets in one response. The normal batch request is unchanged when
+adv is omitted or false.
+
+Example:
+
+```http
+POST /api/v1/xm-tradeedgepro/latest/batch
+Content-Type: application/json
+```
+
+```json
+{
+  "adv": true,
+  "index": "NIFTY",
+  "expiry": "2026-12-22"
+}
+```
+
+When expiry is omitted, the service chooses the nearest eligible expiry in
+the local all_instruments.json catalog for the requested index. At/after
+16:00 IST, an expiry for the current date is skipped. An explicit ISO
+YYYY-MM-DD expiry always takes priority.
+
+The service executes the configured command without a shell:
+
+```bash
+algoai run index-option-instruments --index NIFTY --expiry 2026-12-22
+```
+
+The command must write one JSON object to stdout with metadata and
+instruments fields. Its option-chain fields (including Greeks, LTP, OI,
+volume and previous close) are retained under each result's option_chain.
+The existing latest_batch() method supplies the tradeedgepro result.
+Instrument matching uses instrument_key; malformed/duplicate CLI rows are
+skipped or de-duplicated, and individual TradeEdgePro failures remain isolated.
+
+Optional direct instruments or legacy instrument_keys may also be supplied
+in advanced mode. They are appended after generated contracts; generated
+option-chain rows remain authoritative for duplicate keys. The combined unique
+count is still bounded by XM_TRADEEDGEPRO_MAX_BATCH_SIZE.
+
+Configuration:
+
+```dotenv
+XM_TRADEEDGEPRO_OPTION_CLI_EXECUTABLE=algoai
+XM_TRADEEDGEPRO_OPTION_CLI_CWD=/home/ubuntu/TheProjects/novag7/algoapp
+XM_TRADEEDGEPRO_OPTION_CLI_TIMEOUT_SECONDS=60
+```
+
+The CLI working directory is deployment-specific. Set it to the directory from
+which algoai run index-option-instruments works under the same OS user that
+runs the FastAPI process. The executable must also be available in that
+process's PATH or configured as an absolute path.
