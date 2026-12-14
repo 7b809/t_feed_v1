@@ -17,6 +17,7 @@ from app.api.levels import router as levels_router
 from app.api.mega_archive import router as mega_router
 from app.api.sr import router as sr_router
 from app.api.supertrend import router as supertrend_router
+from app.api.xm_tradeedgepro import router as xm_tradeedgepro_router
 from app.api.ws_catalog import router as ws_catalog_router
 from app.config import PROJECT_ROOT, settings
 from app.logging_config import configure_logging
@@ -35,6 +36,8 @@ from app.services.sr_feed_service import SrFeedService
 from app.services.sr_state_store import SrStateStore
 from app.services.supertrend_feed_service import SupertrendFeedService
 from app.services.supertrend_state_store import SupertrendStateStore
+from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProFeedService
+from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
 from app.services.telegram_service import ProjectNotifier
 from app.services.upstox_client_service import UpstoxService
 
@@ -54,6 +57,7 @@ async def lifespan(app: FastAPI):
     levels_service = None
     sr_service = None
     supertrend_service = None
+    xm_tradeedgepro_service = None
     notifier = ProjectNotifier(settings)
     app.state.notifier = notifier
 
@@ -163,6 +167,13 @@ async def lifespan(app: FastAPI):
         )
         app.state.supertrend_feed_service = supertrend_service
 
+        # -------- Job 6 (XM-TradeEdgePro) --------
+        xm_tradeedgepro_store = XmTradeEdgeProStateStore(settings)
+        xm_tradeedgepro_service = XmTradeEdgeProFeedService(
+            settings, broadcaster, instruments, upstox, xm_tradeedgepro_store
+        )
+        app.state.xm_tradeedgepro_service = xm_tradeedgepro_service
+
         # ------------------------------------------------------------------
         # 4. EMA bootstrap.
         # ------------------------------------------------------------------
@@ -258,6 +269,8 @@ async def lifespan(app: FastAPI):
 
         if supertrend_service is not None:
             await supertrend_service.shutdown()
+        if xm_tradeedgepro_service is not None:
+            await xm_tradeedgepro_service.shutdown()
         if sr_service is not None:
             await sr_service.shutdown()
         if ema_service is not None:
@@ -280,6 +293,7 @@ app.include_router(mega_router)
 app.include_router(ema_router)
 app.include_router(sr_router)
 app.include_router(supertrend_router)
+app.include_router(xm_tradeedgepro_router)
 app.include_router(levels_router)
 app.include_router(ws_catalog_router)
 
@@ -310,7 +324,8 @@ def info():
             "Job 2: EMA crosses live feed | "
             "Job 3: First-candle pivot levels | "
             "Job 4: Live SR levels (per-instrument, per-config) | "
-            "Job 5: Multi-interval confirmed Supertrend signals (today-only snapshots + live WebSockets)"
+            "Job 5: Multi-interval confirmed Supertrend signals (today-only snapshots + live WebSockets) | "
+            "Job 6: XM-TradeEdgePro confirmed signals (today-only snapshots + direct-instrument WebSockets)"
         ),
         "docs": "/docs",
         "health": "/health",
@@ -320,6 +335,8 @@ def info():
         "sr_status": "/api/v1/sr/status",
         "supertrend_status": "/api/v1/supertrend/status",
         "supertrend_ws": "/ws/supertrend/{instrument_key}",
+        "xm_tradeedgepro_status": "/api/v1/xm-tradeedgepro/status",
+        "xm_tradeedgepro_ws": "/ws/xm-tradeedgepro/{instrument_key}",
         "sr_configs": "/api/v1/sr/configs",
         "ws_catalog": "/api/v1/ws/catalog",
         "ws_catalog_lookup": "/api/v1/ws/catalog/{instrument_key}",
