@@ -93,8 +93,10 @@ async def _subscribe_multi_instrument(
     key = item["instrument_key"]
     if key in subscribed:
         return {"instrument_key": key, "status": "already_subscribed"}
+    acquired = False
     try:
         result = await service.subscribe(key)
+        acquired = True
         channel = result["channel"]
         # Register before reading the snapshot so subsequent live events are queued.
         await service.broadcaster.register(channel, queued_socket)
@@ -105,8 +107,8 @@ async def _subscribe_multi_instrument(
                 "event": "instrument_snapshot",
                 "instrument_key": key,
                 "trading_symbol": (
-                    snapshot.get("signals", [{}])[0].get("trading_symbol")
-                    if snapshot.get("signals") else item.get("trading_symbol") or None
+                    (snapshot.get("signals") or [{}])[0].get("trading_symbol")
+                    or item.get("trading_symbol") or None
                 ),
                 "data": snapshot,
             })
@@ -158,6 +160,11 @@ async def _subscribe_multi_instrument(
             "status": "failed",
             "message": "Instrument initialization failed",
         })
+        if acquired:
+            try:
+                await service.unsubscribe(key)
+            except Exception:
+                logger.exception("XM-TradeEdgePro failed to release partially initialized instrument=%s", key)
         return {"instrument_key": key, "status": "failed", "message": str(exc)[:200]}
 
 
@@ -322,6 +329,7 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
     key = instrument_key.strip()
     channel = service._channel(key)
     await websocket.accept()
+    acquired = False
     try:
         await websocket.send_json({
             "event": "connection_ack",
@@ -332,6 +340,7 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
             "data_scope": "today_only",
         })
         result = await service.subscribe(key)
+        acquired = True
         await service.broadcaster.register(channel, websocket)
         snapshot = service.snapshot(key)
         if snapshot is not None:
@@ -371,6 +380,7 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
     finally:
         try:
             await service.broadcaster.unregister(channel, websocket)
-            await service.unsubscribe(key)
+            if acquired:
+                await service.unsubscribe(key)
         except Exception:
             logger.exception("XM-TradeEdgePro single-feed cleanup failed instrument=%s", key)
