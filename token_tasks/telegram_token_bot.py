@@ -420,7 +420,7 @@ class TelegramTokenBot:
 
             # The dedicated TradeEdge signals collection stores ENTRY history
             # for the index and every CE/PE contract, including prior-day pairs.
-            signals = tradeedge_engine.signals(limit=limit)
+            signals = tradeedge_engine.index_engine.repo.signals(limit=limit)
             if not signals:
                 self._send("No XM-TradeEdge Pro entry signals are available yet.", chat_id=chat_id)
                 return
