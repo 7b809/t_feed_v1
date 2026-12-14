@@ -16,6 +16,7 @@ The optional ``parse_mode`` argument remains accepted for call-site
 compatibility; standardized output is always HTML.
 """
 
+import time
 from typing import Optional
 
 import requests
@@ -72,17 +73,38 @@ class TelegramService:
         if parse_mode:
             payload["parse_mode"] = parse_mode
 
-        try:
-            response = requests.post(
-                f"https://api.telegram.org/bot{self.bot_token}/sendMessage",
-                json=payload,
-                timeout=config.TELEGRAM_TIMEOUT_SECONDS,
-            )
-            response.raise_for_status()
-            return True
-        except Exception as exc:
-            logger.warning("Telegram notification failed (%s).", type(exc).__name__)
-            return False
+        # A short, bounded retry helps recover from transient container/DNS/
+        # Telegram connectivity interruptions without creating an unbounded
+        # notification backlog. Never log the URL, payload, token or chat ID.
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    f"https://api.telegram.org/bot{self.bot_token}/sendMessage",
+                    json=payload,
+                    timeout=config.TELEGRAM_TIMEOUT_SECONDS,
+                )
+                response.raise_for_status()
+                return True
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+                if attempt == 0:
+                    logger.warning(
+                        "Telegram notification connection failed (%s); retrying once.",
+                        type(exc).__name__,
+                    )
+                    time.sleep(0.5)
+                    continue
+                logger.warning(
+                    "Telegram notification failed after retry (%s).",
+                    type(exc).__name__,
+                )
+                return False
+            except Exception as exc:
+                logger.warning(
+                    "Telegram notification failed (%s).",
+                    type(exc).__name__,
+                )
+                return False
+        return False
 
     def send_shutdown_message(self, details: str = "") -> bool:
         return self.send_message(
