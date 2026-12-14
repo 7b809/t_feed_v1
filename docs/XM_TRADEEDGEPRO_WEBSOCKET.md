@@ -1,94 +1,147 @@
 # XM-TradeEdgePro Feed
 
-## WebSocket
+## Single-instrument WebSocket
 
-Connect directly using an Upstox instrument key:
+The existing direct-instrument endpoint remains supported:
 
-\`\`\`text
+```text
 /ws/xm-tradeedgepro/{instrument_key}
-\`\`\`
+```
 
 Example:
 
-\`\`\`javascript
+```javascript
 const key = "NSE_FO|52791";
 const ws = new WebSocket(
-  \`wss://YOUR_DOMAIN/ws/xm-tradeedgepro/\${encodeURIComponent(key)}\`
+  `wss://YOUR_DOMAIN/ws/xm-tradeedgepro/${encodeURIComponent(key)}`
 );
-\`\`\`
+```
 
-The backend resolves contract, underlying, expiry and trading symbol from the
-shared instrument catalog. The client does not submit those fields.
+## Multi-instrument WebSocket
 
-## Message lifecycle
+Connect once, then send an instrument list:
 
-1. \`connection_ack\` — accepted connection and starts/joins instrument warm-up.
-2. \`snapshot\` — all signals for the current IST date, after warm-up completes.
-3. \`feed_ready\` — the initial snapshot is ready.
-4. \`signal\` — each newly detected confirmed signal is sent as one object.
+```text
+/ws/xm-tradeedgepro/multi
+```
 
-The signal object preserves the supplied reference fields:
-\`instrument\`, \`contract\`, \`expiry\`, \`signal\`, \`side\`, \`trade_id\`,
-\`signal_no\`, \`time\`, \`timestamp_iso\`, \`price\`, \`entry\`,
-\`initial_sl\`, \`tp1\`, \`tp2\`, \`tp3\`, \`rsi\`, \`ema150\`, \`ema250\`,
-\`hma55\`, \`macd_histogram\`, \`adx\`, and \`trend\`.
-Live messages add \`event: "signal"\` and \`indicator: "xm_tradeedgepro"\`.
+```javascript
+const ws = new WebSocket("wss://YOUR_DOMAIN/ws/xm-tradeedgepro/multi");
 
-## Calculation rules
+const instruments = [
+  { instrument_key: "NSE_FO|52800", trading_symbol: "NIFTY 25750 CE 15 DEC 26" },
+  { instrument_key: "NSE_FO|52801", trading_symbol: "NIFTY 25750 PE 15 DEC 26" },
+  { instrument_key: "NSE_FO|52802", trading_symbol: "NIFTY 25800 CE 15 DEC 26" },
+  { instrument_key: "NSE_FO|52803", trading_symbol: "NIFTY 25800 PE 15 DEC 26" },
+  { instrument_key: "NSE_FO|52812", trading_symbol: "NIFTY 25850 CE 15 DEC 26" },
+  { instrument_key: "NSE_FO|52786", trading_symbol: "NIFTY 25550 CE 15 DEC 26" }
+];
 
-The calculator is a direct Python port of the supplied XM-TradeEdgePro
-reference implementation:
+ws.onopen = () => {
+  ws.send(JSON.stringify({ action: "subscribe", instruments }));
+};
 
-- Supertrend signal source is OHLC4, factor 5.0, Wilder ATR length 10.
-- BUY/SELL events use strict close/Supertrend crossover/crossunder tests.
-- RSI uses Wilder length 14.
-- EMA150 and EMA250 use the source's pandas EMA calculation.
-- HMA55 uses WMA(27), WMA(55), then WMA(round(sqrt(55))).
-- MACD histogram uses 12/26/9.
-- ADX uses DMI 14 and ADX smoothing 14.
-- Trend classification uses EMA200 and Wilder ATR200 multiplied by 2.
-- Stop uses Wilder ATR14 multiplied by 2.2 and the sequential Supertrend
-  trigger state from the reference script.
-- Targets use 1R, 2R and 3R using \`risk = entry - initial_sl\`.
-- Signal names are STRONG_BUY/STRONG_SELL when signal direction agrees
-  with trend; otherwise BUY/SELL. Side remains LONG/SHORT.
+ws.onmessage = (event) => {
+  const message = JSON.parse(event.data);
+  switch (message.event) {
+    case "connection_ack":
+    case "subscription_ack":
+    case "instrument_ready":
+    case "instrument_error":
+    case "instrument_snapshot":
+    case "signal":
+    case "unsubscription_ack":
+    case "pong":
+      console.log(message.event, message);
+      break;
+    default:
+      console.log("XM-TradeEdgePro event", message);
+  }
+};
+```
 
-## Candle and snapshot policy
+### Event lifecycle
 
-The service fetches 15 calendar days of historical 1-minute candles ending
-yesterday, then today's intraday candles. It merges by timestamp, with the
-intraday row winning duplicates, sorts chronologically, and calculates the
-indicator over the complete warm-up series.
+- `connection_ack`: socket accepted; includes the configured per-connection instrument limit.
+- `instrument_snapshot`: emitted independently as each instrument finishes initialization. `data.signals` contains today's IST signals only.
+- `instrument_ready`: that instrument is initialized and subscribed.
+- `subscription_ack`: per-instrument initialization results, including failures; one failed instrument does not cancel successful subscriptions.
+- `signal`: live confirmed signal. It contains the original signal fields plus `event`, `indicator`, and the originating `instrument` key.
+- `instrument_error`: an instrument-specific validation or warm-up failure.
+- `protocol_error` / `subscription_error`: malformed messages or invalid subscription requests.
+- `pong`: response to an application-level `{"action":"ping"}`.
 
-Only candles whose open timestamp plus one full minute is at or before the
-current IST time are passed to the calculator. Forming candles are excluded.
-The initial snapshot contains signals whose timestamp date equals today's
-Asia/Kolkata date. Warm-up history is never included in the snapshot.
+Each outgoing message is serialized through one writer task per client socket. The shared instrument processor is reference-counted: multiple clients subscribing to the same key reuse one calculation/polling runtime; disconnecting one client does not stop feeds still used by other clients.
 
-The reference script polls every 15 seconds and stops polling after 15:45 IST.
-This feed retains those defaults. Newly generated signals are deduplicated by
-(timestamp_iso, signal) before broadcast. Signal numbering restarts at 1 each
-IST day for each instrument.
+### Dynamic subscription changes
 
-## Persistence and configuration
+Add instruments on the same connection:
 
-Runtime state is stored atomically in:
+```javascript
+ws.send(JSON.stringify({
+  action: "subscribe",
+  instruments: [
+    { instrument_key: "NSE_FO|52820", trading_symbol: "NIFTY 25900 CE 15 DEC 26" }
+  ]
+}));
+```
 
-\`\`\`text
+Remove instruments:
+
+```javascript
+ws.send(JSON.stringify({
+  action: "unsubscribe",
+  instrument_keys: ["NSE_FO|52800"]
+}));
+```
+
+Heartbeat:
+
+```javascript
+ws.send(JSON.stringify({ action: "ping" }));
+```
+
+### Subscription limit
+
+Configure the maximum number of unique instruments on one client connection:
+
+```dotenv
+XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION=50
+```
+
+The default is 50. Duplicate keys in one request are de-duplicated. The server validates each direct Upstox key against its instrument catalog; the submitted trading symbol is client context only and is not used as authoritative metadata.
+
+## REST endpoints
+
+- `GET /api/v1/xm-tradeedgepro/status` — service and active instrument status.
+- `GET /api/v1/xm-tradeedgepro/{instrument_key}/latest` — latest today's snapshot for one instrument.
+
+## Calculation and data rules
+
+The existing calculator and single-instrument feed are reused without duplicating indicator logic:
+
+- 15 calendar days of historical 1-minute warm-up plus today's intraday candles.
+- Historical and intraday candles are merged by timestamp; intraday rows win duplicates.
+- Only completed 1-minute candles are used; a candle's open timestamp plus one minute must be at or before current IST time.
+- Snapshots are scoped to the current IST date; warm-up history is not returned.
+- Signal deduplication and numbering remain independent per instrument/day.
+- Existing calculator settings and signal payload are unchanged.
+
+## Persistence and environment
+
+Per-instrument state remains atomically persisted under:
+
+```text
 storage/mega/_xm_tradeedgepro/{safe_instrument_key}.json
-\`\`\`
+```
 
-Environment variables:
+Relevant configuration:
 
-\`\`\`dotenv
+```dotenv
 XM_TRADEEDGEPRO_ENABLED=true
 XM_TRADEEDGEPRO_WARMUP_DAYS=15
 XM_TRADEEDGEPRO_POLL_SECONDS=15
 XM_TRADEEDGEPRO_MAX_WORKERS=3
 XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS=30
-\`\`\`
-
-Status endpoint: \`GET /api/v1/xm-tradeedgepro/status\`
-
-Latest snapshot endpoint:
-\`GET /api/v1/xm-tradeedgepro/{instrument_key}/latest\`
+XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION=50
+```
