@@ -876,6 +876,26 @@ async def app_lifespan(app: FastAPI):
                 "[performance-viewer] XM-TradeEdgePro start=%s status=%s",
                 tradeedge_started, tradeedge_engine.status().get("status"),
             )
+
+            # Viewer mode exits before the full-mode startup path, so start
+            # the Telegram command-polling listener explicitly in this branch.
+            # This is independent of TradeEdge outbound Telegram alerts.
+            telegram_started = await asyncio.to_thread(
+                telegram_token_bot.start
+            )
+            if telegram_started:
+                logger.info(
+                    "[performance-viewer] Telegram command polling "
+                    "start_requested=True"
+                )
+            else:
+                logger.warning(
+                    "[performance-viewer] Telegram command polling was not "
+                    "started; verify TELEGRAM_ENABLED, "
+                    "TELEGRAM_TOKEN_BOT_ENABLED, TELEGRAM_BOT_TOKEN, and "
+                    "TELEGRAM_CHAT_ID"
+                )
+
             logger.info(
                 "[performance-viewer] read-only startup complete "
                 "snapshot_source=%s.%s live_index_feed_started=%s "
