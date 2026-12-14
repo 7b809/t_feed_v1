@@ -45,6 +45,76 @@ class IndexOptionInstrumentTests(unittest.TestCase):
         self.assertEqual(timestamp, "2026-12-14T15:37:00+05:30")
         self.assertEqual(close, 10.0)
 
+    def test_market_quote_ohlc_is_primary_and_history_is_fallback(self):
+        original_fetch = MODULE.fetch_latest_ohlc_candle
+        original_import = __import__
+        class FakeConfiguration:
+            access_token = None
+        class FakeApiClient:
+            def __init__(self, configuration):
+                pass
+        class FakeHistoryApi:
+            def __init__(self, client):
+                pass
+            def get_intra_day_candle_data(self, instrument_key, unit, interval):
+                return {"data": {"candles": [
+                    ["2026-12-14T15:39:00+05:30", 101, 102, 100, 101.5, 0, 0]
+                ]}}
+        class FakeSDK:
+            Configuration = FakeConfiguration
+            ApiClient = FakeApiClient
+            HistoryV3Api = FakeHistoryApi
+        try:
+            MODULE.fetch_latest_ohlc_candle = lambda key, token: (
+                "2026-12-14T15:40:00+05:30", 102.5
+            )
+            timestamp, close, source = MODULE.fetch_latest_intraday_candle(
+                self.config["instrument_key"], "test-token"
+            )
+            self.assertEqual(timestamp, "2026-12-14T15:40:00+05:30")
+            self.assertEqual(close, 102.5)
+            self.assertEqual(source, "upstox_v3_market_quote_ohlc_I1")
+        finally:
+            MODULE.fetch_latest_ohlc_candle = original_fetch
+
+    def test_history_intraday_is_used_when_primary_ohlc_fails(self):
+        original_fetch = MODULE.fetch_latest_ohlc_candle
+        original_module = __import__("sys").modules.get("upstox_client")
+        class FakeConfiguration:
+            access_token = None
+        class FakeApiClient:
+            def __init__(self, configuration):
+                pass
+        class FakeHistoryApi:
+            def __init__(self, client):
+                pass
+            def get_intra_day_candle_data(self, instrument_key, unit, interval):
+                return {"data": {"candles": [
+                    ["2026-12-14T15:39:00+05:30", 101, 102, 100, 101.5, 0, 0]
+                ]}}
+        class FakeSDK:
+            Configuration = FakeConfiguration
+            ApiClient = FakeApiClient
+            HistoryV3Api = FakeHistoryApi
+        import sys
+        try:
+            MODULE.fetch_latest_ohlc_candle = lambda key, token: (_ for _ in ()).throw(
+                RuntimeError("OHLC unavailable")
+            )
+            sys.modules["upstox_client"] = FakeSDK
+            timestamp, close, source = MODULE.fetch_latest_intraday_candle(
+                self.config["instrument_key"], "test-token"
+            )
+            self.assertEqual(timestamp, "2026-12-14T15:39:00+05:30")
+            self.assertEqual(close, 101.5)
+            self.assertEqual(source, "upstox_v3_intraday_1m_close")
+        finally:
+            MODULE.fetch_latest_ohlc_candle = original_fetch
+            if original_module is None:
+                sys.modules.pop("upstox_client", None)
+            else:
+                sys.modules["upstox_client"] = original_module
+
     def test_market_quote_ohlc_fallback_selects_newest_live_or_previous_minute(self):
         ts_previous = int(datetime(2026, 12, 14, 15, 37, tzinfo=ZoneInfo("Asia/Kolkata")).timestamp() * 1000)
         ts_live = int(datetime(2026, 12, 14, 15, 38, tzinfo=ZoneInfo("Asia/Kolkata")).timestamp() * 1000)
