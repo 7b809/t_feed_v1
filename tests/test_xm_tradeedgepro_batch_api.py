@@ -26,7 +26,7 @@ def test_batch_returns_latest_signal_when_it_matches_latest_completed_candle():
     timestamp = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
     signal = {"signal": "BUY", "timestamp_iso": timestamp, "entry": 125.5}
     service = _service_with_runtime([signal], timestamp)
-    result = service.latest_batch(["NSE_FO|52800"])[0]
+    result = service.latest_batch([{"instrument_key": "NSE_FO|52800", "trading_symbol": "NIFTY 25750 CE 15 DEC 26"}])[0]
     assert result["status"] == "success"
     assert result["latest_signal"] == signal
     assert result["signal_position"] == "LATEST_SIGNAL"
@@ -55,7 +55,31 @@ def test_batch_returns_no_signal_for_initialized_instrument_without_signals():
 def test_batch_marks_missing_runtime_unavailable_without_failing_other_items():
     candle_ts = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
     service = _service_with_runtime([], candle_ts)
-    results = service.latest_batch(["NSE_FO|52800", "NSE_FO|52801"])
+    results = service.latest_batch([\n        {"instrument_key": "NSE_FO|52800", "trading_symbol": "NIFTY 25750 CE 15 DEC 26"},\n        {"instrument_key": "NSE_FO|52801", "trading_symbol": "NIFTY 25750 PE 15 DEC 26"},\n    ])
     assert results[0]["status"] == "success"
     assert results[1]["status"] == "unavailable"
     assert results[1]["signal_position"] == "UNAVAILABLE"
+
+
+def test_batch_uses_supplied_trading_symbol_in_response():
+    candle_ts = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
+    service = _service_with_runtime([], candle_ts)
+    result = service.latest_batch([
+        {
+            "instrument_key": "NSE_FO|52800",
+            "trading_symbol": "NIFTY 25750 CE 15 DEC 26",
+        }
+    ])[0]
+    assert result["trading_symbol"] == "NIFTY 25750 CE 15 DEC 26"
+
+
+def test_unavailable_result_keeps_supplied_trading_symbol():
+    service = _service_with_runtime([], datetime.now(IST).isoformat())
+    result = service.latest_batch([
+        {
+            "instrument_key": "NSE_FO|52801",
+            "trading_symbol": "NIFTY 25750 PE 15 DEC 26",
+        }
+    ])[0]
+    assert result["status"] == "unavailable"
+    assert result["trading_symbol"] == "NIFTY 25750 PE 15 DEC 26"
