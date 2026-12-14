@@ -105,10 +105,43 @@ async def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgePro
             option_by_key = {
                 item["instrument_key"]: item["option_chain"] for item in generated_items
             }
-            normalized = [
-                {"instrument_key": item["instrument_key"], "trading_symbol": item["trading_symbol"]}
-                for item in generated_items
-            ]
+            # The option CLI already returns authoritative contract metadata.
+            # Pass it through to the calculator so generated contracts do not
+            # trigger a redundant Market Engine V5 instrument-search lookup.
+            canonical_index = str(option_metadata.get("index") or payload.index).strip().upper()
+            underlying_by_index = {
+                "NIFTY": "NIFTY",
+                "BANKNIFTY": "NIFTY BANK",
+                "MIDCPNIFTY": "NIFTY MID SELECT",
+                "SENSEX": "SENSEX",
+            }
+            normalized = []
+            for generated_item in generated_items:
+                key = generated_item["instrument_key"]
+                symbol = generated_item["trading_symbol"]
+                option_chain = generated_item.get("option_chain") or {}
+                instrument_type = str(
+                    option_chain.get("instrument_type")
+                    or option_chain.get("strike_type")
+                    or ("INDEX" if key.startswith(("NSE_INDEX|", "BSE_INDEX|")) else "")
+                ).upper()
+                instrument_metadata = {
+                    "instrument_key": key,
+                    "canonical": canonical_index,
+                    "underlying": underlying_by_index.get(canonical_index, canonical_index),
+                    "trading_symbol": symbol,
+                    "strike_type": instrument_type,
+                    "strike_price": option_chain.get("strike_price"),
+                    "expiry": (
+                        None if instrument_type == "INDEX"
+                        else option_chain.get("expiry") or resolved_expiry
+                    ),
+                }
+                normalized.append({
+                    "instrument_key": key,
+                    "trading_symbol": symbol,
+                    "metadata": instrument_metadata,
+                })
             generated_count = len(normalized)
             seen_advanced = {item["instrument_key"] for item in normalized}
             extra_count = 0

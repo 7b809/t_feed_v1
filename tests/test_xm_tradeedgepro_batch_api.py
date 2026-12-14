@@ -145,3 +145,39 @@ def test_metadata_resolves_case_insensitive_canonical_index_key():
 
     assert meta == INDEX_METADATA["NSE_INDEX|Nifty 50"]
     assert meta["strike_type"] == "INDEX"
+
+
+def test_batch_uses_supplied_advanced_metadata_without_catalog_lookup(monkeypatch):
+    timestamp = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
+    signal = {
+        "instrument": "NSE_FO|58564",
+        "signal": "BUY",
+        "timestamp_iso": timestamp,
+        "entry": 125.5,
+    }
+    service = _service(monkeypatch, {"NSE_FO|58564": ([signal], timestamp)})
+
+    def unexpected_catalog_lookup(self, key):
+        raise AssertionError(f"Advanced metadata should avoid catalog lookup: {key}")
+
+    monkeypatch.setattr(
+        XmTradeEdgeProFeedService, "_metadata", unexpected_catalog_lookup
+    )
+    result = asyncio.run(service.latest_batch([{
+        "instrument_key": "NSE_FO|58564",
+        "trading_symbol": "NIFTY 25450 CE 22 DEC 26",
+        "metadata": {
+            "instrument_key": "NSE_FO|58564",
+            "canonical": "NIFTY",
+            "underlying": "NIFTY",
+            "strike_type": "CE",
+            "strike_price": 25450,
+            "expiry": "2026-12-22",
+        },
+    }]))[0]
+
+    assert result["status"] == "success"
+    assert result["latest_signal"] == signal
+    assert result["trading_symbol"] == "NIFTY 25450 CE 22 DEC 26"
+
+

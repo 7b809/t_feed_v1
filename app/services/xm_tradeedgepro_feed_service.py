@@ -119,8 +119,10 @@ class XmTradeEdgeProFeedService:
                 )
             collected.extend(batch)
             logger.info(
-                "XM-TradeEdgePro history fetched instrument=%s range=%s..%s candles=%d",
+                "XM-TradeEdgePro history fetched instrument=%s range=%s..%s candles=%d first_ts=%s last_ts=%s",
                 instrument_key, cursor.isoformat(), batch_end.isoformat(), len(batch),
+                batch[0].get("timestamp") if batch else None,
+                batch[-1].get("timestamp") if batch else None,
             )
             cursor = batch_end + timedelta(days=1)
         return collected
@@ -162,9 +164,12 @@ class XmTradeEdgeProFeedService:
         }
         logger.info(
             "XM-TradeEdgePro warmup complete instrument=%s history=%d confirmed=%d "
-            "total_signals=%d today_signals=%d last_ts=%s",
+            "total_signals=%d today_signals=%d history_last_ts=%s intraday_last_ts=%s last_ts=%s",
             instrument_key, len(history), len(candles), len(signals),
-            state.get("today_signal_count", 0), state.get("last_ts"),
+            state.get("today_signal_count", 0),
+            history[-1].get("timestamp") if history else None,
+            intraday[-1].get("timestamp") if intraday else None,
+            state.get("last_ts"),
         )
         return runtime
 
@@ -371,7 +376,21 @@ class XmTradeEdgeProFeedService:
         key = item["instrument_key"]
         requested_symbol = item.get("trading_symbol") or None
         try:
-            meta = self._metadata(key)
+            supplied_meta = item.get("metadata")
+            if supplied_meta is not None:
+                if not isinstance(supplied_meta, dict):
+                    raise XmTradeEdgeProError(
+                        f"Invalid supplied metadata for {key}: expected an object"
+                    )
+                meta = dict(supplied_meta)
+                supplied_key = str(meta.get("instrument_key") or key)
+                if supplied_key != key:
+                    raise XmTradeEdgeProError(
+                        f"Supplied metadata instrument_key mismatch for {key}"
+                    )
+                meta["instrument_key"] = key
+            else:
+                meta = self._metadata(key)
             if requested_symbol:
                 meta = {**meta, "trading_symbol": requested_symbol}
             # Canonicalize case-only aliases for the Upstox request itself.

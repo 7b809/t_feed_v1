@@ -52,7 +52,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from typing import Any, Iterable
 
@@ -171,6 +171,24 @@ class InstrumentStore:
             return None
         if not self.search_api_url or not self.search_api_key:
             return None
+        try:
+            parsed_url = urlsplit(self.search_api_url)
+            valid_url = parsed_url.scheme.lower() in {"http", "https"} and bool(parsed_url.hostname)
+        except ValueError:
+            parsed_url = None
+            valid_url = False
+        if not valid_url:
+            logger.error(
+                "Instrument search API URL is invalid; expected an absolute HTTP(S) URL with a hostname"
+            )
+            raise InstrumentStoreError(
+                "Instrument search API URL is invalid; configure INSTRUMENT_SEARCH_API_URL "
+                "as an absolute http(s) URL with a hostname"
+            )
+        logger.debug(
+            "Instrument search request configured host=%s path=%s key=%s",
+            parsed_url.hostname, parsed_url.path, instrument_key,
+        )
         now = time.monotonic()
         cached = self._remote_cache.get(instrument_key)
         if cached and cached[0] > now:
