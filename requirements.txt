@@ -10,3 +10,5 @@ upstox-python-sdk
 websockets
 pytest
 httpx
+numpy
+pandas
