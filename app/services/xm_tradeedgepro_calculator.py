@@ -305,12 +305,15 @@ def calculate_tradeedge_signals(
         expiry_label = None
 
     signals: list[dict[str, Any]] = []
-    signal_number = 0
+    signal_numbers_by_date: dict[date, int] = {}
     for index in range(len(frame)):
         if not (bool(bullish.iloc[index]) or bool(bearish.iloc[index])):
             continue
         ts: datetime = frame.timestamp.iloc[index]
-        signal_number += 1
+        # Preserve the original per-session numbering and trade IDs while
+        # retaining signals from every date in the calculation window.
+        signal_number = signal_numbers_by_date.get(ts.date(), 0) + 1
+        signal_numbers_by_date[ts.date()] = signal_number
         is_bull = bool(bullish.iloc[index])
         side = "LONG" if is_bull else "SHORT"
         trend_value = int(trend_state.iloc[index])
