@@ -132,6 +132,40 @@ def _date_batches(start: date, end: date):
         cursor = batch_end + timedelta(days=1)
 
 
+
+def fetch_tradeedge_intraday_candles(
+    instrument_key: str,
+    *,
+    sdk_module: Any = None,
+    token_getter=None,
+) -> list[dict[str, Any]]:
+    """Fetch only today's Upstox V3 1-minute candles for live polling."""
+    key = str(instrument_key or "").strip()
+    if not key:
+        raise ValueError("TradeEdge instrument_key is required")
+
+    api = _build_api(sdk_module=sdk_module, token_getter=token_getter)
+    try:
+        response = api.get_intra_day_candle_data(key, "minutes", "1")
+        raw_candles = _extract_candles(response)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Intraday candle fetch failed for {key}: {type(exc).__name__}: {exc}"
+        ) from exc
+
+    merged: dict[str, dict[str, Any]] = {}
+    for raw in raw_candles:
+        candle = _normalize_candle(raw)
+        if candle is not None:
+            merged[candle["timestamp"]] = candle
+
+    result = sorted(merged.values(), key=lambda item: item["timestamp"])
+    logger.info(
+        "[tradeedge-data] intraday poll complete instrument=%s raw=%d accepted=%d",
+        key, len(raw_candles), len(result),
+    )
+    return result
+
 def fetch_tradeedge_candles(
     instrument_key: str,
     lookback_days: int = 30,
