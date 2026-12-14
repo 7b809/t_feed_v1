@@ -749,9 +749,10 @@ class MultiInstrumentTradeEdgeEngine:
         return engine.active_trade() if engine else None
 
     def signals(self, limit=100):
-        keys = [self.index_engine.instrument, *self.option_engines.keys()]
+        # This dedicated collection contains index and option ENTRY history,
+        # including contracts that are no longer active after daily rollover.
         try:
-            return self.index_engine.repo.signals(max(1, min(int(limit), 500)), keys)
+            return self.index_engine.repo.signals(max(1, min(int(limit), 500)))
         except Exception:
             logger.exception("[tradeedge] combined signal history read failed")
             return []
