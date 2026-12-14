@@ -125,9 +125,32 @@ Request:
 
 ```json
 {
-  "instrument_keys": ["NSE_FO|52800", "NSE_FO|52801"]
+  "instruments": [
+    {
+      "instrument_key": "NSE_FO|52803",
+      "trading_symbol": "NIFTY 25800 PE 15 DEC 26"
+    },
+    {
+      "instrument_key": "NSE_FO|52812",
+      "trading_symbol": "NIFTY 25850 CE 15 DEC 26"
+    },
+    {
+      "instrument_key": "NSE_FO|52813",
+      "trading_symbol": "NIFTY 25850 PE 15 DEC 26"
+    },
+    {
+      "instrument_key": "NSE_FO|52814",
+      "trading_symbol": "NIFTY 25900 CE 15 DEC 26"
+    },
+    {
+      "instrument_key": "NSE_FO|52816",
+      "trading_symbol": "NIFTY 25950 CE 15 DEC 26"
+    }
+  ]
 }
 ```
+
+Each item must include both `instrument_key` and `trading_symbol`. The key is the canonical feed/catalog identity; the supplied symbol is retained as descriptive response metadata. The previous `instrument_keys` string-array format remains accepted for backward compatibility.
 
 The response includes one result per unique instrument. `latest_signal` contains
 the most recently generated signal today, even when the latest completed candle did
