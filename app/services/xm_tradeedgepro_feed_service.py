@@ -125,11 +125,15 @@ class XmTradeEdgeProFeedService:
                 timeout=self.config.xm_tradeedgepro_fetch_timeout_seconds,
             )
 
-    async def _build_runtime(self, instrument_key: str, meta: dict[str, Any]) -> dict:
+    async def _build_runtime(
+        self, instrument_key: str, meta: dict[str, Any],
+        intraday: list[dict[str, Any]] | None = None,
+    ) -> dict:
         now = _now_ist()
         today = now.date()
         history = await self._fetch_history(instrument_key, today)
-        intraday = await self._fetch_intraday(instrument_key)
+        if intraday is None:
+            intraday = await self._fetch_intraday(instrument_key)
         candles = self._confirmed_candles(
             self._merge_candles(history, intraday), now
         )
@@ -250,8 +254,16 @@ class XmTradeEdgeProFeedService:
                 return []
             today = _now_ist().date()
             if runtime.get("today_ist_date") != today.isoformat():
+                intraday = await self._fetch_intraday(instrument_key)
+                confirmed_today = self._confirmed_candles(intraday, _now_ist())
+                if not confirmed_today:
+                    # Do not repeatedly refetch historical windows before the
+                    # first completed candle of a new trading day is available.
+                    return []
                 meta = self._metadata(instrument_key)
-                self._runtime[instrument_key] = await self._build_runtime(instrument_key, meta)
+                self._runtime[instrument_key] = await self._build_runtime(
+                    instrument_key, meta, intraday=intraday
+                )
                 return []
 
             intraday = await self._fetch_intraday(instrument_key)
