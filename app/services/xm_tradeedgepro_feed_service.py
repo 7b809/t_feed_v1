@@ -261,10 +261,21 @@ class XmTradeEdgeProFeedService:
                     # first completed candle of a new trading day is available.
                     return []
                 meta = self._metadata(instrument_key)
-                self._runtime[instrument_key] = await self._build_runtime(
+                refreshed = await self._build_runtime(
                     instrument_key, meta, intraday=intraday
                 )
-                return []
+                self._runtime[instrument_key] = refreshed
+                # Existing sockets remain connected across midnight. Deliver
+                # today's already-confirmed signals as live events after the
+                # first completed candle establishes the new daily runtime.
+                return [
+                    {
+                        "event": "signal",
+                        "indicator": "xm_tradeedgepro",
+                        **signal,
+                    }
+                    for signal in refreshed.get("signals", [])
+                ]
 
             intraday = await self._fetch_intraday(instrument_key)
             now = _now_ist()
