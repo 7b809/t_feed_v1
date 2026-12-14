@@ -56,12 +56,14 @@ def parse_subcommand_args(argv: List[str]) -> argparse.Namespace:
     if command == "run":
         parser = argparse.ArgumentParser(prog="algoai run", allow_abbrev=False)
         _add_run_options(parser)
-        parser.add_argument("--index", choices=["NIFTY", "BANKNIFTY", "MIDCPNIFTY", "SENSEX"],
-                            default=None, help="Option-analysis underlying index (default: NIFTY).")
+        parser.add_argument("--index", choices=["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"],
+                            default=None, help="Underlying index for an index instrument skill.")
         parser.add_argument("--expiry", default=None,
-                            help="Option-analysis expiry: nearest, current_week, next_week, far_week, current_month, next_month, far_month, or YYYY-MM-DD (default: nearest).")
+                            help="Expiry selector: nearest, current_week, next_week, far_week, current_month, next_month, far_month, or YYYY-MM-DD.")
         parser.add_argument("--window", type=int, default=None,
                             help="Option-analysis strike intervals around ATM, 1-50 (default: 12).")
+        parser.add_argument("--range", dest="strike_range", type=float, default=None,
+                            help="Index-option-instruments spot range in points (overrides the index default).")
         parser.add_argument("--final-decision", action="store_true",
                             help="Return deterministic CALL/PUT/NO_CLEAR_EDGE decision JSON only.")
         parser.add_argument("skill_name")

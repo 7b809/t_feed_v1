@@ -90,8 +90,8 @@ def _run_option_analysis(skill: SkillMeta, args, request, user_context: str = ""
     if not 1 <= request.window <= 50:
         print("[ERROR] --window must be between 1 and 50.", file=sys.stderr)
         return 2
-    if getattr(args, "script_args_json", None):
-        print("[ERROR] option-analysis uses --index, --expiry and --window; do not combine them with --script-args-json.", file=sys.stderr)
+    if getattr(args, "script_args_json", None) or getattr(args, "strike_range", None) is not None:
+        print("[ERROR] option-analysis uses --index, --expiry and --window; do not combine them with --script-args-json or --range.", file=sys.stderr)
         return 2
 
     try:
@@ -182,8 +182,52 @@ def _run_option_analysis(skill: SkillMeta, args, request, user_context: str = ""
     )
 
 
+def _run_index_option_instruments(skill: SkillMeta, context: str, args) -> int:
+    """Run the read-only instrument-listing skill and always emit its JSON array."""
+    if skill.access != "read-only":
+        print("[BLOCKED] index-option-instruments must be read-only.", file=sys.stderr)
+        return 2
+    if skill.execution != "direct-python" or not skill.script or not skill.result_schema:
+        print("[ERROR] index-option-instruments is missing its direct-Python handler metadata.", file=sys.stderr)
+        return 2
+    if not getattr(args, "index", None):
+        print("[ERROR] --index is required (for example: --index NIFTY).", file=sys.stderr)
+        return 2
+    if context.strip() or getattr(args, "script_args_json", None):
+        print("[ERROR] This skill accepts --index, --expiry and --range; do not supply positional context or --script-args-json.", file=sys.stderr)
+        return 2
+    if getattr(args, "window", None) is not None or getattr(args, "final_decision", False):
+        print("[ERROR] --window and --final-decision are not supported by index-option-instruments.", file=sys.stderr)
+        return 2
+    strike_range = getattr(args, "strike_range", None)
+    if strike_range is not None and strike_range <= 0:
+        print("[ERROR] --range must be greater than zero.", file=sys.stderr)
+        return 2
+
+    try:
+        script = _safe_skill_file(skill, skill.script)
+        schema_path = _safe_skill_file(skill, skill.result_schema)
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        script_args = ["--index", args.index]
+        if getattr(args, "expiry", None):
+            script_args.extend(["--expiry", args.expiry])
+        if strike_range is not None:
+            script_args.extend(["--range", str(strike_range)])
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    # This skill's contract is a JSON array even in the CLI's default text mode.
+    return run_python_json(
+        script, schema, env_path=args.env_file, skill_name=skill.name,
+        access_level=skill.access, script_args=script_args, write_authorized=False,
+    )
+
+
 def run_skill(skill: SkillMeta, context: str, args) -> int:
     requested_name = getattr(args, "skill_name", "").strip().casefold()
+    if skill.name.casefold() == "index-option-instruments" or requested_name == "index-option-instruments":
+        return _run_index_option_instruments(skill, context, args)
     if skill.name.casefold() == "option-analysis" or requested_name in {"option-analysis", "upstox-option-chain-analysis"}:
         from algoai.cli.auto_router import OptionChainRequest
         request = OptionChainRequest(
@@ -196,7 +240,7 @@ def run_skill(skill: SkillMeta, context: str, args) -> int:
     if getattr(args, "final_decision", False):
         print("[ERROR] --final-decision is only supported by option-analysis.", file=sys.stderr)
         return 2
-    if any(getattr(args, field, None) is not None for field in ("index", "expiry", "window")):
+    if any(getattr(args, field, None) is not None for field in ("index", "expiry", "window", "strike_range")):
         print("[ERROR] --index, --expiry and --window are only supported by option-analysis.", file=sys.stderr)
         return 2
 

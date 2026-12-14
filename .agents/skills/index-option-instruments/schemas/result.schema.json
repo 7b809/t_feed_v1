@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IndexOptionInstruments",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "instrument_key",
+      "trading_symbol"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "instrument_key": {
+        "type": "string",
+        "minLength": 1
+      },
+      "trading_symbol": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}
