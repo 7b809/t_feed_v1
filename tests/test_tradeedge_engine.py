@@ -63,3 +63,36 @@ def test_historical_rebuild_indicator_warmup_smoke():
                      "open": close, "high": close + 1, "low": close - 1,
                      "close": close, "volume": 1000})
     assert len(calculate_series(bars)) == 600
+
+
+
+def test_tradeedge_start_is_blocked_outside_market_session(monkeypatch):
+    from core import config
+    from services.tradeedge.engine import TradeEdgeEngine
+
+    monkeypatch.setattr(config, "TRADEEDGE_ENABLED", True)
+    engine = TradeEdgeEngine()
+    monkeypatch.setattr(engine, "in_session", lambda _dt: False)
+
+    assert engine.start() is False
+    assert engine.status_value == "outside_market_hours"
+    assert engine.repo.client is None
+
+
+def test_tradeedge_session_clock_gate_runs_before_holiday_lookup(monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from services.tradeedge.engine import TradeEdgeEngine
+
+    engine = TradeEdgeEngine()
+    calls = []
+    monkeypatch.setattr(engine, "trading_day", lambda day: calls.append(day) or True)
+
+    before_open = datetime(2026, 12, 14, 8, 59, tzinfo=ZoneInfo("Asia/Kolkata"))
+    at_open = datetime(2026, 12, 14, 9, 15, tzinfo=ZoneInfo("Asia/Kolkata"))
+    at_close = datetime(2026, 12, 14, 15, 30, tzinfo=ZoneInfo("Asia/Kolkata"))
+
+    assert engine.in_session(before_open) is False
+    assert engine.in_session(at_open) is True
+    assert engine.in_session(at_close) is False
+    assert calls == [at_open.date()]
