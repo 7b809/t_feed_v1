@@ -113,9 +113,11 @@ The default is 50. Duplicate keys in one request are de-duplicated. The server v
 
 ## Batch latest-signal REST API
 
-Calculate the current-day signal state for one or more instruments directly from
-Upstox historical and intraday candles. This endpoint does not require an active
-WebSocket subscription or a pre-existing in-memory runtime:
+Calculate signal state for one or more instruments directly from Upstox
+historical and intraday candles. The response returns the latest signal across
+the configured available candle-history window, including signals from previous
+trading sessions. This endpoint does not require an active WebSocket subscription
+or a pre-existing in-memory runtime:
 
 ```http
 POST /api/v1/xm-tradeedgepro/latest/batch
@@ -154,26 +156,33 @@ Request:
 Each item must include both `instrument_key` and `trading_symbol`. The key is the canonical feed/catalog identity; the supplied symbol is retained as descriptive response metadata. The previous `instrument_keys` string-array format remains accepted for backward compatibility.
 
 The response includes one result per unique instrument. `latest_signal` contains
-the most recently generated signal today, even when the latest completed candle did
-not generate a new signal. `signal_position` describes its relationship to the
-latest completed candle:
+the most recent signal in the available candle-history window, even when no signal
+was generated today. `signal_position` describes its relationship to the latest
+completed candle:
 
 - `LATEST_SIGNAL`: signal timestamp equals the latest completed candle timestamp.
-- `LAST_SIGNAL`: most recent signal is from an earlier completed candle.
-- `NO_SIGNAL`: current-day data exists, but no signal has been generated today.
+- `LAST_SIGNAL`: the latest available signal is from an earlier completed candle,
+  including a previous trading session.
+- `NO_SIGNAL`: no signal exists in the available candle-history window.
 - `UNAVAILABLE`: no usable completed candle data is available for the requested instrument.
 
-The original calculator signal object is returned unchanged, including `timestamp_iso`,
-`entry`, `initial_sl`, `tp1`, `tp2`, and `tp3`. Each result also includes
-`last_completed_candle_at`, `signal_count`, and `updated_at`.
+Each result includes `signal_count` (signals in the available history window),
+`today_signal_count` (signals dated today in IST), `signal_date` (date of
+`latest_signal` in IST, or null), `last_completed_candle_at`, and `updated_at`.
+When there is no signal today but an older signal exists, the message says
+"No new signal today; showing the last available signal". The original signal
+payload remains intact, including entry, stop-loss, targets, indicator values,
+trade ID, and timestamp.
 
 This endpoint calculates on demand: it fetches the configured historical warm-up
 window and today's intraday candles, filters incomplete candles, and runs the same
-XM-TradeEdgePro calculator used by the feed. It does not subscribe instruments,
-reuse WebSocket in-memory runtime, or write cache/state files. Each instrument is
-calculated independently, so one instrument's upstream failure does not prevent
-other results from being returned. Duplicate keys are de-duplicated. Invalid keys
-and requests exceeding the configured unique-instrument limit return HTTP 422.
+XM-TradeEdgePro calculator used by the feed. Signals are retained across all dates
+in that supplied window; signal numbering still resets independently for each
+instrument and trading session. It does not subscribe instruments, reuse WebSocket
+in-memory runtime, or write cache/state files. Each instrument is calculated
+independently, so one instrument's upstream failure does not prevent other results
+from being returned. Duplicate keys are de-duplicated. Invalid keys and requests
+exceeding the configured unique-instrument limit return HTTP 422.
 
 Configure the maximum unique instrument count with:
 
@@ -185,7 +194,7 @@ XM_TRADEEDGEPRO_MAX_BATCH_SIZE=100
 
 - `GET /api/v1/xm-tradeedgepro/status` — service and active instrument status.
 - `GET /api/v1/xm-tradeedgepro/{instrument_key}/latest` — latest today's snapshot for one instrument.
-- `POST /api/v1/xm-tradeedgepro/latest/batch` — latest/last signal objects for multiple instruments.
+- `POST /api/v1/xm-tradeedgepro/latest/batch` — latest signal from available history for multiple instruments (normal and advanced modes).
 
 ## Calculation and data rules
 
