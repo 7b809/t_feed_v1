@@ -387,7 +387,6 @@ def build_response(
     spot_source: str = "upstox_v3_intraday_1m_close",
 ) -> dict[str, Any]:
     generated_at = generated_at or datetime.now(IST)
-    trade_date = generated_at.astimezone(IST).date()
     underlying_key = config["instrument_key"]
     lower = spot_ltp - range_points
     upper = spot_ltp + range_points
@@ -454,9 +453,16 @@ def build_response(
         "percent_change": percent_change,
     })
 
-    session_start = datetime.combine(trade_date, time(9, 15), tzinfo=IST)
     if not spot_candle_timestamp:
         raise ValueError("The underlying index's latest candle timestamp is required for metadata.end_time.")
+    try:
+        candle_datetime = datetime.fromisoformat(spot_candle_timestamp)
+    except ValueError as exc:
+        raise ValueError("The underlying index candle timestamp is not a valid ISO-8601 datetime.") from exc
+    if candle_datetime.tzinfo is None:
+        candle_datetime = candle_datetime.replace(tzinfo=IST)
+    trade_date = candle_datetime.astimezone(IST).date()
+    session_start = datetime.combine(trade_date, time(9, 15), tzinfo=IST)
     failed_batches = len(quote_errors) + len(greek_errors)
     missing_data = bool(missing_quotes or missing_greeks)
     status = "partial" if failed_batches or missing_data else "complete"
