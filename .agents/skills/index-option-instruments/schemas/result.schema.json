@@ -4,17 +4,37 @@
   "type": "object",
   "required": ["metadata", "instruments", "data_quality"],
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "data_quality": {
+            "properties": {"status": {"const": "error"}},
+            "required": ["status"]
+          }
+        },
+        "required": ["data_quality"]
+      },
+      "then": {},
+      "else": {
+        "properties": {
+          "metadata": {
+            "required": ["index", "underlying_instrument_key", "underlying_trading_symbol", "spot_ltp", "spot_source", "spot_candle_timestamp", "expiry", "range_points", "lower_strike", "upper_strike", "start_time", "end_time", "generated_at", "total_instruments"]
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "metadata": {
       "type": "object",
-      "required": ["index", "underlying_instrument_key", "underlying_trading_symbol", "spot_ltp", "spot_source", "spot_candle_timestamp", "expiry", "range_points", "lower_strike", "upper_strike", "start_time", "end_time", "generated_at", "total_instruments"],
       "additionalProperties": false,
       "properties": {
         "index": {"type": "string"},
         "underlying_instrument_key": {"type": "string"},
         "underlying_trading_symbol": {"type": "string"},
         "spot_ltp": {"type": "number"},
-        "spot_source": {"const": "upstox_v3_intraday_1m_close"},
+        "spot_source": {"enum": ["upstox_v3_intraday_1m_close", "upstox_v3_market_quote_ohlc_I1"]},
         "spot_candle_timestamp": {"type": ["string", "null"]},
         "expiry": {"type": "string", "format": "date"},
         "range_points": {"type": "number"},
