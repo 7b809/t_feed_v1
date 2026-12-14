@@ -222,8 +222,9 @@ def calculate_tradeedge_signals(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """
     Calculate the uploaded XM-TradeEdgePro strategy over all supplied candles.
-    Caller must supply warm-up history plus today's confirmed intraday candles.
-    Only signals dated today_ist are returned.
+    Caller supplies warm-up history plus today's confirmed intraday candles.
+    Signals are returned across the complete supplied candle window; today_ist
+    is used only to calculate the separate current-session signal count.
     """
     rows: list[dict[str, Any]] = []
     for candle in raw_candles:
@@ -303,9 +304,6 @@ def calculate_tradeedge_signals(
         if not (bool(bullish.iloc[index]) or bool(bearish.iloc[index])):
             continue
         ts: datetime = frame.timestamp.iloc[index]
-        if ts.date() != today_ist:
-            continue
-
         signal_number += 1
         is_bull = bool(bullish.iloc[index])
         side = "LONG" if is_bull else "SHORT"
@@ -369,5 +367,10 @@ def calculate_tradeedge_signals(
         "macd_histogram": _safe_float(macd_histogram.iloc[-1]),
         "adx": _safe_float(adx.iloc[-1]),
         "candle_count": len(frame),
+        "today_signal_count": sum(
+            1 for signal in signals
+            if (parse_ts(signal.get("timestamp_iso")) is not None
+                and parse_ts(signal.get("timestamp_iso")).date() == today_ist)
+        ),
     }
     return signals, state
