@@ -37,7 +37,6 @@ from app.services.sr_state_store import SrStateStore
 from app.services.supertrend_feed_service import SupertrendFeedService
 from app.services.supertrend_state_store import SupertrendStateStore
 from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProFeedService
-from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
 from app.services.telegram_service import ProjectNotifier
 from app.services.upstox_client_service import UpstoxService
 
@@ -168,9 +167,8 @@ async def lifespan(app: FastAPI):
         app.state.supertrend_feed_service = supertrend_service
 
         # -------- Job 6 (XM-TradeEdgePro) --------
-        xm_tradeedgepro_store = XmTradeEdgeProStateStore(settings)
         xm_tradeedgepro_service = XmTradeEdgeProFeedService(
-            settings, broadcaster, instruments, upstox, xm_tradeedgepro_store
+            settings, broadcaster, instruments, upstox
         )
         app.state.xm_tradeedgepro_service = xm_tradeedgepro_service
 
