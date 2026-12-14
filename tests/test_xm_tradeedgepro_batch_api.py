@@ -46,7 +46,7 @@ def _service(monkeypatch, runtimes):
 
 def test_batch_calculates_latest_signal_without_existing_memory_runtime(monkeypatch):
     timestamp = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
-    signal = {"signal": "BUY", "timestamp_iso": timestamp, "entry": 125.5}
+    signal = {"instrument": "NSE_FO|52800", "signal": "BUY", "timestamp_iso": timestamp, "entry": 125.5}
     service = _service(monkeypatch, {"NSE_FO|52800": ([signal], timestamp)})
 
     result = asyncio.run(service.latest_batch([_item()]))[0]
@@ -62,7 +62,7 @@ def test_batch_calculates_latest_signal_without_existing_memory_runtime(monkeypa
 def test_batch_returns_last_signal_when_latest_candle_has_no_new_signal(monkeypatch):
     latest_candle = datetime.now(IST).replace(second=0, microsecond=0)
     signal_time = (latest_candle - timedelta(minutes=1)).isoformat()
-    signal = {"signal": "SELL", "timestamp_iso": signal_time}
+    signal = {"instrument": "NSE_FO|52800", "signal": "SELL", "timestamp_iso": signal_time}
     service = _service(monkeypatch, {"NSE_FO|52800": ([signal], latest_candle.isoformat())})
 
     result = asyncio.run(service.latest_batch([_item()]))[0]
