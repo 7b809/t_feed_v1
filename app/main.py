@@ -337,6 +337,7 @@ def info():
         "supertrend_ws": "/ws/supertrend/{instrument_key}",
         "xm_tradeedgepro_status": "/api/v1/xm-tradeedgepro/status",
         "xm_tradeedgepro_ws": "/ws/xm-tradeedgepro/{instrument_key}",
+        "xm_tradeedgepro_multi_ws": "/ws/xm-tradeedgepro/multi",
         "sr_configs": "/api/v1/sr/configs",
         "ws_catalog": "/api/v1/ws/catalog",
         "ws_catalog_lookup": "/api/v1/ws/catalog/{instrument_key}",
