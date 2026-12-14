@@ -219,6 +219,7 @@ class Settings:
     xm_tradeedgepro_warmup_days: int = _int("XM_TRADEEDGEPRO_WARMUP_DAYS", 15)
     xm_tradeedgepro_poll_seconds: int = _int("XM_TRADEEDGEPRO_POLL_SECONDS", 15)
     xm_tradeedgepro_max_workers: int = _int("XM_TRADEEDGEPRO_MAX_WORKERS", 3)
+    xm_tradeedgepro_max_instruments_per_connection: int = _int("XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION", 50)
     xm_tradeedgepro_fetch_timeout_seconds: float = _float("XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS", 30.0)
 
     # ---------- Logging ----------
@@ -329,6 +330,8 @@ class Settings:
             raise ValueError("XM_TRADEEDGEPRO_POLL_SECONDS must be >= 5")
         if self.xm_tradeedgepro_max_workers < 1:
             raise ValueError("XM_TRADEEDGEPRO_MAX_WORKERS must be >= 1")
+        if self.xm_tradeedgepro_max_instruments_per_connection < 1:
+            raise ValueError("XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION must be >= 1")
         if self.xm_tradeedgepro_fetch_timeout_seconds <= 0:
             raise ValueError("XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS must be > 0")
 
