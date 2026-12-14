@@ -340,6 +340,7 @@ class TelegramTokenBot:
                     {"command": "orders_status", "description": "Show order runtime toggle state"},
                     {"command": "orders_enable", "description": "Enable live order placement"},
                     {"command": "orders_disable", "description": "Disable live order placement"},
+                    {"command": "signals", "description": "Show latest XM-TradeEdge Pro signals"},
                     {"command": "cancel", "description": "Cancel token entry"},
                     {"command": "help", "description": "Show available commands"},
                 ]},
@@ -399,6 +400,52 @@ class TelegramTokenBot:
         )
         self._send("New Upstox access token saved and validated successfully.", chat_id=chat_id)
 
+    def _tradeedge_signals(self, chat_id, command_text: str):
+        """Reply with recent ENTRY signals across the index and option contracts."""
+        parts = str(command_text or "").strip().split()
+        limit = 5
+        if len(parts) > 1:
+            try:
+                limit = int(parts[1])
+            except (TypeError, ValueError):
+                self._send("Usage: /signals [count] — count must be between 1 and 20.", chat_id=chat_id)
+                return
+        if not 1 <= limit <= 20:
+            self._send("Please request between 1 and 20 signals. Example: /signals 10", chat_id=chat_id)
+            return
+
+        try:
+            from services.tradeedge.engine import tradeedge_engine
+            from services.tradeedge.telegram_history import format_signal_history_messages
+
+            # The dedicated TradeEdge signals collection stores ENTRY history
+            # for the index and every CE/PE contract, including prior-day pairs.
+            signals = tradeedge_engine.signals(limit=limit)
+            if not signals:
+                self._send("No XM-TradeEdge Pro entry signals are available yet.", chat_id=chat_id)
+                return
+
+            for message_html in format_signal_history_messages(signals):
+                self._request(
+                    "sendMessage",
+                    payload={
+                        "chat_id": chat_id,
+                        "text": message_html,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    },
+                )
+        except Exception as exc:
+            # Never log Telegram tokens, chat IDs, request URLs, or exception text.
+            logger.warning(
+                "TradeEdge Telegram signal-history request failed (%s).",
+                type(exc).__name__,
+            )
+            self._send(
+                "Signal history is temporarily unavailable. Please try again shortly.",
+                chat_id=chat_id,
+            )
+
     def handle_message(self, message: dict):
         chat = message.get("chat") or {}
         chat_id = chat.get("id")
@@ -408,6 +455,11 @@ class TelegramTokenBot:
             return
         text = str(message.get("text") or "").strip()
         command = self._command(text)
+
+        # ---- TradeEdge signal history ---------------------------------- #
+        if command in {"/signals", "/tradeedge_signals", "/last_signals"}:
+            self._tradeedge_signals(chat_id, text)
+            return
 
         # ---- Order runtime toggle commands ---------------------------- #
         if command.startswith("/orders"):
@@ -444,6 +496,7 @@ class TelegramTokenBot:
                 "/orders_status — show order runtime toggle state\n"
                 "/orders_enable — enable live order placement\n"
                 "/orders_disable — disable live order placement\n"
+                "/signals [count] — show latest index and CE/PE signals (default 5, max 20)\n"
                 "/cancel — cancel token entry",
                 chat_id=chat_id,
             )
