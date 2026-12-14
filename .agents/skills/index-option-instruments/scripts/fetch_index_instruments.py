@@ -138,7 +138,12 @@ def fetch_latest_intraday_candle(instrument_key: str, token: str) -> tuple[str, 
     configuration.access_token = token
     api_client = upstox_client.ApiClient(configuration)
     api = upstox_client.HistoryV3Api(api_client)
-    response = api.get_intra_day_candle_data(instrument_key, "minutes", "1")
+    try:
+        response = api.get_intra_day_candle_data(instrument_key, "minutes", "1")
+    except Exception as exc:
+        raise RuntimeError(
+            f"Upstox intraday candle request failed for '{instrument_key}': {str(exc)[:300]}"
+        ) from exc
     data = _field(response, "data")
     candles = _field(data, "candles")
     if not candles:
