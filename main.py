@@ -299,6 +299,7 @@ from services.market_holiday_service import market_holiday_service
 from services.scheduler_service import scheduler_service
 from services.telegram_service import telegram_service
 from services.tradeedge.engine import tradeedge_engine
+from services.tradeedge.session_controller import tradeedge_session_controller
 from token_tasks.telegram_token_bot import telegram_token_bot
 
 logger = get_logger(__file__)
@@ -871,10 +872,12 @@ async def app_lifespan(app: FastAPI):
             _run_config_validation()
         else:
             feed_started = await asyncio.to_thread(live_feed_service.start)
-            tradeedge_started = await asyncio.to_thread(tradeedge_engine.start)
+            tradeedge_controller_started = await asyncio.to_thread(
+                tradeedge_session_controller.start
+            )
             logger.info(
-                "[performance-viewer] XM-TradeEdgePro start=%s status=%s",
-                tradeedge_started, tradeedge_engine.status().get("status"),
+                "[performance-viewer] XM-TradeEdgePro session_controller=%s status=%s",
+                tradeedge_controller_started, tradeedge_engine.status().get("status"),
             )
 
             # Viewer mode exits before the full-mode startup path, so start
@@ -954,11 +957,14 @@ async def app_lifespan(app: FastAPI):
         )
         result["holiday_gate"] = holiday_gate
 
-        # XM-TradeEdgePro rebuilds completed 1m candles before registering its listener.
-        tradeedge_started = await asyncio.to_thread(tradeedge_engine.start)
+        # The session controller starts/rebuilds XM-TradeEdgePro only while
+        # the configured NSE session is open. It also stops the engine at EOD.
+        tradeedge_controller_started = await asyncio.to_thread(
+            tradeedge_session_controller.start
+        )
         logger.info(
-            "[startup] XM-TradeEdgePro start=%s status=%s",
-            tradeedge_started, tradeedge_engine.status().get("status"),
+            "[startup] XM-TradeEdgePro session_controller=%s status=%s",
+            tradeedge_controller_started, tradeedge_engine.status().get("status"),
         )
 
         # ---- Wait for external EMA V2 S/R, then dummy-order catch-up --- #
@@ -1196,6 +1202,7 @@ async def app_lifespan(app: FastAPI):
         )
 
         stop_targets = [
+            ("XM-TradeEdgePro session controller", tradeedge_session_controller.stop),
             ("XM-TradeEdgePro", tradeedge_engine.stop),
             ("Live-feed archive", live_feed_archive_service.stop),
             ("Live feed", live_feed_service.stop),
