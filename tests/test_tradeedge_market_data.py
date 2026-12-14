@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from services.tradeedge.market_data import fetch_tradeedge_candles
+from services.tradeedge.market_data import fetch_tradeedge_candles, fetch_tradeedge_intraday_candles
 
 
 class FakeResponse:
@@ -147,3 +147,22 @@ def test_historical_batch_error_identifies_exact_date_window():
             sdk_module=BrokenSDK,
             token_getter=lambda: "test-token",
         )
+
+
+
+def test_intraday_poll_uses_only_intraday_endpoint_and_normalizes_candles():
+    FakeSDK.intraday_candles = [
+        ["2026-12-14T09:15:00+05:30", 25000, 25020, 24990, 25010, 1200, 0],
+    ]
+
+    candles = fetch_tradeedge_intraday_candles(
+        "NSE_INDEX|Nifty 50",
+        sdk_module=FakeSDK,
+        token_getter=lambda: "test-token",
+    )
+
+    assert len(candles) == 1
+    assert candles[0]["close"] == 25010.0
+    assert FakeSDK.calls == [
+        ("intraday", "NSE_INDEX|Nifty 50", "minutes", "1")
+    ]
