@@ -81,7 +81,7 @@ def xm_tradeedgepro_status(request: Request) -> dict[str, Any]:
 
 
 @router.post("/api/v1/xm-tradeedgepro/latest/batch")
-def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgeProBatchLatestRequest) -> dict[str, Any]:
+async def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgeProBatchLatestRequest) -> dict[str, Any]:
     """Read latest/last current-day signals for detailed instrument descriptors."""
     started = time.perf_counter()
     request_id = f"xm-batch-{uuid.uuid4().hex[:12]}"
@@ -126,7 +126,7 @@ def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgeProBatchL
 
     logger.info("XM-TRADEEDGE-BATCH request_started request_id=%s requested=%d unique=%d", request_id, requested_count, len(normalized))
     try:
-        results = service.latest_batch(normalized)
+        results = await service.latest_batch(normalized)
         success_count = sum(item.get("status") == "success" for item in results)
         failed_count = len(results) - success_count
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
