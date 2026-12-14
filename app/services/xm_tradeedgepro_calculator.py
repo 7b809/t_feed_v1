@@ -248,7 +248,13 @@ def calculate_tradeedge_signals(
             continue
 
     if not rows:
-        return [], {"last_ts": None, "last_close": None, "trend": 0, "candle_count": 0}
+        return [], {
+            "last_ts": None,
+            "last_close": None,
+            "trend": 0,
+            "candle_count": 0,
+            "today_signal_count": 0,
+        }
 
     frame = (
         pd.DataFrame(rows)
@@ -353,6 +359,12 @@ def calculate_tradeedge_signals(
             "trend": trend_value,
         })
 
+    today_signal_count = 0
+    for signal in signals:
+        signal_ts = parse_ts(signal.get("timestamp_iso"))
+        if signal_ts is not None and signal_ts.date() == today_ist:
+            today_signal_count += 1
+
     last = frame.iloc[-1]
     state = {
         "last_ts": last.timestamp.isoformat(),
@@ -367,10 +379,6 @@ def calculate_tradeedge_signals(
         "macd_histogram": _safe_float(macd_histogram.iloc[-1]),
         "adx": _safe_float(adx.iloc[-1]),
         "candle_count": len(frame),
-        "today_signal_count": sum(
-            1 for signal in signals
-            if (parse_ts(signal.get("timestamp_iso")) is not None
-                and parse_ts(signal.get("timestamp_iso")).date() == today_ist)
-        ),
+        "today_signal_count": today_signal_count,
     }
     return signals, state
