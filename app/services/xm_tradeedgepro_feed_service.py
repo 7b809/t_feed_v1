@@ -45,6 +45,8 @@ class XmTradeEdgeProFeedService:
         self.state_store = state_store
         self._runtime: dict[str, dict[str, Any]] = {}
         self._subscribed: set[str] = set()
+        # Number of connected WebSocket clients holding each instrument feed.
+        self._subscriber_refs: dict[str, int] = defaultdict(int)
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._semaphore = asyncio.Semaphore(max(1, config.xm_tradeedgepro_max_workers))
         self._live_task: asyncio.Task | None = None
@@ -181,6 +183,7 @@ class XmTradeEdgeProFeedService:
                     raise XmTradeEdgeProError(f"Feed warmup failed: {exc}") from exc
                 self._runtime[key] = runtime
             self._subscribed.add(key)
+            self._subscriber_refs[key] += 1
 
         if self._live_task is None or self._live_task.done():
             self._live_task = asyncio.create_task(
@@ -195,9 +198,21 @@ class XmTradeEdgeProFeedService:
         }
 
     async def unsubscribe(self, instrument_key: str) -> bool:
+        """Release one client reference; keep the shared processor for other clients."""
         key = (instrument_key or "").strip()
-        self._subscribed.discard(key)
-        self._runtime.pop(key, None)
+        async with self._locks[key]:
+            current = self._subscriber_refs.get(key, 0)
+            if current > 1:
+                self._subscriber_refs[key] = current - 1
+                logger.info(
+                    "XM-TradeEdgePro client released instrument=%s remaining_clients=%d",
+                    key, current - 1,
+                )
+                return True
+            self._subscriber_refs.pop(key, None)
+            self._subscribed.discard(key)
+            self._runtime.pop(key, None)
+            logger.info("XM-TradeEdgePro instrument feed released instrument=%s", key)
         return True
 
     async def _live_loop(self) -> None:
@@ -337,6 +352,7 @@ class XmTradeEdgeProFeedService:
             "enabled": self.config.xm_tradeedgepro_enabled,
             "subscription_count": len(self._subscribed),
             "subscriptions": sorted(self._subscribed),
+            "subscriber_clients": dict(self._subscriber_refs),
             "cycle_number": self._cycle_number,
             "last_cycle_at": self._last_cycle_at.isoformat() if self._last_cycle_at else None,
             "poll_seconds": self.config.xm_tradeedgepro_poll_seconds,
