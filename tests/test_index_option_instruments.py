@@ -25,6 +25,26 @@ class IndexOptionInstrumentTests(unittest.TestCase):
             {"instrument_key": "NSE_FO|OLD", "trading_symbol": "OLD", "underlying_key": self.config["instrument_key"], "strike_price": 100, "instrument_type": "CE", "expiry": "2026-12-01"},
         ]
 
+
+    def test_latest_intraday_candle_uses_newest_timestamp_not_array_position(self):
+        candles = [
+            ["2026-12-14T15:38:00+05:30", 25885.85, 25885.85, 25885.85, 25885.85, 0, 0],
+            ["2026-12-14T15:37:00+05:30", 25880.00, 25880.00, 25880.00, 25880.00, 0, 0],
+            ["2026-12-14T15:36:00+05:30", 25870.00, 25870.00, 25870.00, 25870.00, 0, 0],
+        ]
+        timestamp, close = MODULE.select_latest_intraday_candle(candles)
+        self.assertEqual(timestamp, "2026-12-14T15:38:00+05:30")
+        self.assertEqual(close, 25885.85)
+
+    def test_latest_intraday_candle_ignores_invalid_rows(self):
+        candles = [
+            ["invalid-timestamp", 1, 1, 1, 1, 0, 0],
+            ["2026-12-14T15:37:00+05:30", 10, 10, 10, 10, 0, 0],
+        ]
+        timestamp, close = MODULE.select_latest_intraday_candle(candles)
+        self.assertEqual(timestamp, "2026-12-14T15:37:00+05:30")
+        self.assertEqual(close, 10.0)
+
     def test_nearest_expiry_ignores_expired(self):
         self.assertEqual(
             MODULE.select_nearest_expiry(self.contracts, today=date(2026, 12, 14)),
@@ -63,6 +83,7 @@ class IndexOptionInstrumentTests(unittest.TestCase):
         )
         self.assertEqual(set(result), {"metadata", "instruments", "data_quality"})
         self.assertEqual(result["metadata"]["total_instruments"], 3)
+        self.assertEqual(result["metadata"]["spot_source"], "upstox_v3_intraday_1m_close")
         self.assertEqual(result["metadata"]["start_time"], "2026-12-14T09:15:00+05:30")
         self.assertEqual(result["metadata"]["end_time"], "2026-12-14T15:30:00+05:30")
         self.assertEqual(result["instruments"][0]["greeks"]["delta"], 0.5)
