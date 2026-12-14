@@ -80,12 +80,14 @@ class IndexOptionInstrumentTests(unittest.TestCase):
         result = MODULE.build_response(
             "NIFTY", self.config, 100, "2026-12-31", 50, options,
             quotes, greeks, generated_at=generated,
+            spot_candle_timestamp="2026-12-14T15:38:00+05:30",
         )
         self.assertEqual(set(result), {"metadata", "instruments", "data_quality"})
         self.assertEqual(result["metadata"]["total_instruments"], 3)
         self.assertEqual(result["metadata"]["spot_source"], "upstox_v3_intraday_1m_close")
         self.assertEqual(result["metadata"]["start_time"], "2026-12-14T09:15:00+05:30")
-        self.assertEqual(result["metadata"]["end_time"], "2026-12-14T15:30:00+05:30")
+        self.assertEqual(result["metadata"]["end_time"], "2026-12-14T15:38:00+05:30")
+        self.assertEqual(result["metadata"]["generated_at"], "2026-12-14T11:25:00+05:30")
         self.assertEqual(result["instruments"][0]["greeks"]["delta"], 0.5)
         self.assertEqual(result["instruments"][-1]["instrument_type"], "INDEX")
         self.assertEqual(result["instruments"][-1]["ohlc"]["high"], 102)
@@ -99,6 +101,7 @@ class IndexOptionInstrumentTests(unittest.TestCase):
         result = MODULE.build_response(
             "NIFTY", self.config, 100, "2026-12-31", 50, options,
             {}, {}, ["quotes batch 1: unavailable"], ["Greeks batch 1: unavailable"],
+            spot_candle_timestamp="2026-12-14T15:38:00+05:30",
         )
         self.assertEqual(len(result["instruments"]), 3)
         self.assertEqual(result["instruments"][0]["instrument_key"], "NSE_FO|CE")
