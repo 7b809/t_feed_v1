@@ -37,6 +37,7 @@ from app.services.sr_state_store import SrStateStore
 from app.services.supertrend_feed_service import SupertrendFeedService
 from app.services.supertrend_state_store import SupertrendStateStore
 from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProFeedService
+from app.services.xm_tradeedgepro_advanced_service import XmTradeEdgeProAdvancedService
 from app.services.telegram_service import ProjectNotifier
 from app.services.upstox_client_service import UpstoxService
 
@@ -171,6 +172,9 @@ async def lifespan(app: FastAPI):
             settings, broadcaster, instruments, upstox
         )
         app.state.xm_tradeedgepro_service = xm_tradeedgepro_service
+        app.state.xm_tradeedgepro_advanced_service = XmTradeEdgeProAdvancedService(
+            settings, instruments
+        )
 
         # ------------------------------------------------------------------
         # 4. EMA bootstrap.
