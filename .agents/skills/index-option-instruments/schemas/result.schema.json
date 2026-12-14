@@ -34,7 +34,7 @@
         "underlying_instrument_key": {"type": "string"},
         "underlying_trading_symbol": {"type": "string"},
         "spot_ltp": {"type": "number"},
-        "spot_source": {"enum": ["upstox_v3_intraday_1m_close", "upstox_v3_market_quote_ohlc_I1"]},
+        "spot_source": {"enum": ["upstox_v3_market_quote_ohlc_I1", "upstox_v3_intraday_1m_close"]},
         "spot_candle_timestamp": {"type": ["string", "null"]},
         "expiry": {"type": "string", "format": "date"},
         "range_points": {"type": "number"},
