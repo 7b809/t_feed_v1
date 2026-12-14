@@ -36,7 +36,7 @@ def _service(monkeypatch, runtimes):
         return {
             "meta": meta,
             "signals": value[0],
-            "state": {"last_ts": value[1]},
+            "state": {"last_ts": value[1], "today_signal_count": value[2] if len(value) > 2 else len(value[0])},
             "updated_at": datetime.now(IST).isoformat(),
         }
 
@@ -71,6 +71,33 @@ def test_batch_returns_last_signal_when_latest_candle_has_no_new_signal(monkeypa
     assert result["signal_position"] == "LAST_SIGNAL"
 
 
+def test_batch_returns_previous_trading_day_signal_when_today_has_no_signal(monkeypatch):
+    today = datetime.now(IST).date()
+    previous_day = (today - timedelta(days=1)).isoformat()
+    signal = {
+        "instrument": "NSE_FO|52800",
+        "signal": "SELL",
+        "timestamp_iso": f"{previous_day}T15:20:00+05:30",
+        "entry": 125.5,
+        "initial_sl": 130.0,
+        "tp1": 120.5,
+        "trade_id": "NIFTY_SELL_PREVIOUS_SESSION",
+    }
+    latest_candle = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
+    service = _service(monkeypatch, {
+        "NSE_FO|52800": ([signal], latest_candle, 0),
+    })
+
+    result = asyncio.run(service.latest_batch([_item()]))[0]
+
+    assert result["status"] == "success"
+    assert result["latest_signal"] == signal
+    assert result["signal_position"] == "LAST_SIGNAL"
+    assert result["signal_date"] == previous_day
+    assert result["today_signal_count"] == 0
+    assert result["message"] == "No new signal today; showing the last available signal"
+
+
 def test_batch_returns_no_signal_when_candles_exist_but_no_signal_generated(monkeypatch):
     candle_ts = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
     service = _service(monkeypatch, {"NSE_FO|52800": ([], candle_ts)})
@@ -81,6 +108,8 @@ def test_batch_returns_no_signal_when_candles_exist_but_no_signal_generated(monk
     assert result["latest_signal"] is None
     assert result["signal_position"] == "NO_SIGNAL"
     assert result["signal_count"] == 0
+    assert result["today_signal_count"] == 0
+    assert result["signal_date"] is None
 
 
 def test_batch_isolates_unavailable_and_failed_instruments(monkeypatch):
