@@ -353,6 +353,53 @@ class XmTradeEdgeProFeedService:
             "state": runtime.get("state", {}),
         }
 
+    def latest_batch(self, instrument_keys: list[str]) -> list[dict[str, Any]]:
+        """Return latest/last signals from current IST-day in-memory runtimes.
+
+        This is read-only: it never subscribes instruments or fetches candles.
+        """
+        today = _now_ist().date().isoformat()
+        results: list[dict[str, Any]] = []
+        for key in instrument_keys:
+            runtime = self._runtime.get(key)
+            if runtime is None or runtime.get("today_ist_date") != today:
+                results.append({
+                    "instrument_key": key,
+                    "status": "unavailable",
+                    "latest_signal": None,
+                    "signal_position": "UNAVAILABLE",
+                    "signal_count": 0,
+                    "message": "No current-day XM-TradeEdgePro data available",
+                })
+                continue
+            signals = runtime.get("signals") or []
+            state = runtime.get("state") or {}
+            last_signal = signals[-1] if signals else None
+            last_completed = state.get("last_ts")
+            if last_signal is None:
+                position = "NO_SIGNAL"
+            else:
+                signal_ts = parse_ts(last_signal.get("timestamp_iso"))
+                completed_ts = parse_ts(last_completed)
+                position = (
+                    "LATEST_SIGNAL"
+                    if signal_ts is not None and completed_ts is not None
+                    and signal_ts == completed_ts
+                    else "LAST_SIGNAL"
+                )
+            meta = runtime.get("meta") or {}
+            results.append({
+                "instrument_key": key,
+                "status": "success",
+                "trading_symbol": meta.get("trading_symbol"),
+                "latest_signal": last_signal,
+                "signal_position": position,
+                "signal_count": len(signals),
+                "last_completed_candle_at": last_completed,
+                "updated_at": runtime.get("updated_at"),
+                "message": "No signal generated today" if last_signal is None else None,
+            })
+        return results
     def status(self) -> dict[str, Any]:
         return {
             "enabled": self.config.xm_tradeedgepro_enabled,
