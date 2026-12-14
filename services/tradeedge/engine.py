@@ -457,6 +457,10 @@ class TradeEdgeEngine:
         logger.info("[tradeedge] intraday polling worker stopped instrument=%s", self.instrument)
 
     def process_bar(self, bar):
+        now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+        if not self.in_session(now):
+            logger.debug("[tradeedge] candle processing skipped outside market session instrument=%s", self.instrument)
+            return
         with self.lock:
             if self.bars and bar["timestamp"] <= self.bars[-1]["timestamp"]:
                 return
@@ -486,6 +490,9 @@ class TradeEdgeEngine:
                         bar["timestamp"], bar["close"], signal["signal"] if signal else "none", len(events))
 
     def dispatch_alerts(self):
+        now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+        if not self.in_session(now):
+            return
         if not getattr(config, "TRADEEDGE_TELEGRAM_ENABLED", True):
             return
         for event in self.repo.pending(self.instrument):
@@ -695,6 +702,13 @@ class MultiInstrumentTradeEdgeEngine:
     def _controller(self):
         while not self._controller_stop.is_set():
             try:
+                now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+                if not self.index_engine.in_session(now):
+                    logger.info(
+                        "[tradeedge] option controller exiting outside market session time=%s",
+                        now.isoformat(),
+                    )
+                    break
                 today = self._today()
                 if self.selection_day and self.selection_day != today:
                     logger.info(
