@@ -96,22 +96,56 @@ def _find_quote(data: dict[str, Any], instrument_key: str) -> dict[str, Any] | N
     return item if isinstance(item, dict) else None
 
 
-def fetch_spot_ltp(instrument_key: str, token: str) -> float:
-    payload = _request_json(
-        "/v3/market-quote/ltp", token, {"instrument_key": instrument_key}
-    )
-    data = _response_data(payload, "LTP")
-    quote = _find_quote(data, instrument_key)
-    if quote is None and len(data) == 1:
-        candidate = next(iter(data.values()))
-        quote = candidate if isinstance(candidate, dict) else None
+def _field(value: Any, name: str):
+    """Read a field from either an SDK model object or a dictionary response."""
+    if isinstance(value, dict):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def select_latest_intraday_candle(candles: list[Any]) -> tuple[str, float]:
+    """Select the newest valid candle by timestamp and return its close price."""
+    valid: list[tuple[datetime, str, float]] = []
+    for candle in candles or []:
+        if not isinstance(candle, (list, tuple)) or len(candle) < 5:
+            continue
+        try:
+            timestamp_text = str(candle[0])
+            timestamp = datetime.fromisoformat(timestamp_text)
+            close = float(candle[4])
+        except (TypeError, ValueError):
+            continue
+        if close > 0 and close == close and abs(close) != float("inf"):
+            valid.append((timestamp, timestamp_text, close))
+
+    if not valid:
+        raise ValueError("Upstox intraday API returned no valid candles for the underlying index.")
+
+    _, timestamp_text, close = max(valid, key=lambda item: item[0])
+    return timestamp_text, close
+
+
+def fetch_latest_intraday_candle(instrument_key: str, token: str) -> tuple[str, float]:
+    """Fetch today's one-minute candles using Upstox History V3 and select the latest close."""
     try:
-        ltp = float(quote["last_price"]) if quote else 0.0
-    except (KeyError, TypeError, ValueError):
-        ltp = 0.0
-    if ltp <= 0:
-        raise ValueError("Underlying LTP is missing or invalid in the Upstox response.")
-    return ltp
+        import upstox_client
+    except ImportError as exc:
+        raise RuntimeError(
+            "The upstox-python SDK is required for intraday spot retrieval."
+        ) from exc
+
+    configuration = upstox_client.Configuration()
+    configuration.access_token = token
+    api_client = upstox_client.ApiClient(configuration)
+    api = upstox_client.HistoryV3Api(api_client)
+    response = api.get_intra_day_candle_data(instrument_key, "minutes", "1")
+    data = _field(response, "data")
+    candles = _field(data, "candles")
+    if not candles:
+        raise ValueError(
+            f"Upstox intraday candle response contained no candles for '{instrument_key}'."
+        )
+    return select_latest_intraday_candle(candles)
 
 
 def fetch_option_contracts(
@@ -279,6 +313,7 @@ def build_response(
     quote_errors: list[str] | None = None,
     greek_errors: list[str] | None = None,
     generated_at: datetime | None = None,
+    spot_candle_timestamp: str | None = None,
 ) -> dict[str, Any]:
     generated_at = generated_at or datetime.now(IST)
     trade_date = generated_at.astimezone(IST).date()
@@ -360,6 +395,8 @@ def build_response(
             "underlying_instrument_key": underlying_key,
             "underlying_trading_symbol": config["trading_symbol"],
             "spot_ltp": _number(spot_ltp),
+            "spot_source": "upstox_v3_intraday_1m_close",
+            "spot_candle_timestamp": spot_candle_timestamp,
             "expiry": expiry,
             "range_points": _number(range_points),
             "lower_strike": _number(lower),
@@ -423,7 +460,9 @@ def main() -> int:
         if not token:
             raise RuntimeError("UPSTOX_ACCESS_TOKEN was not provided by the AlgoAI token manager.")
 
-        spot = fetch_spot_ltp(config["instrument_key"], token)
+        spot_candle_timestamp, spot = fetch_latest_intraday_candle(
+            config["instrument_key"], token
+        )
         contracts = fetch_option_contracts(config["instrument_key"], token, expiry_selector)
         expiry = resolve_expiry(contracts, expiry_selector)
         options = filter_contracts(
@@ -439,6 +478,7 @@ def main() -> int:
         result = build_response(
             index_name, config, spot, expiry, range_points, options,
             quotes, greek_data, quote_errors, greek_errors,
+            spot_candle_timestamp=spot_candle_timestamp,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
         return 0
