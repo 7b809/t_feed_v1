@@ -35,9 +35,9 @@ Supported expiry selectors are `nearest` (default), `current_week`, `next_week`,
 
 ## Data retrieval stages
 
-1. **Resolve underlying and expiry:** read the configured index mapping, fetch live spot LTP, and resolve one valid future expiry.
+1. **Resolve underlying and expiry:** read the configured index mapping, fetch the latest one-minute intraday candle through Upstox `HistoryV3Api`, use that candle's close as spot, and resolve one valid future expiry.
 2. **Identify valid instruments:** use the existing actual-contract filtering logic. Only CE/PE contracts for the configured underlying and selected expiry, with strikes inside the inclusive `spot ± range_points` boundaries, are retained. The underlying index is appended last.
-3. **Fetch market data:** request full market quotes from Upstox V3 in batches of up to 500 instruments. Fetch option Greeks from Upstox V3 in batches of up to 50 option instruments. No synthetic Greeks or derived option values are generated.
+3. **Fetch market data:** use the newest valid one-minute intraday candle (maximum candle timestamp, close at candle index 4) as the underlying spot for strike-range filtering. Upstox returns candles newest-first, so selection is timestamp-based rather than relying on array position. Then request full market quotes from Upstox V3 in batches of up to 500 instruments. Fetch option Greeks from Upstox V3 in batches of up to 50 option instruments. No synthetic Greeks or derived option values are generated.
 4. **Build and validate:** emit metadata, enriched instrument records, and data-quality details. Quote/Greeks failures do not remove otherwise valid instrument identifiers; unavailable values are `null`.
 
 ## Output fields
