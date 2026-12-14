@@ -229,7 +229,12 @@ class XmTradeEdgeProFeedService:
                 # remains alive so a new trading day can be picked up.
                 if now.time() >= MARKET_STOP:
                     continue
-                await self._run_cycle()
+                try:
+                    await self._run_cycle()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("XM-TradeEdgePro live cycle crashed; next cycle will retry")
         except asyncio.CancelledError:
             logger.info("XM-TradeEdgePro live loop cancelled")
             raise
@@ -248,9 +253,10 @@ class XmTradeEdgeProFeedService:
         for key, result in zip(keys, results):
             if isinstance(result, BaseException):
                 failed += 1
-                logger.warning(
+                logger.error(
                     "XM-TradeEdgePro poll failed instrument=%s error=%s",
                     key, str(result)[:300],
+                    exc_info=(type(result), result, result.__traceback__),
                 )
                 continue
             ok += 1
