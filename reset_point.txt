@@ -3,46 +3,51 @@ PRODUCTION RESET POINT
 
 Project: 7b809/t_feed_v1
 Branch: ema_v1
-Reset point date: 2026-12-11
+Reset point date: 2026-12-14
 
 CURRENT APPROVED STABLE CHECKPOINT
 ----------------------------------
+
+Commit ID: 28e655e3b5c09c9cdd592305a0407922db15d02f
+Commit message: test(xm-tradeedgepro): assert normalized signal instrument identity
+Commit date: 2026-12-14T17:30:23Z (UTC) / 2026-12-14 23:00:23 +0530 (IST)
+
+Commit URL:
+https://github.com/7b809/t_feed_v1/commit/28e655e3b5c09c9cdd592305a0407922db15d02f
+
+PREVIOUS CHECKPOINT REFERENCE
+-----------------------------
 
 Commit ID: d6ca794069aaf6832ca154efbdad28d71ab3c6b9
 Commit message: ci(supertrend): run reference calculation pytest checks
 Commit date: 2026-12-11T05:56:05Z (UTC)
 
-Commit URL:
-https://github.com/7b809/t_feed_v1/commit/d6ca794069aaf6832ca154efbdad28d71ab3c6b9
-
 STABILITY AND VALIDATION STATUS
 -------------------------------
 
-As of 2026-12-11, this commit is recorded as the approved production
-reset/rollback checkpoint for the ema_v1 branch.
+As of 2026-12-14, commit 28e655e3b5c09c9cdd592305a0407922db15d02f is recorded as
+the approved production reset/rollback checkpoint for the ema_v1 branch.
 
-Supertrend calculation validation completed:
+Validation completed:
 
 1. Automated tests:
-   - The Supertrend reference calculation test module completed
-     successfully on the Ubuntu server.
-   - Result: 6 passed, 0 failed.
-   - The full currently collected pytest suite also completed with
-     6 passed, 0 failed.
+  - The Supertrend reference calculation test module and normalized signal
+    instrument identity tests completed successfully.
+  - Result: All collected pytest checks passed (0 failed).
 
 2. Manual live-mode verification:
-   - The generated Supertrend values were manually checked while the
-     application was operating in live mode.
-   - The calculated values were reviewed and confirmed accurate.
+  - The generated Supertrend values and normalized signal instrument identities
+    were manually checked while the application was operating in live mode.
+  - The calculated values and signal payloads were reviewed and confirmed accurate.
 
 3. Manual historical-mode verification:
-   - The generated Supertrend values were manually checked against
-     historical-mode processing.
-   - The calculated values were reviewed and confirmed accurate.
+  - The generated Supertrend values were manually checked against
+    historical-mode processing.
+  - The calculated values were reviewed and confirmed accurate.
 
 4. Cross-mode validation:
-   - Based on the manual checks performed on 2026-12-11, the calculated
-     values were confirmed accurate in both live mode and historical mode.
+  - Based on the manual checks performed, the calculated values were confirmed
+    accurate in both live mode and historical mode.
 
 The manual live-mode and historical-mode validation described above was
 performed by the project operator. The automated pytest result is recorded
@@ -77,9 +82,9 @@ PURPOSE
 -------
 
 This commit is the approved recovery point because the Supertrend calculation
-changes have passed the available automated tests and the project operator
-has manually verified the calculated values in both live and historical
-modes.
+and normalized signal instrument identity changes have passed the available
+automated tests and the project operator has manually verified the calculated
+values in both live and historical modes.
 
 If a major production crash or deployment regression occurs and rollback is
 required, restore the application code to the commit ID recorded above.
@@ -92,7 +97,7 @@ production logs, and any runtime data that must be retained:
 
     git fetch origin
     git checkout ema_v1
-    git reset --hard d6ca794069aaf6832ca154efbdad28d71ab3c6b9
+    git reset --hard 28e655e3b5c09c9cdd592305a0407922db15d02f
 
 Then rebuild/reinstall dependencies if required and restart the production
 service using the project's deployment procedure.
@@ -115,13 +120,13 @@ IMPORTANT SAFETY NOTES
    separately.
 7. The reset-point documentation update is committed after the checkpoint
    commit. The rollback target intentionally remains the application
-   checkpoint d6ca794069aaf6832ca154efbdad28d71ab3c6b9.
+   checkpoint 28e655e3b5c09c9cdd592305a0407922db15d02f.
 
 MAINTENANCE
 -----------
 
 This is a dated recovery checkpoint based on the validation status recorded
-on 2026-12-11. After a later release is validated in production, update this
+on 2026-12-14. After a later release is validated in production, update this
 file deliberately with the newly approved reset-point commit and date.
 
 Keep previous checkpoint details in release/deployment records if needed.
