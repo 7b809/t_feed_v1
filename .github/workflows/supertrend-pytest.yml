@@ -25,4 +25,4 @@ jobs:
 
       # Includes XM-TradeEdgePro multi-WebSocket and batch REST API tests.
       - name: Run indicator calculation tests
-        run: python -m pytest -q tests/test_supertrend_reference_calculation.py tests/test_xm_tradeedgepro_calculator.py tests/test_xm_tradeedgepro_multi_ws.py tests/test_xm_tradeedgepro_batch_api.py
+        run: python -m pytest -q tests/test_supertrend_reference_calculation.py tests/test_xm_tradeedgepro_calculator.py tests/test_xm_tradeedgepro_multi_ws.py tests/test_xm_tradeedgepro_batch_api.py tests/test_xm_tradeedgepro_advanced_api.py tests/test_instrument_store_search.py

@@ -467,7 +467,7 @@ class XmTradeEdgeProFeedService:
                 "message": str(exc)[:300] or type(exc).__name__,
             }
 
-    async def latest_batch(self, instruments: list[dict[str, str]]) -> list[dict[str, Any]]:
+    async def latest_batch(self, instruments: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Calculate today's signals on demand without using runtime or file cache."""
         return await asyncio.gather(
             *(self._calculate_batch_item(item) for item in instruments)
