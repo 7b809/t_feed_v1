@@ -233,12 +233,19 @@ class TradeEdgeEngine:
         return self.day_cache[key]
 
     def in_session(self, dt):
-        if not self.trading_day(dt.date()):
-            return False
+        """Return True only inside the configured, exchange-open session.
+
+        Check the wall-clock window first so off-hours checks never call the
+        exchange holiday API. Holiday lookup is therefore needed only during
+        the configured trading window, and failures remain fail-closed.
+        """
         try:
             sh, sm = map(int, getattr(config, "TRADEEDGE_MARKET_START", "09:15").split(":"))
             eh, em = map(int, getattr(config, "TRADEEDGE_MARKET_END", "15:30").split(":"))
-            return clock_time(sh, sm) <= dt.time().replace(tzinfo=None) < clock_time(eh, em)
+            current = dt.time().replace(tzinfo=None)
+            if not (clock_time(sh, sm) <= current < clock_time(eh, em)):
+                return False
+            return self.trading_day(dt.date())
         except Exception:
             logger.exception("[tradeedge] invalid strategy session configuration")
             return False
@@ -312,6 +319,14 @@ class TradeEdgeEngine:
         if not getattr(config, "TRADEEDGE_ENABLED", False):
             self.status_value = "disabled"
             return False
+        now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+        if not self.in_session(now):
+            self.status_value = "outside_market_hours"
+            logger.info(
+                "[tradeedge] start skipped outside market session instrument=%s time=%s",
+                self.instrument, now.isoformat(),
+            )
+            return False
         with self.lock:
             if self.worker and self.worker.is_alive():
                 return self.ready
@@ -357,6 +372,8 @@ class TradeEdgeEngine:
         from services.tradeedge.market_data import fetch_tradeedge_intraday_candles
 
         now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+        if not self.in_session(now):
+            return 0
         candles = fetch_tradeedge_intraday_candles(self.instrument)
         self.last_poll_at = now.isoformat()
         completed = 0
@@ -401,7 +418,20 @@ class TradeEdgeEngine:
         while not self.stop_event.is_set():
             cycle_started = time.monotonic()
             try:
+                now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+                if not self.in_session(now):
+                    logger.info(
+                        "[tradeedge] market session ended; polling worker exiting instrument=%s time=%s",
+                        self.instrument, now.isoformat(),
+                    )
+                    break
                 self.poll_completed_candles()
+                if not self.in_session(datetime.now(now.tzinfo)):
+                    logger.info(
+                        "[tradeedge] market session ended during poll; skipping post-session work instrument=%s",
+                        self.instrument,
+                    )
+                    break
                 self.last_error = None
             except Exception as exc:
                 self.last_error = f"{type(exc).__name__}: {exc}"
@@ -695,6 +725,14 @@ class MultiInstrumentTradeEdgeEngine:
     def start(self):
         if not getattr(config, "TRADEEDGE_ENABLED", False):
             self.status_value = "disabled"
+            return False
+        now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+        if not self.index_engine.in_session(now):
+            self.status_value = "outside_market_hours"
+            logger.info(
+                "[tradeedge] multi-instrument start skipped outside market session time=%s",
+                now.isoformat(),
+            )
             return False
         if self.index_engine.ready and self._controller_thread and self._controller_thread.is_alive():
             return True
