@@ -3,25 +3,15 @@
 # Central logging setup.
 #
 # Three sinks, all installed on the root logger:
-#   1. Console (stderr)              — every record, unthrottled.
-#   2. Combined file                 — logs/mega_archive_service.log
-#   3. Per-module file               — logs/<logger_name>.log (dots → _)
+#   1. Console (stderr)              — every record.
+#   2. Combined project file         — logs/fastapp_project.log, every record.
+#   3. Per-module file               — logs/<logger_name>.log (dots → _).
 #
-# Throttling the "Cycle N complete" line:
-#   Job 2 emits one ``Cycle N complete`` message per cycle. That is useful
-#   in the per-module log and in the console (it shows liveness in real
-#   time), but at 1 cycle per minute the combined log file grows without
-#   bound for no diagnostic value.
-#
-#   ``CycleCompleteThrottleFilter`` is attached ONLY to the combined file
-#   handler. It suppresses the cycle-complete record unless the cycle
-#   number is a multiple of ``EMA_CYCLE_LOG_EVERY`` (default 100). The
-#   per-module and console handlers receive every cycle-complete line
-#   unthrottled.
-#
-#   Cycle-complete records are identified by ``extra={"cycle_complete": True,
-#   "cycle_number": N}`` on the log call site (see ema_feed_service.py).
-#   All other records pass through unchanged.
+# The combined project file receives records from every logger that
+# propagates to the root logger. FileHandler's handler lock serializes
+# writes from concurrent threads, and each record is flushed immediately.
+# No cycle-complete or other application records are throttled or skipped.
+# The resulting file is a single append-only, chronological application log.
 #
 # Sensitive data redaction:
 #   Telegram bot tokens (and any other bearer-token-shaped secret) must
@@ -98,29 +88,6 @@ class MegaDownloadPercentFilter(logging.Filter):
         )
         record.args = ()
         return True
-
-# ---------------------------------------------------------------------------
-# Filter: throttle "Cycle N complete" on the combined file only
-# ---------------------------------------------------------------------------
-class CycleCompleteThrottleFilter(logging.Filter):
-    """
-    Suppress the ``Cycle N complete`` line unless N is a multiple of ``every``.
-
-    The record is identified via ``extra={"cycle_complete": True,
-    "cycle_number": N}``. Any other record passes through untouched.
-    """
-
-    def __init__(self, every: int) -> None:
-        super().__init__()
-        self.every = max(1, int(every))
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if not getattr(record, "cycle_complete", False):
-            return True
-        cycle = getattr(record, "cycle_number", None)
-        if cycle is None:
-            return True
-        return int(cycle) % self.every == 0
 
 # ---------------------------------------------------------------------------
 # Filter: redact Telegram bot tokens from record.msg
@@ -208,9 +175,9 @@ def configure_logging(
     """
     Install console, combined-file, and per-module-file handlers on root.
 
-    ``cycle_log_every`` controls how often the ``Cycle N complete`` line is
-    written to the COMBINED file. Per-module files and the console always
-    see every cycle. See module docstring for details.
+    ``cycle_log_every`` remains accepted for backwards compatibility with
+    existing startup code, but is intentionally ignored: the combined
+    project log now records every cycle-complete message.
 
     Every handler has both ``SensitiveDataRedactionFilter`` and
     ``RedactingFormatter`` applied, so a secret can never reach any sink.
@@ -228,7 +195,6 @@ def configure_logging(
     )
 
     percent_filter = MegaDownloadPercentFilter()
-    cycle_throttle = CycleCompleteThrottleFilter(every=cycle_log_every)
     redaction_filter = SensitiveDataRedactionFilter()
 
     # Console — every record.
@@ -237,13 +203,13 @@ def configure_logging(
     stream_handler.addFilter(percent_filter)
     stream_handler.addFilter(redaction_filter)
 
-    # Combined project log — cycle-complete throttled to every Nth cycle.
+    # Combined project log — every root-propagating record, in handler order.
+    # FileHandler serializes concurrent emits with its internal lock.
     combined_handler = logging.FileHandler(
-        logs_dir / "mega_archive_service.log", encoding="utf-8"
+        logs_dir / "fastapp_project.log", encoding="utf-8"
     )
     combined_handler.setFormatter(formatter)
     combined_handler.addFilter(percent_filter)
-    combined_handler.addFilter(cycle_throttle)
     combined_handler.addFilter(redaction_filter)
 
     # Per-module log files — every record, unthrottled.
