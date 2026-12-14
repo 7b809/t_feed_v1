@@ -1,6 +1,8 @@
-"""XM-TradeEdgePro REST status and direct-instrument WebSocket API."""
+"""XM-TradeEdgePro REST and single/multi-instrument WebSocket APIs."""
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from typing import Any
 
@@ -10,6 +12,41 @@ from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["xm-tradeedgepro"])
+
+
+class _QueuedSocket:
+    """WebSocket-compatible broadcaster target; one task owns actual socket writes."""
+
+    def __init__(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        self.queue = queue
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        await self.queue.put(payload)
+
+
+def normalize_instruments(raw: Any, maximum: int) -> list[dict[str, str]]:
+    """Validate and de-duplicate client-supplied direct instrument keys."""
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("instruments must be a non-empty array")
+    if len(raw) > maximum:
+        raise ValueError(f"Maximum {maximum} instruments are allowed per connection")
+
+    normalized: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"instruments[{index}] must be an object")
+        key = str(item.get("instrument_key") or "").strip()
+        if not key or "|" not in key or len(key) > 200:
+            raise ValueError(f"instruments[{index}].instrument_key is invalid")
+        if key in seen:
+            continue
+        seen.add(key)
+        symbol = str(item.get("trading_symbol") or "").strip()[:120]
+        normalized.append({"instrument_key": key, "trading_symbol": symbol})
+    if not normalized:
+        raise ValueError("No valid instruments were supplied")
+    return normalized
 
 
 def _service(request: Request):
@@ -32,10 +69,258 @@ def xm_tradeedgepro_latest(request: Request, instrument_key: str) -> dict[str, A
     return snapshot
 
 
+async def _multi_writer(websocket: WebSocket, queue: asyncio.Queue[dict[str, Any]]) -> None:
+    """The only coroutine allowed to write to a multi-feed client socket."""
+    try:
+        while True:
+            payload = await queue.get()
+            await websocket.send_json(payload)
+    except asyncio.CancelledError:
+        raise
+    except WebSocketDisconnect:
+        logger.info("XM-TradeEdgePro multi writer disconnected")
+    except Exception:
+        logger.exception("XM-TradeEdgePro multi writer failed")
+
+
+async def _subscribe_multi_instrument(
+    websocket: WebSocket,
+    service: Any,
+    queued_socket: _QueuedSocket,
+    item: dict[str, str],
+    subscribed: set[str],
+) -> dict[str, Any]:
+    key = item["instrument_key"]
+    if key in subscribed:
+        return {"instrument_key": key, "status": "already_subscribed"}
+    try:
+        result = await service.subscribe(key)
+        channel = result["channel"]
+        # Register before reading the snapshot so subsequent live events are queued.
+        await service.broadcaster.register(channel, queued_socket)
+        subscribed.add(key)
+        snapshot = service.snapshot(key)
+        if snapshot is not None:
+            await queued_socket.send_json({
+                "event": "instrument_snapshot",
+                "instrument_key": key,
+                "trading_symbol": (
+                    snapshot.get("signals", [{}])[0].get("trading_symbol")
+                    if snapshot.get("signals") else item.get("trading_symbol") or None
+                ),
+                "data": snapshot,
+            })
+        else:
+            await queued_socket.send_json({
+                "event": "instrument_snapshot",
+                "instrument_key": key,
+                "trading_symbol": item.get("trading_symbol") or None,
+                "data": {
+                    "event": "snapshot",
+                    "indicator": "xm_tradeedgepro",
+                    "instrument": key,
+                    "data_scope": "today_only",
+                    "signals": [],
+                    "signal_count": 0,
+                },
+            })
+        await queued_socket.send_json({
+            "event": "instrument_ready",
+            "instrument_key": key,
+            "status": "connected",
+            "today_ist_date": result.get("today_ist_date"),
+        })
+        logger.info(
+            "XM-TradeEdgePro multi instrument subscribed client=%s instrument=%s",
+            id(websocket), key,
+        )
+        return {"instrument_key": key, "status": "subscribed"}
+    except XmTradeEdgeProError as exc:
+        logger.warning(
+            "XM-TradeEdgePro multi instrument initialization rejected client=%s instrument=%s error=%s",
+            id(websocket), key, str(exc)[:250],
+        )
+        await queued_socket.send_json({
+            "event": "instrument_error",
+            "instrument_key": key,
+            "status": "failed",
+            "message": str(exc),
+        })
+        return {"instrument_key": key, "status": "failed", "message": str(exc)}
+    except Exception as exc:
+        logger.exception(
+            "XM-TradeEdgePro multi instrument initialization failed client=%s instrument=%s",
+            id(websocket), key,
+        )
+        await queued_socket.send_json({
+            "event": "instrument_error",
+            "instrument_key": key,
+            "status": "failed",
+            "message": "Instrument initialization failed",
+        })
+        return {"instrument_key": key, "status": "failed", "message": str(exc)[:200]}
+
+
+@router.websocket("/ws/xm-tradeedgepro/multi")
+async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
+    """One client socket multiplexing independently managed instrument feeds."""
+    service = websocket.app.state.xm_tradeedgepro_service
+    maximum = service.config.xm_tradeedgepro_max_instruments_per_connection
+    await websocket.accept()
+
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
+    queued_socket = _QueuedSocket(queue)
+    subscribed: set[str] = set()
+    writer = asyncio.create_task(
+        _multi_writer(websocket, queue),
+        name=f"xm-tradeedgepro-multi-writer-{id(websocket)}",
+    )
+
+    async def emit(payload: dict[str, Any]) -> None:
+        await queue.put(payload)
+
+    try:
+        await emit({
+            "event": "connection_ack",
+            "status": "connected",
+            "indicator": "xm_tradeedgepro",
+            "mode": "multi_instrument",
+            "max_instruments": maximum,
+            "message": "Send {action: subscribe, instruments: [...]} to initialize feeds",
+        })
+
+        while True:
+            raw_message = await websocket.receive_text()
+            try:
+                message = json.loads(raw_message)
+            except json.JSONDecodeError:
+                await emit({
+                    "event": "protocol_error",
+                    "message": "WebSocket messages must contain valid JSON",
+                })
+                continue
+
+            if not isinstance(message, dict):
+                await emit({"event": "protocol_error", "message": "Message must be a JSON object"})
+                continue
+
+            action = str(message.get("action") or "").strip().lower()
+            if action == "ping":
+                await emit({"event": "pong"})
+                continue
+
+            if action == "subscribe":
+                try:
+                    items = normalize_instruments(message.get("instruments"), maximum)
+                    new_items = [item for item in items if item["instrument_key"] not in subscribed]
+                    if len(subscribed) + len(new_items) > maximum:
+                        raise ValueError(
+                            f"Subscription would exceed the {maximum}-instrument connection limit"
+                        )
+                except ValueError as exc:
+                    await emit({"event": "subscription_error", "message": str(exc)})
+                    continue
+
+                # Initialize concurrently; each failure is isolated to its instrument.
+                results = await asyncio.gather(
+                    *(
+                        _subscribe_multi_instrument(
+                            websocket, service, queued_socket, item, subscribed
+                        )
+                        for item in new_items
+                    ),
+                    return_exceptions=True,
+                )
+                statuses: list[dict[str, Any]] = []
+                for item, result in zip(new_items, results):
+                    if isinstance(result, BaseException):
+                        logger.exception(
+                            "XM-TradeEdgePro multi subscribe task failed instrument=%s",
+                            item["instrument_key"],
+                            exc_info=(type(result), result, result.__traceback__),
+                        )
+                        statuses.append({
+                            "instrument_key": item["instrument_key"],
+                            "status": "failed",
+                            "message": str(result)[:200],
+                        })
+                    else:
+                        statuses.append(result)
+                await emit({
+                    "event": "subscription_ack",
+                    "requested_count": len(items),
+                    "active_count": len(subscribed),
+                    "results": statuses,
+                })
+                continue
+
+            if action == "unsubscribe":
+                keys = message.get("instrument_keys")
+                if not isinstance(keys, list):
+                    await emit({
+                        "event": "subscription_error",
+                        "message": "instrument_keys must be an array",
+                    })
+                    continue
+                removed: list[str] = []
+                for raw_key in keys:
+                    key = str(raw_key or "").strip()
+                    if key not in subscribed:
+                        continue
+                    channel = service._channel(key)
+                    await service.broadcaster.unregister(channel, queued_socket)
+                    subscribed.discard(key)
+                    await service.unsubscribe(key)
+                    removed.append(key)
+                await emit({
+                    "event": "unsubscription_ack",
+                    "removed": removed,
+                    "active_count": len(subscribed),
+                })
+                continue
+
+            await emit({
+                "event": "protocol_error",
+                "message": "Supported actions: subscribe, unsubscribe, ping",
+            })
+
+    except WebSocketDisconnect:
+        logger.info(
+            "XM-TradeEdgePro multi client disconnected client=%s instruments=%d",
+            id(websocket), len(subscribed),
+        )
+    except Exception:
+        logger.exception(
+            "XM-TradeEdgePro multi WebSocket failed client=%s",
+            id(websocket),
+        )
+        try:
+            await websocket.close(code=1011, reason="XM-TradeEdgePro multi-feed error")
+        except Exception:
+            logger.debug("XM-TradeEdgePro multi socket already closed", exc_info=True)
+    finally:
+        for key in list(subscribed):
+            try:
+                await service.broadcaster.unregister(service._channel(key), queued_socket)
+                await service.unsubscribe(key)
+            except Exception:
+                logger.exception(
+                    "XM-TradeEdgePro multi cleanup failed client=%s instrument=%s",
+                    id(websocket), key,
+                )
+        writer.cancel()
+        try:
+            await writer
+        except asyncio.CancelledError:
+            pass
+        logger.info("XM-TradeEdgePro multi connection cleanup complete client=%s", id(websocket))
+
+
 @router.websocket("/ws/xm-tradeedgepro/{instrument_key:path}")
 async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
     service = websocket.app.state.xm_tradeedgepro_service
     key = instrument_key.strip()
+    channel = service._channel(key)
     await websocket.accept()
     try:
         await websocket.send_json({
@@ -47,7 +332,6 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
             "data_scope": "today_only",
         })
         result = await service.subscribe(key)
-        channel = result["channel"]
         await service.broadcaster.register(channel, websocket)
         snapshot = service.snapshot(key)
         if snapshot is not None:
@@ -62,9 +346,9 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
             "data_scope": "today_only",
         })
         while True:
-            # Clients may send ping/keepalive text; feed events are server-pushed.
             await websocket.receive_text()
     except XmTradeEdgeProError as exc:
+        logger.warning("XM-TradeEdgePro WebSocket rejected instrument=%s error=%s", key, str(exc))
         try:
             await websocket.send_json({
                 "event": "error",
@@ -75,15 +359,18 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
             })
             await websocket.close(code=4404, reason=str(exc)[:120])
         except Exception:
-            pass
+            logger.debug("Unable to send single-feed error response", exc_info=True)
     except WebSocketDisconnect:
-        pass
+        logger.info("XM-TradeEdgePro single client disconnected instrument=%s", key)
     except Exception:
         logger.exception("XM-TradeEdgePro WebSocket failed instrument=%s", key)
         try:
             await websocket.close(code=1011, reason="XM-TradeEdgePro feed error")
         except Exception:
-            pass
+            logger.debug("Single-feed socket already closed", exc_info=True)
     finally:
-        if "channel" in locals():
+        try:
             await service.broadcaster.unregister(channel, websocket)
+            await service.unsubscribe(key)
+        except Exception:
+            logger.exception("XM-TradeEdgePro single-feed cleanup failed instrument=%s", key)
