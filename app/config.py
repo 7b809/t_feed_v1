@@ -214,6 +214,13 @@ class Settings:
         "LEVELS_PROJECT_INFO_DOCUMENT_ID", "pivot_levels"
     )
 
+    # ---------- Job 6: XM-TradeEdgePro ----------
+    xm_tradeedgepro_enabled: bool = _bool("XM_TRADEEDGEPRO_ENABLED", True)
+    xm_tradeedgepro_warmup_days: int = _int("XM_TRADEEDGEPRO_WARMUP_DAYS", 15)
+    xm_tradeedgepro_poll_seconds: int = _int("XM_TRADEEDGEPRO_POLL_SECONDS", 15)
+    xm_tradeedgepro_max_workers: int = _int("XM_TRADEEDGEPRO_MAX_WORKERS", 3)
+    xm_tradeedgepro_fetch_timeout_seconds: float = _float("XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS", 30.0)
+
     # ---------- Logging ----------
     logs_dir: Path = Path(os.getenv("LOGS_DIR", "./logs"))
 
@@ -314,6 +321,16 @@ class Settings:
                 raise ValueError(
                     f"SR_DEFAULT_CONFIGS entry {raw!r} must be '<lookback>/<strength>'"
                 ) from exc
+
+        # Job 6 (XM-TradeEdgePro)
+        if self.xm_tradeedgepro_warmup_days < 1:
+            raise ValueError("XM_TRADEEDGEPRO_WARMUP_DAYS must be >= 1")
+        if self.xm_tradeedgepro_poll_seconds < 5:
+            raise ValueError("XM_TRADEEDGEPRO_POLL_SECONDS must be >= 5")
+        if self.xm_tradeedgepro_max_workers < 1:
+            raise ValueError("XM_TRADEEDGEPRO_MAX_WORKERS must be >= 1")
+        if self.xm_tradeedgepro_fetch_timeout_seconds <= 0:
+            raise ValueError("XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS must be > 0")
 
         if not (0 <= self.levels_compute_hour < 24 and 0 <= self.levels_compute_minute < 60):
             raise ValueError("Invalid LEVELS_COMPUTE_HOUR/MINUTE")
