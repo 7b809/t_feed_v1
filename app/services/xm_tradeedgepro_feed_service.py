@@ -1,0 +1,333 @@
+"""Historical + confirmed live XM-TradeEdgePro signal feed."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import defaultdict
+from datetime import date, datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from app.config import Settings
+from app.services.feed_broadcaster import FeedBroadcaster
+from app.services.instrument_store import InstrumentStore, InstrumentStoreError
+from app.services.upstox_client_service import UpstoxError, UpstoxService
+from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, parse_ts
+from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
+
+logger = logging.getLogger(__name__)
+IST = ZoneInfo("Asia/Kolkata")
+MARKET_STOP = time(15, 45)
+
+
+class XmTradeEdgeProError(RuntimeError):
+    """Raised for invalid instrument requests or feed initialization failures."""
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def _signal_identity(signal: dict[str, Any]) -> tuple[str, str]:
+    return str(signal.get("timestamp_iso")), str(signal.get("signal"))
+
+
+class XmTradeEdgeProFeedService:
+    def __init__(
+        self, config: Settings, broadcaster: FeedBroadcaster,
+        instruments: InstrumentStore, upstox: UpstoxService,
+        state_store: XmTradeEdgeProStateStore,
+    ) -> None:
+        self.config = config
+        self.broadcaster = broadcaster
+        self.instruments = instruments
+        self.upstox = upstox
+        self.state_store = state_store
+        self._runtime: dict[str, dict[str, Any]] = {}
+        self._subscribed: set[str] = set()
+        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._semaphore = asyncio.Semaphore(max(1, config.xm_tradeedgepro_max_workers))
+        self._live_task: asyncio.Task | None = None
+        self._cycle_number = 0
+        self._last_cycle_at: datetime | None = None
+
+    def _metadata(self, instrument_key: str) -> dict[str, Any]:
+        try:
+            meta = self.instruments.get(instrument_key)
+        except InstrumentStoreError as exc:
+            raise XmTradeEdgeProError(str(exc)) from exc
+        if not meta:
+            raise XmTradeEdgeProError(
+                f"Instrument {instrument_key!r} was not found in the instrument catalog"
+            )
+        return meta
+
+    @staticmethod
+    def _merge_candles(*collections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        merged: dict[str, dict[str, Any]] = {}
+        for collection in collections:
+            for candle in collection or []:
+                timestamp = candle.get("timestamp")
+                if timestamp is not None:
+                    # Later collections win: today's intraday candle replaces a
+                    # duplicate historical row if the provider returns one.
+                    merged[str(timestamp)] = candle
+        return sorted(merged.values(), key=lambda item: str(item.get("timestamp")))
+
+    @staticmethod
+    def _confirmed_candles(
+        candles: list[dict[str, Any]], now: datetime,
+    ) -> list[dict[str, Any]]:
+        confirmed: list[dict[str, Any]] = []
+        for candle in candles:
+            timestamp = parse_ts(candle.get("timestamp"))
+            if timestamp is None:
+                continue
+            # Upstox timestamps identify the candle open. Only use a candle
+            # after its complete one-minute interval has elapsed.
+            if timestamp + timedelta(minutes=1) <= now:
+                confirmed.append(candle)
+        return confirmed
+
+    async def _fetch_history(self, instrument_key: str, today: date) -> list[dict]:
+        first_day = today - timedelta(days=self.config.xm_tradeedgepro_warmup_days)
+        last_day = today - timedelta(days=1)
+        if first_day > last_day:
+            return []
+
+        collected: list[dict] = []
+        cursor = first_day
+        while cursor <= last_day:
+            batch_end = min(cursor + timedelta(days=6), last_day)
+            async with self._semaphore:
+                batch = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self.upstox.historical_minutes,
+                        instrument_key,
+                        cursor.isoformat(),
+                        batch_end.isoformat(),
+                        1,
+                    ),
+                    timeout=self.config.xm_tradeedgepro_fetch_timeout_seconds,
+                )
+            collected.extend(batch)
+            logger.info(
+                "XM-TradeEdgePro history fetched instrument=%s range=%s..%s candles=%d",
+                instrument_key, cursor.isoformat(), batch_end.isoformat(), len(batch),
+            )
+            cursor = batch_end + timedelta(days=1)
+        return collected
+
+    async def _fetch_intraday(self, instrument_key: str) -> list[dict]:
+        async with self._semaphore:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self.upstox.intraday_minutes, instrument_key, 1),
+                timeout=self.config.xm_tradeedgepro_fetch_timeout_seconds,
+            )
+
+    async def _build_runtime(self, instrument_key: str, meta: dict[str, Any]) -> dict:
+        now = _now_ist()
+        today = now.date()
+        history = await self._fetch_history(instrument_key, today)
+        intraday = await self._fetch_intraday(instrument_key)
+        candles = self._confirmed_candles(
+            self._merge_candles(history, intraday), now
+        )
+        if not candles:
+            raise XmTradeEdgeProError(
+                f"No completed historical/intraday candles available for {instrument_key}"
+            )
+        signals, state = calculate_tradeedge_signals(
+            candles, instrument_key, meta, today
+        )
+        runtime = {
+            "meta": meta,
+            "history": history,
+            "candles": candles,
+            "signals": signals,
+            "state": state,
+            "today_ist_date": today.isoformat(),
+            "updated_at": now.isoformat(),
+        }
+        self.state_store.save(
+            instrument_key, meta, signals, state, today.isoformat()
+        )
+        logger.info(
+            "XM-TradeEdgePro warmup complete instrument=%s history=%d confirmed=%d "
+            "today_signals=%d last_ts=%s",
+            instrument_key, len(history), len(candles), len(signals), state.get("last_ts"),
+        )
+        return runtime
+
+    async def subscribe(self, instrument_key: str) -> dict[str, Any]:
+        key = (instrument_key or "").strip()
+        if not key or "|" not in key:
+            raise XmTradeEdgeProError("instrument_key must be a direct Upstox key, e.g. NSE_FO|52791")
+        meta = self._metadata(key)
+        async with self._locks[key]:
+            runtime = self._runtime.get(key)
+            today = _now_ist().date().isoformat()
+            if runtime is None or runtime.get("today_ist_date") != today:
+                try:
+                    runtime = await self._build_runtime(key, meta)
+                except (UpstoxError, asyncio.TimeoutError, ValueError) as exc:
+                    logger.exception("XM-TradeEdgePro warmup failed for %s", key)
+                    raise XmTradeEdgeProError(f"Feed warmup failed: {exc}") from exc
+                self._runtime[key] = runtime
+            self._subscribed.add(key)
+
+        if self._live_task is None or self._live_task.done():
+            self._live_task = asyncio.create_task(
+                self._live_loop(), name="xm-tradeedgepro-live-loop"
+            )
+        return {
+            "instrument": key,
+            "status": "subscribed",
+            "channel": self._channel(key),
+            "indicator": "xm_tradeedgepro",
+            "today_ist_date": today,
+        }
+
+    async def unsubscribe(self, instrument_key: str) -> bool:
+        key = (instrument_key or "").strip()
+        self._subscribed.discard(key)
+        self._runtime.pop(key, None)
+        return True
+
+    async def _live_loop(self) -> None:
+        logger.info(
+            "XM-TradeEdgePro live loop started poll=%ss warmup_days=%d",
+            self.config.xm_tradeedgepro_poll_seconds,
+            self.config.xm_tradeedgepro_warmup_days,
+        )
+        try:
+            while True:
+                await asyncio.sleep(self.config.xm_tradeedgepro_poll_seconds)
+                now = _now_ist()
+                # The reference script stops polling at 15:45 IST. The task
+                # remains alive so a new trading day can be picked up.
+                if now.time() >= MARKET_STOP:
+                    continue
+                await self._run_cycle()
+        except asyncio.CancelledError:
+            logger.info("XM-TradeEdgePro live loop cancelled")
+            raise
+
+    async def _run_cycle(self) -> None:
+        keys = sorted(self._subscribed)
+        if not keys:
+            return
+        self._cycle_number += 1
+        self._last_cycle_at = _now_ist()
+        results = await asyncio.gather(
+            *(self._poll_instrument(key) for key in keys),
+            return_exceptions=True,
+        )
+        ok = failed = emitted = 0
+        for key, result in zip(keys, results):
+            if isinstance(result, BaseException):
+                failed += 1
+                logger.warning(
+                    "XM-TradeEdgePro poll failed instrument=%s error=%s",
+                    key, str(result)[:300],
+                )
+                continue
+            ok += 1
+            for payload in result:
+                await self.broadcaster.broadcast(payload, [self._channel(key)])
+                emitted += 1
+        logger.info(
+            "XM-TradeEdgePro cycle=%d instruments=%d ok=%d failed=%d new_signals=%d",
+            self._cycle_number, len(keys), ok, failed, emitted,
+        )
+
+    async def _poll_instrument(self, instrument_key: str) -> list[dict[str, Any]]:
+        async with self._locks[instrument_key]:
+            runtime = self._runtime.get(instrument_key)
+            if runtime is None:
+                return []
+            today = _now_ist().date()
+            if runtime.get("today_ist_date") != today.isoformat():
+                meta = self._metadata(instrument_key)
+                self._runtime[instrument_key] = await self._build_runtime(instrument_key, meta)
+                return []
+
+            intraday = await self._fetch_intraday(instrument_key)
+            now = _now_ist()
+            candles = self._confirmed_candles(
+                self._merge_candles(runtime.get("history", []), intraday), now
+            )
+            if not candles:
+                return []
+            signals, state = calculate_tradeedge_signals(
+                candles, instrument_key, runtime["meta"], today
+            )
+            known = {_signal_identity(item) for item in runtime.get("signals", [])}
+            new_signals = [
+                item for item in signals if _signal_identity(item) not in known
+            ]
+            runtime.update({
+                "candles": candles,
+                "signals": signals,
+                "state": state,
+                "updated_at": now.isoformat(),
+            })
+            self.state_store.save(
+                instrument_key, runtime["meta"], signals, state, today.isoformat()
+            )
+            return [
+                {
+                    "event": "signal",
+                    "indicator": "xm_tradeedgepro",
+                    **signal,
+                }
+                for signal in new_signals
+            ]
+
+    def snapshot(self, instrument_key: str) -> dict[str, Any] | None:
+        runtime = self._runtime.get(instrument_key)
+        if runtime is None:
+            return None
+        today = _now_ist().date().isoformat()
+        if runtime.get("today_ist_date") != today:
+            return None
+        return {
+            "event": "snapshot",
+            "indicator": "xm_tradeedgepro",
+            "instrument": instrument_key,
+            "contract": (
+                "INDEX" if (runtime["meta"].get("strike_type") or "").upper() == "INDEX"
+                else runtime["meta"].get("underlying") or runtime["meta"].get("trading_symbol")
+            ),
+            "expiry": runtime["meta"].get("expiry"),
+            "data_scope": "today_only",
+            "today_ist_date": today,
+            "signal_count": len(runtime.get("signals", [])),
+            "signals": runtime.get("signals", []),
+            "state": runtime.get("state", {}),
+        }
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "enabled": self.config.xm_tradeedgepro_enabled,
+            "subscription_count": len(self._subscribed),
+            "subscriptions": sorted(self._subscribed),
+            "cycle_number": self._cycle_number,
+            "last_cycle_at": self._last_cycle_at.isoformat() if self._last_cycle_at else None,
+            "poll_seconds": self.config.xm_tradeedgepro_poll_seconds,
+            "warmup_days": self.config.xm_tradeedgepro_warmup_days,
+            "channels": self.broadcaster.channel_counts(),
+        }
+
+    @staticmethod
+    def _channel(instrument_key: str) -> str:
+        return f"xm_tradeedgepro:{instrument_key}"
+
+    async def shutdown(self) -> None:
+        if self._live_task is not None and not self._live_task.done():
+            self._live_task.cancel()
+            try:
+                await self._live_task
+            except asyncio.CancelledError:
+                pass
+        self._live_task = None
