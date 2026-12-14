@@ -1,75 +1,118 @@
-"""Tests for the XM-TradeEdgePro batch latest-signal lookup."""
+"""Tests for on-demand XM-TradeEdgePro batch calculations (no runtime cache)."""
+import asyncio
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProFeedService
+from app.config import INDEX_METADATA
+from app.services.xm_tradeedgepro_feed_service import (
+    XmTradeEdgeProError,
+    XmTradeEdgeProFeedService,
+)
 
 IST = ZoneInfo("Asia/Kolkata")
-
-
-def _service_with_runtime(signals, last_ts):
-    service = object.__new__(XmTradeEdgeProFeedService)
-    today = datetime.now(IST).date().isoformat()
-    service._runtime = {
-        "NSE_FO|52800": {
-            "today_ist_date": today,
-            "meta": {"trading_symbol": "NIFTY 25750 CE"},
-            "signals": signals,
-            "state": {"last_ts": last_ts},
-            "updated_at": datetime.now(IST).isoformat(),
-        }
-    }
-    return service
 
 
 def _item(key="NSE_FO|52800", symbol="NIFTY 25750 CE 15 DEC 26"):
     return {"instrument_key": key, "trading_symbol": symbol}
 
 
-def test_batch_returns_latest_signal_when_it_matches_latest_completed_candle():
+def _service(monkeypatch, runtimes):
+    # Deliberately omit _runtime and state_store: batch must calculate from source data.
+    service = object.__new__(XmTradeEdgeProFeedService)
+    monkeypatch.setattr(
+        XmTradeEdgeProFeedService,
+        "_metadata",
+        lambda self, key: {
+            "trading_symbol": key,
+            "underlying": "NIFTY",
+            "strike_type": "CE",
+        },
+    )
+
+    async def build_runtime(self, key, meta):
+        value = runtimes.get(key)
+        if isinstance(value, Exception):
+            raise value
+        return {
+            "meta": meta,
+            "signals": value[0],
+            "state": {"last_ts": value[1]},
+            "updated_at": datetime.now(IST).isoformat(),
+        }
+
+    monkeypatch.setattr(XmTradeEdgeProFeedService, "_build_runtime", build_runtime)
+    return service
+
+
+def test_batch_calculates_latest_signal_without_existing_memory_runtime(monkeypatch):
     timestamp = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
     signal = {"signal": "BUY", "timestamp_iso": timestamp, "entry": 125.5}
-    service = _service_with_runtime([signal], timestamp)
-    result = service.latest_batch([_item()])[0]
+    service = _service(monkeypatch, {"NSE_FO|52800": ([signal], timestamp)})
+
+    result = asyncio.run(service.latest_batch([_item()]))[0]
+
     assert result["status"] == "success"
     assert result["latest_signal"] == signal
     assert result["signal_position"] == "LATEST_SIGNAL"
     assert result["trading_symbol"] == "NIFTY 25750 CE 15 DEC 26"
+    assert not hasattr(service, "_runtime")
+    assert not hasattr(service, "state_store")
 
 
-def test_batch_returns_last_signal_when_latest_candle_has_no_new_signal():
+def test_batch_returns_last_signal_when_latest_candle_has_no_new_signal(monkeypatch):
     latest_candle = datetime.now(IST).replace(second=0, microsecond=0)
     signal_time = (latest_candle - timedelta(minutes=1)).isoformat()
     signal = {"signal": "SELL", "timestamp_iso": signal_time}
-    service = _service_with_runtime([signal], latest_candle.isoformat())
-    result = service.latest_batch([_item()])[0]
+    service = _service(monkeypatch, {"NSE_FO|52800": ([signal], latest_candle.isoformat())})
+
+    result = asyncio.run(service.latest_batch([_item()]))[0]
+
     assert result["latest_signal"] == signal
     assert result["signal_position"] == "LAST_SIGNAL"
 
 
-def test_batch_returns_no_signal_for_initialized_instrument_without_signals():
+def test_batch_returns_no_signal_when_candles_exist_but_no_signal_generated(monkeypatch):
     candle_ts = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
-    service = _service_with_runtime([], candle_ts)
-    result = service.latest_batch([_item()])[0]
+    service = _service(monkeypatch, {"NSE_FO|52800": ([], candle_ts)})
+
+    result = asyncio.run(service.latest_batch([_item()]))[0]
+
     assert result["status"] == "success"
     assert result["latest_signal"] is None
     assert result["signal_position"] == "NO_SIGNAL"
     assert result["signal_count"] == 0
 
 
-def test_batch_marks_missing_runtime_unavailable_without_failing_other_items():
-    candle_ts = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
-    service = _service_with_runtime([], candle_ts)
-    results = service.latest_batch([_item(), _item("NSE_FO|52801", "NIFTY 25750 PE 15 DEC 26")])
-    assert results[0]["status"] == "success"
-    assert results[1]["status"] == "unavailable"
+def test_batch_isolates_unavailable_and_failed_instruments(monkeypatch):
+    service = _service(monkeypatch, {
+        "NSE_FO|52800": ([], datetime.now(IST).isoformat()),
+        "NSE_FO|52801": XmTradeEdgeProError("No completed candles available"),
+        "NSE_FO|52802": RuntimeError("Upstox request failed"),
+    })
+
+    results = asyncio.run(service.latest_batch([
+        _item("NSE_FO|52800"),
+        _item("NSE_FO|52801", "NIFTY 25750 PE 15 DEC 26"),
+        _item("NSE_FO|52802", "NIFTY 25800 CE 15 DEC 26"),
+    ]))
+
+    assert [item["status"] for item in results] == ["success", "unavailable", "error"]
     assert results[1]["signal_position"] == "UNAVAILABLE"
-    assert results[1]["trading_symbol"] == "NIFTY 25750 PE 15 DEC 26"
+    assert results[2]["signal_position"] == "ERROR"
 
 
-def test_batch_uses_supplied_trading_symbol_in_response():
-    candle_ts = datetime.now(IST).replace(second=0, microsecond=0).isoformat()
-    service = _service_with_runtime([], candle_ts)
-    result = service.latest_batch([_item()])[0]
-    assert result["trading_symbol"] == "NIFTY 25750 CE 15 DEC 26"
+def test_metadata_resolves_case_insensitive_canonical_index_key():
+    class EmptyCatalog:
+        def get(self, key):
+            return None
 
+        def all(self):
+            return {}
+
+    service = object.__new__(XmTradeEdgeProFeedService)
+    service.instruments = EmptyCatalog()
+
+    meta = service._metadata("NSE_INDEX|NIFTY 50")
+
+    assert meta == INDEX_METADATA["NSE_INDEX|Nifty 50"]
+    assert meta["strike_type"] == "INDEX"
