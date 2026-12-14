@@ -21,8 +21,15 @@ router = APIRouter(tags=["xm-tradeedgepro"])
 IST = ZoneInfo("Asia/Kolkata")
 
 
+class XmTradeEdgeProInstrument(BaseModel):
+    instrument_key: str
+    trading_symbol: str
+
+
 class XmTradeEdgeProBatchLatestRequest(BaseModel):
-    instrument_keys: list[str]
+    instruments: list[XmTradeEdgeProInstrument] | None = None
+    # Backward compatibility for clients still sending the old key-only payload.
+    instrument_keys: list[str] | None = None
 
 
 
@@ -75,29 +82,49 @@ def xm_tradeedgepro_status(request: Request) -> dict[str, Any]:
 
 @router.post("/api/v1/xm-tradeedgepro/latest/batch")
 def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgeProBatchLatestRequest) -> dict[str, Any]:
-    """Read latest/last current-day signals for one or more instruments."""
+    """Read latest/last current-day signals for detailed instrument descriptors."""
     started = time.perf_counter()
     request_id = f"xm-batch-{uuid.uuid4().hex[:12]}"
     service = _service(request)
-    raw_keys = payload.instrument_keys
-    if not raw_keys:
-        raise HTTPException(status_code=422, detail="instrument_keys must be a non-empty array")
 
-    normalized: list[str] = []
+    if payload.instruments is not None and payload.instrument_keys is not None:
+        raise HTTPException(status_code=422, detail="Send either instruments or instrument_keys, not both")
+
+    normalized: list[dict[str, str]] = []
     seen: set[str] = set()
-    for index, raw_key in enumerate(raw_keys):
-        key = raw_key.strip() if isinstance(raw_key, str) else ""
-        if not key or "|" not in key or len(key) > 200:
-            raise HTTPException(status_code=422, detail=f"instrument_keys[{index}] must be a valid direct instrument key")
-        if key not in seen:
-            seen.add(key)
-            normalized.append(key)
+    if payload.instruments is not None:
+        raw_items = payload.instruments
+        if not raw_items:
+            raise HTTPException(status_code=422, detail="instruments must be a non-empty array")
+        for index, item in enumerate(raw_items):
+            key = item.instrument_key.strip()
+            symbol = item.trading_symbol.strip()
+            if not key or "|" not in key or len(key) > 200:
+                raise HTTPException(status_code=422, detail=f"instruments[{index}].instrument_key is invalid")
+            if not symbol or len(symbol) > 120:
+                raise HTTPException(status_code=422, detail=f"instruments[{index}].trading_symbol must be 1-120 characters")
+            if key not in seen:
+                seen.add(key)
+                normalized.append({"instrument_key": key, "trading_symbol": symbol})
+        requested_count = len(raw_items)
+    else:
+        raw_keys = payload.instrument_keys or []
+        if not raw_keys:
+            raise HTTPException(status_code=422, detail="instruments must be a non-empty array")
+        for index, raw_key in enumerate(raw_keys):
+            key = raw_key.strip() if isinstance(raw_key, str) else ""
+            if not key or "|" not in key or len(key) > 200:
+                raise HTTPException(status_code=422, detail=f"instrument_keys[{index}] must be a valid direct instrument key")
+            if key not in seen:
+                seen.add(key)
+                normalized.append({"instrument_key": key, "trading_symbol": ""})
+        requested_count = len(raw_keys)
 
     maximum = service.config.xm_tradeedgepro_max_batch_size
     if len(normalized) > maximum:
         raise HTTPException(status_code=422, detail=f"Maximum {maximum} unique instruments are allowed per request")
 
-    logger.info("XM-TRADEEDGE-BATCH request_started request_id=%s requested=%d unique=%d", request_id, len(raw_keys), len(normalized))
+    logger.info("XM-TRADEEDGE-BATCH request_started request_id=%s requested=%d unique=%d", request_id, requested_count, len(normalized))
     try:
         results = service.latest_batch(normalized)
         success_count = sum(item.get("status") == "success" for item in results)
@@ -107,9 +134,9 @@ def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgeProBatchL
             "success": True,  # Request completed; per-instrument failures are reported below.
             "indicator": "xm_tradeedgepro",
             "request_id": request_id,
-            "requested_count": len(raw_keys),
+            "requested_count": requested_count,
             "unique_count": len(normalized),
-            "duplicate_count": len(raw_keys) - len(normalized),
+            "duplicate_count": requested_count - len(normalized),
             "success_count": success_count,
             "failed_count": failed_count,
             "generated_at": datetime.now(IST).isoformat(),
