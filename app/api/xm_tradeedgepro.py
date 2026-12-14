@@ -153,17 +153,23 @@ async def _subscribe_multi_instrument(
             "XM-TradeEdgePro multi instrument initialization failed client=%s instrument=%s",
             id(websocket), key,
         )
+        if key in subscribed:
+            try:
+                await service.broadcaster.unregister(service._channel(key), queued_socket)
+            except Exception:
+                logger.exception("XM-TradeEdgePro failed to unregister partially initialized instrument=%s", key)
+            subscribed.discard(key)
+        if acquired:
+            try:
+                await service.unsubscribe(key)
+            except Exception:
+                logger.exception("XM-TradeEdgePro failed to release partially initialized instrument=%s", key)
         await queued_socket.send_json({
             "event": "instrument_error",
             "instrument_key": key,
             "status": "failed",
             "message": "Instrument initialization failed",
         })
-        if acquired:
-            try:
-                await service.unsubscribe(key)
-            except Exception:
-                logger.exception("XM-TradeEdgePro failed to release partially initialized instrument=%s", key)
         return {"instrument_key": key, "status": "failed", "message": str(exc)[:200]}
 
 
