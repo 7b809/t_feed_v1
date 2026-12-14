@@ -4,7 +4,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
+import uuid
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
@@ -12,6 +18,13 @@ from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["xm-tradeedgepro"])
+IST = ZoneInfo("Asia/Kolkata")
+
+
+class XmTradeEdgeProBatchLatestRequest(BaseModel):
+    instrument_keys: list[str]
+
+
 
 
 class _QueuedSocket:
@@ -59,6 +72,57 @@ def _service(request: Request):
 def xm_tradeedgepro_status(request: Request) -> dict[str, Any]:
     return _service(request).status()
 
+
+@router.post("/api/v1/xm-tradeedgepro/latest/batch")
+def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgeProBatchLatestRequest) -> dict[str, Any]:
+    """Read latest/last current-day signals for one or more instruments."""
+    started = time.perf_counter()
+    request_id = f"xm-batch-{uuid.uuid4().hex[:12]}"
+    service = _service(request)
+    raw_keys = payload.instrument_keys
+    if not raw_keys:
+        raise HTTPException(status_code=422, detail="instrument_keys must be a non-empty array")
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for index, raw_key in enumerate(raw_keys):
+        key = raw_key.strip() if isinstance(raw_key, str) else ""
+        if not key or "|" not in key or len(key) > 200:
+            raise HTTPException(status_code=422, detail=f"instrument_keys[{index}] must be a valid direct instrument key")
+        if key not in seen:
+            seen.add(key)
+            normalized.append(key)
+
+    maximum = service.config.xm_tradeedgepro_max_batch_size
+    if len(normalized) > maximum:
+        raise HTTPException(status_code=422, detail=f"Maximum {maximum} unique instruments are allowed per request")
+
+    logger.info("XM-TRADEEDGE-BATCH request_started request_id=%s requested=%d unique=%d", request_id, len(raw_keys), len(normalized))
+    try:
+        results = service.latest_batch(normalized)
+        success_count = sum(item.get("status") == "success" for item in results)
+        failed_count = len(results) - success_count
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        response = {
+            "success": failed_count == 0,
+            "indicator": "xm_tradeedgepro",
+            "request_id": request_id,
+            "requested_count": len(raw_keys),
+            "unique_count": len(normalized),
+            "duplicate_count": len(raw_keys) - len(normalized),
+            "success_count": success_count,
+            "failed_count": failed_count,
+            "generated_at": datetime.now(IST).isoformat(),
+            "data_scope": "today_only",
+            "results": results,
+        }
+        logger.info("XM-TRADEEDGE-BATCH request_completed request_id=%s success=%d failed=%d duration_ms=%.2f", request_id, success_count, failed_count, elapsed_ms)
+        return response
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("XM-TRADEEDGE-BATCH request_failed request_id=%s", request_id)
+        raise HTTPException(status_code=500, detail={"message": "Unable to retrieve XM-TradeEdgePro batch data", "request_id": request_id})
 
 @router.get("/api/v1/xm-tradeedgepro/{instrument_key:path}/latest")
 def xm_tradeedgepro_latest(request: Request, instrument_key: str) -> dict[str, Any]:
