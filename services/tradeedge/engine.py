@@ -223,10 +223,59 @@ class TradeEdgeEngine:
         }
 
     def trading_day(self, day):
+        """Require the NSE index and NFO derivatives venues to be open.
+
+        Upstox returns exchange-specific closures. A holiday affecting an
+        unrelated venue (for example MCX only) must not suppress this engine.
+        Unknown/error calendar responses fail closed.
+        """
         key = day.isoformat()
         if key not in self.day_cache:
             try:
-                self.day_cache[key] = bool(config.market_session_is_trading_day(day))
+                day_names = {
+                    "mon": 0, "tue": 1, "wed": 2, "thu": 3,
+                    "fri": 4, "sat": 5, "sun": 6,
+                }
+                configured = getattr(config, "MARKET_SESSION_DAYS", "mon,tue,wed,thu,fri")
+                allowed = {
+                    day_names[item.strip()[:3].lower()]
+                    for item in str(configured).split(",")
+                    if item.strip()[:3].lower() in day_names
+                } or {0, 1, 2, 3, 4}
+                if day.weekday() not in allowed:
+                    self.day_cache[key] = False
+                else:
+                    from services.market_holiday_service import market_holiday_service
+                    payload = market_holiday_service.get_holiday(key)
+                    if payload.get("status") == "error":
+                        logger.error(
+                            "[tradeedge] exchange calendar unavailable date=%s; keeping engine closed",
+                            key,
+                        )
+                        self.day_cache[key] = False
+                    else:
+                        relevant_closure = False
+                        unknown_closure = False
+                        for item in payload.get("holidays") or []:
+                            if not isinstance(item, dict):
+                                unknown_closure = True
+                                break
+                            closed = {
+                                str(exchange).strip().upper()
+                                for exchange in (item.get("closed_exchanges") or [])
+                            }
+                            if not closed:
+                                unknown_closure = True
+                                break
+                            if closed.intersection({"NSE", "NFO"}):
+                                relevant_closure = True
+                                break
+                        self.day_cache[key] = not relevant_closure and not unknown_closure
+                        if relevant_closure or unknown_closure:
+                            logger.info(
+                                "[tradeedge] NSE/NFO trading holiday date=%s; engine remains inactive",
+                                key,
+                            )
             except Exception:
                 logger.exception("[tradeedge] exchange calendar failed date=%s", key)
                 self.day_cache[key] = False
