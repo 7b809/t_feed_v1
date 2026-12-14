@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import html
-import queue
 import threading
 import time
 import uuid
@@ -16,9 +15,7 @@ from pymongo.errors import DuplicateKeyError
 from core import config
 from core.logger import get_logger
 from services.tradeedge.indicator_calculator import calculate_series
-from services.tradeedge.strategy import (
-    MinuteCandleBuilder, TradeLifecycle, detect_signal, parse_time,
-)
+from services.tradeedge.strategy import TradeLifecycle, detect_signal, parse_time
 
 logger = get_logger(__file__)
 
@@ -184,8 +181,6 @@ class TradeEdgeEngine:
         raw_tag = str(self.instrument_meta.get("trading_symbol") or self.instrument.split("|")[-1])
         self.instrument_tag = "".join(ch if ch.isalnum() else "_" for ch in raw_tag).strip("_")[:48] or "TRADEEDGE"
         self.repo = TradeEdgeRepository(self.instrument)
-        self.builder = MinuteCandleBuilder()
-        self.queue = queue.Queue(maxsize=5000)
         self.bars = deque(maxlen=10000)
         self.lifecycle = TradeLifecycle(instrument_tag=self.instrument_tag)
         self.latest = {}
@@ -200,6 +195,10 @@ class TradeEdgeEngine:
         self.worker = None
         self.lock = threading.RLock()
         self.last_renewal = 0.0
+        self.last_poll_at = None
+        self.poll_interval_seconds = max(
+            5, int(getattr(config, "TRADEEDGE_POLL_INTERVAL_SECONDS", 10))
+        )
         self.day_cache = {}
 
     def status(self):
@@ -209,7 +208,9 @@ class TradeEdgeEngine:
                 "instrument_key": self.instrument, "trading_symbol": self.instrument_meta.get("trading_symbol"),
                 "role": "INDEX" if self.instrument == getattr(config, "TRADEEDGE_INSTRUMENT_KEY", "NSE_INDEX|Nifty 50") else "OPTION",
                 "timeframe": "1m",
-                "signal_mode": "bar_close", "recovery_mode": "rebuild",
+                "signal_mode": "completed_rest_candle", "data_mode": "upstox_v3_intraday_poll",
+                "poll_interval_seconds": self.poll_interval_seconds,
+                "last_poll_at": self.last_poll_at, "recovery_mode": "rebuild",
                 "bars_loaded": len(self.bars), "last_candle": self.last_timestamp,
                 "last_error": self.last_error}
 
@@ -327,15 +328,13 @@ class TradeEdgeEngine:
                     return False
                 self.lease_acquired = True
                 count = self.rebuild_history()
-                self.builder.reset()
                 self.stop_event.clear()
-                self.worker = threading.Thread(target=self.run, name="xm-tradeedge-worker", daemon=True)
-                self.worker.start()
-                from services.live_feed_service import live_feed_service
-                live_feed_service.add_feed_listener(self.on_feed)
-                self.listener_added = True
                 self.ready = True
                 self.status_value = "running"
+                self.worker = threading.Thread(
+                    target=self.run, name="xm-tradeedge-candle-poller", daemon=True
+                )
+                self.worker.start()
                 self.started_at = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
                 logger.info("[tradeedge] started instrument=%s candles=%d last=%s",
                             self.instrument, count, self.last_timestamp)
@@ -354,32 +353,61 @@ class TradeEdgeEngine:
                 self.repo.close()
                 return False
 
-    def on_feed(self, instrument_key, feed, current_ts=None):
-        if not self.ready or instrument_key != self.instrument:
-            return
-        try:
-            from services.live_feed_service import live_feed_service
-            tick = live_feed_service._extract_tick(feed) or {}
-            snapshot = tick.get("candle_1m") or {}
-            stamp = next((snapshot.get(k) for k in ("timestamp", "start_time", "ts", "time")
-                          if snapshot.get(k) is not None), None) or tick.get("ltt") or current_ts
-            if stamp is None:
-                return
-            self.queue.put_nowait((stamp, tick.get("ltp"), snapshot.get("volume"), snapshot))
-        except queue.Full:
-            logger.error("[tradeedge] input queue full; tick dropped")
-        except Exception:
-            logger.exception("[tradeedge] live feed callback failed")
+    def poll_completed_candles(self):
+        """Fetch today's 1m candles and process only fully closed intervals."""
+        from services.tradeedge.market_data import fetch_tradeedge_intraday_candles
+
+        now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
+        candles = fetch_tradeedge_intraday_candles(self.instrument)
+        self.last_poll_at = now.isoformat()
+        completed = 0
+
+        for bar in candles:
+            dt = parse_time(bar.get("timestamp"))
+            if dt is None:
+                continue
+            dt = dt.astimezone(now.tzinfo).replace(second=0, microsecond=0)
+            # Upstox timestamps identify the candle's opening minute. Do not
+            # process it until its full 60-second interval has elapsed.
+            if dt + timedelta(minutes=1) > now:
+                continue
+            if not self.in_session(dt):
+                continue
+            stamp = dt.isoformat()
+            if self.last_timestamp and stamp <= self.last_timestamp:
+                continue
+            normalized = {
+                "timestamp": stamp,
+                "open": float(bar["open"]),
+                "high": float(bar["high"]),
+                "low": float(bar["low"]),
+                "close": float(bar["close"]),
+                "volume": float(bar.get("volume") or 0),
+            }
+            self.process_bar(normalized)
+            completed += 1
+
+        if completed:
+            logger.info(
+                "[tradeedge] completed candles processed instrument=%s count=%d last=%s",
+                self.instrument, completed, self.last_timestamp,
+            )
+        return completed
 
     def run(self):
+        logger.info(
+            "[tradeedge] intraday polling worker started instrument=%s interval_seconds=%d",
+            self.instrument, self.poll_interval_seconds,
+        )
         while not self.stop_event.is_set():
+            cycle_started = time.monotonic()
             try:
-                item = self.queue.get(timeout=1)
-                self.consume(*item)
-            except queue.Empty:
-                pass
-            except Exception:
-                logger.exception("[tradeedge] live processing error")
+                self.poll_completed_candles()
+                self.last_error = None
+            except Exception as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                logger.exception("[tradeedge] intraday candle poll failed instrument=%s", self.instrument)
+
             try:
                 self.dispatch_alerts()
                 if time.monotonic() - self.last_renewal >= 15:
@@ -387,25 +415,17 @@ class TradeEdgeEngine:
                         self.ready = False
                         self.status_value = "lease_lost"
                         self.stop_event.set()
-                        logger.error("[tradeedge] lease lost; processing stopped")
+                        logger.error("[tradeedge] lease lost; polling stopped instrument=%s", self.instrument)
                     self.last_renewal = time.monotonic()
             except Exception:
-                logger.exception("[tradeedge] worker maintenance error")
+                logger.exception("[tradeedge] polling worker maintenance failed")
                 self.ready = False
                 self.status_value = "error"
                 self.stop_event.set()
-        logger.info("[tradeedge] worker stopped")
 
-    def consume(self, stamp, ltp, volume, snapshot):
-        bar = self.builder.update(stamp, ltp, volume, snapshot)
-        if not bar:
-            return
-        dt = parse_time(bar["timestamp"])
-        if dt is None or not self.in_session(dt):
-            return
-        if self.last_timestamp and bar["timestamp"] <= self.last_timestamp:
-            return
-        self.process_bar(bar)
+            elapsed = time.monotonic() - cycle_started
+            self.stop_event.wait(max(0.0, self.poll_interval_seconds - elapsed))
+        logger.info("[tradeedge] intraday polling worker stopped instrument=%s", self.instrument)
 
     def process_bar(self, bar):
         with self.lock:
@@ -488,19 +508,8 @@ class TradeEdgeEngine:
         if not self.ready:
             return {"status": "not_ready", "detail": self.status_value}
         try:
-            from services.live_feed_service import live_feed_service
-            live_feed_service.remove_feed_listener(self.on_feed)
-            self.listener_added = False
-            while not self.queue.empty():
-                try:
-                    self.queue.get_nowait()
-                except queue.Empty:
-                    break
             with self.lock:
                 count = self.rebuild_history()
-                self.builder.reset()
-            live_feed_service.add_feed_listener(self.on_feed)
-            self.listener_added = True
             return {"status": "ok", "bars": count, "last_candle": self.last_timestamp}
         except Exception as exc:
             logger.exception("[tradeedge] manual rebuild failed")
@@ -510,13 +519,6 @@ class TradeEdgeEngine:
     def stop(self):
         self.ready = False
         self.stop_event.set()
-        try:
-            from services.live_feed_service import live_feed_service
-            if self.listener_added:
-                live_feed_service.remove_feed_listener(self.on_feed)
-                self.listener_added = False
-        except Exception:
-            logger.exception("[tradeedge] listener cleanup failed")
         if self.worker and self.worker.is_alive():
             self.worker.join(timeout=10)
         worker_alive = bool(self.worker and self.worker.is_alive())
