@@ -161,6 +161,8 @@ class XmTradeEdgeProFeedService:
 
     async def subscribe(self, instrument_key: str) -> dict[str, Any]:
         key = (instrument_key or "").strip()
+        if not self.config.xm_tradeedgepro_enabled:
+            raise XmTradeEdgeProError("XM-TradeEdgePro is disabled (XM_TRADEEDGEPRO_ENABLED=false)")
         if not key or "|" not in key:
             raise XmTradeEdgeProError("instrument_key must be a direct Upstox key, e.g. NSE_FO|52791")
         meta = self._metadata(key)
