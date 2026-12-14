@@ -224,10 +224,43 @@ def _run_index_option_instruments(skill: SkillMeta, context: str, args) -> int:
     )
 
 
+def _run_index_option_expiries(skill: SkillMeta, context: str, args) -> int:
+    """Run the read-only expiry-list skill and emit schema-validated JSON."""
+    if skill.access != "read-only":
+        print("[BLOCKED] index-option-expiries must be read-only.", file=sys.stderr)
+        return 2
+    if skill.execution != "direct-python" or not skill.script or not skill.result_schema:
+        print("[ERROR] index-option-expiries is missing its direct-Python handler metadata.", file=sys.stderr)
+        return 2
+    if not getattr(args, "index", None):
+        print("[ERROR] --index is required (for example: --index NIFTY).", file=sys.stderr)
+        return 2
+    if context.strip() or getattr(args, "script_args_json", None):
+        print("[ERROR] This skill accepts only --index; do not supply positional context or --script-args-json.", file=sys.stderr)
+        return 2
+    if any(getattr(args, field, None) is not None for field in ("expiry", "window", "strike_range")) or getattr(args, "final_decision", False):
+        print("[ERROR] --expiry, --window, --range and --final-decision are not supported by index-option-expiries.", file=sys.stderr)
+        return 2
+    try:
+        script = _safe_skill_file(skill, skill.script)
+        schema_path = _safe_skill_file(skill, skill.result_schema)
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    return run_python_json(
+        script, schema, env_path=args.env_file, skill_name=skill.name,
+        access_level=skill.access, script_args=["--index", args.index],
+        write_authorized=False,
+    )
+
+
 def run_skill(skill: SkillMeta, context: str, args) -> int:
     requested_name = getattr(args, "skill_name", "").strip().casefold()
     if skill.name.casefold() == "index-option-instruments" or requested_name == "index-option-instruments":
         return _run_index_option_instruments(skill, context, args)
+    if skill.name.casefold() == "index-option-expiries" or requested_name == "index-option-expiries":
+        return _run_index_option_expiries(skill, context, args)
     if skill.name.casefold() == "option-analysis" or requested_name in {"option-analysis", "upstox-option-chain-analysis"}:
         from algoai.cli.auto_router import OptionChainRequest
         request = OptionChainRequest(
