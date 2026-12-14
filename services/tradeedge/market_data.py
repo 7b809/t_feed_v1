@@ -48,13 +48,17 @@ def _extract_candles(response: Any) -> list[Any]:
     status = str(payload.get("status") or "").lower()
     if status and status not in {"success", "ok"}:
         raise RuntimeError(f"Upstox candle API returned status={status}")
+
     data = payload.get("data")
+    if isinstance(data, list):
+        return data
+    if not isinstance(data, dict) and data is not None:
+        data = _as_mapping(data)
     if isinstance(data, dict):
         candles = data.get("candles")
         if isinstance(candles, list):
             return candles
-    elif isinstance(data, list):
-        return data
+
     candles = payload.get("candles")
     return candles if isinstance(candles, list) else []
 
