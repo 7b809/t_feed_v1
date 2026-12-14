@@ -80,20 +80,17 @@ def _response_data(payload: dict[str, Any], endpoint: str) -> dict[str, Any]:
     return data
 
 
-def _find_quote(data: dict[str, Any], instrument_key: str) -> dict[str, Any] | None:
+def _find_quote(data: dict[str, Any], instrument_key: str) -> Any | None:
     for item in data.values():
-        if not isinstance(item, dict):
-            continue
-        token = item.get("instrument_token") or item.get("instrument_key")
+        token = _field(item, "instrument_token") or _field(item, "instrument_key")
         if token == instrument_key:
             return item
     # Upstox response object keys commonly replace the instrument-key pipe with a colon.
     normalized = instrument_key.replace("|", ":")
     item = data.get(normalized)
-    if isinstance(item, dict):
+    if item is not None:
         return item
-    item = data.get(instrument_key)
-    return item if isinstance(item, dict) else None
+    return data.get(instrument_key)
 
 
 def _field(value: Any, name: str):
@@ -125,8 +122,69 @@ def select_latest_intraday_candle(candles: list[Any]) -> tuple[str, float]:
     return timestamp_text, close
 
 
-def fetch_latest_intraday_candle(instrument_key: str, token: str) -> tuple[str, float]:
-    """Fetch today's one-minute candles using Upstox History V3 and select the latest close."""
+def _parse_ohlc_timestamp(value: Any) -> datetime | None:
+    """Parse Upstox OHLC timestamps (epoch milliseconds or ISO-8601) into IST."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, (int, float)) or str(value).strip().isdigit():
+            return datetime.fromtimestamp(float(value) / 1000, tz=IST)
+        parsed = datetime.fromisoformat(str(value))
+        return parsed.replace(tzinfo=IST) if parsed.tzinfo is None else parsed.astimezone(IST)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def select_latest_market_quote_ohlc(data: dict[str, Any], instrument_key: str) -> tuple[str, float]:
+    """Select the newest valid one-minute live/previous OHLC candle for the index."""
+    quote = _find_quote(data, instrument_key)
+    if quote is None:
+        raise ValueError(f"Upstox OHLC quote response did not contain '{instrument_key}'.")
+    valid: list[tuple[datetime, float]] = []
+    for field_name in ("live_ohlc", "prev_ohlc"):
+        candle = _field(quote, field_name)
+        if candle is None:
+            continue
+        timestamp = _parse_ohlc_timestamp(_field(candle, "ts"))
+        close = _number(_field(candle, "close"))
+        if timestamp is not None and close is not None and close > 0:
+            valid.append((timestamp, float(close)))
+    if not valid:
+        raise ValueError(
+            f"Upstox I1 OHLC response contained no valid live_ohlc or prev_ohlc candle for '{instrument_key}'."
+        )
+    timestamp, close = max(valid, key=lambda item: item[0])
+    return timestamp.isoformat(), close
+
+
+def fetch_latest_ohlc_candle(instrument_key: str, token: str) -> tuple[str, float]:
+    """Fallback: fetch the latest one-minute candle from Market Quote V3 (I1)."""
+    try:
+        import upstox_client
+    except ImportError as exc:
+        raise RuntimeError(
+            "The upstox-python SDK is required for Market Quote V3 OHLC fallback."
+        ) from exc
+
+    configuration = upstox_client.Configuration()
+    configuration.access_token = token
+    api_client = upstox_client.ApiClient(configuration)
+    api = upstox_client.MarketQuoteV3Api(api_client)
+    try:
+        response = api.get_market_quote_ohlc("I1", instrument_key=instrument_key)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Upstox Market Quote V3 I1 OHLC fallback failed for '{instrument_key}': {str(exc)[:300]}"
+        ) from exc
+    data = _field(response, "data")
+    if not isinstance(data, dict):
+        raise ValueError("Upstox Market Quote V3 I1 response did not contain quote data.")
+    return select_latest_market_quote_ohlc(data, instrument_key)
+
+
+def fetch_latest_intraday_candle(instrument_key: str, token: str) -> tuple[str, float, str]:
+    """Prefer History V3 intraday candles; fall back to Market Quote V3 one-minute OHLC."""
+    primary_error = None
     try:
         import upstox_client
     except ImportError as exc:
@@ -137,20 +195,26 @@ def fetch_latest_intraday_candle(instrument_key: str, token: str) -> tuple[str, 
     configuration = upstox_client.Configuration()
     configuration.access_token = token
     api_client = upstox_client.ApiClient(configuration)
-    api = upstox_client.HistoryV3Api(api_client)
+    history_api = upstox_client.HistoryV3Api(api_client)
     try:
-        response = api.get_intra_day_candle_data(instrument_key, "minutes", "1")
+        response = history_api.get_intra_day_candle_data(instrument_key, "minutes", "1")
+        data = _field(response, "data")
+        candles = _field(data, "candles")
+        if candles:
+            timestamp, close = select_latest_intraday_candle(candles)
+            return timestamp, close, "upstox_v3_intraday_1m_close"
+        primary_error = "History V3 returned no candles (expected outside the current trading day/session)."
     except Exception as exc:
+        primary_error = f"History V3 request failed: {str(exc)[:250]}"
+
+    try:
+        timestamp, close = fetch_latest_ohlc_candle(instrument_key, token)
+        return timestamp, close, "upstox_v3_market_quote_ohlc_I1"
+    except Exception as fallback_exc:
         raise RuntimeError(
-            f"Upstox intraday candle request failed for '{instrument_key}': {str(exc)[:300]}"
-        ) from exc
-    data = _field(response, "data")
-    candles = _field(data, "candles")
-    if not candles:
-        raise ValueError(
-            f"Upstox intraday candle response contained no candles for '{instrument_key}'."
-        )
-    return select_latest_intraday_candle(candles)
+            f"No usable one-minute candle for '{instrument_key}'. "
+            f"History V3: {primary_error} Market Quote V3 I1 fallback: {str(fallback_exc)[:250]}"
+        ) from fallback_exc
 
 
 def fetch_option_contracts(
@@ -319,6 +383,7 @@ def build_response(
     greek_errors: list[str] | None = None,
     generated_at: datetime | None = None,
     spot_candle_timestamp: str | None = None,
+    spot_source: str = "upstox_v3_intraday_1m_close",
 ) -> dict[str, Any]:
     generated_at = generated_at or datetime.now(IST)
     trade_date = generated_at.astimezone(IST).date()
@@ -401,7 +466,7 @@ def build_response(
             "underlying_instrument_key": underlying_key,
             "underlying_trading_symbol": config["trading_symbol"],
             "spot_ltp": _number(spot_ltp),
-            "spot_source": "upstox_v3_intraday_1m_close",
+            "spot_source": spot_source,
             "spot_candle_timestamp": spot_candle_timestamp,
             "expiry": expiry,
             "range_points": _number(range_points),
@@ -466,7 +531,7 @@ def main() -> int:
         if not token:
             raise RuntimeError("UPSTOX_ACCESS_TOKEN was not provided by the AlgoAI token manager.")
 
-        spot_candle_timestamp, spot = fetch_latest_intraday_candle(
+        spot_candle_timestamp, spot, spot_source = fetch_latest_intraday_candle(
             config["instrument_key"], token
         )
         contracts = fetch_option_contracts(config["instrument_key"], token, expiry_selector)
@@ -485,6 +550,7 @@ def main() -> int:
             index_name, config, spot, expiry, range_points, options,
             quotes, greek_data, quote_errors, greek_errors,
             spot_candle_timestamp=spot_candle_timestamp,
+            spot_source=spot_source,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
         return 0
