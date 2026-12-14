@@ -250,7 +250,17 @@ class LiveFeedArchiveService:
                 logger.exception("[feed-archive] option selection failed: %s", slug)
                 results.append({"underlying": slug, "status": "error",
                                 "error": f"{type(exc).__name__}: {exc}"})
-        status = "ok" if results and all(x["status"] == "ok" for x in results) else "partial"
+        if results and all(x.get("status") == "ok" for x in results):
+            status = "ok"
+        elif results and all(x.get("status") == "waiting_for_ltp" for x in results):
+            status = "waiting_for_feed"
+            logger.info(
+                "[feed-archive] waiting for first underlying LTP; "
+                "option selection will retry in %ds",
+                OPTION_CHAIN_RETRY_SECONDS,
+            )
+        else:
+            status = "partial"
         with self._lock:
             self._selected_day = today if status == "ok" else None
             self._last_status = {"status": status, "date": today, "results": results}
@@ -260,7 +270,15 @@ class LiveFeedArchiveService:
         key = item["instrument_key"]
         ltp = live_feed_service.get_latest_ltp(key)
         if ltp is None:
-            raise RuntimeError(f"No live LTP available for {key}; retry scheduled")
+            # The shared WebSocket can be connected before its first valid
+            # index tick arrives. This is an expected startup/readiness state,
+            # not an option-selection exception. Returning this status keeps
+            # the daily selector eligible for its configured retry.
+            return {
+                "underlying": slug,
+                "status": "waiting_for_ltp",
+                "reason": "waiting_for_first_live_tick",
+            }
         radius = float(item["strike_range_points"])
         expiries = option_contracts_service.list_expiries(
             underlying_key=key, force_refresh=True
