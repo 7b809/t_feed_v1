@@ -24,7 +24,7 @@ def _synthetic_candles(start: datetime, count: int, offset: int = 0):
     return candles
 
 
-def test_tradeedge_signals_keep_reference_payload_fields_and_today_scope():
+def test_tradeedge_signals_keep_reference_payload_fields_across_sessions():
     today = date(2026, 12, 14)
     yesterday_start = datetime(2026, 12, 13, 9, 15, tzinfo=IST)
     today_start = datetime(2026, 12, 14, 9, 15, tzinfo=IST)
@@ -47,8 +47,12 @@ def test_tradeedge_signals_keep_reference_payload_fields_and_today_scope():
 
     assert signals
     assert all(item["instrument"] == "NSE_FO|52791" for item in signals)
-    assert all(item["timestamp_iso"].startswith("2026-12-14") for item in signals)
+    assert any(item["timestamp_iso"].startswith("2026-12-13") for item in signals)
+    assert any(item["timestamp_iso"].startswith("2026-12-14") for item in signals)
     assert [item["signal_no"] for item in signals] == list(range(1, len(signals) + 1))
+    assert state["today_signal_count"] == sum(
+        item["timestamp_iso"].startswith("2026-12-14") for item in signals
+    )
     required = {
         "instrument", "contract", "expiry", "signal", "side", "trade_id",
         "signal_no", "time", "timestamp_iso", "price", "entry", "initial_sl",
