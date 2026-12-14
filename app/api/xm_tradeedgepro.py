@@ -85,7 +85,7 @@ def xm_tradeedgepro_status(request: Request) -> dict[str, Any]:
 
 @router.post("/api/v1/xm-tradeedgepro/latest/batch")
 async def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgeProBatchLatestRequest) -> dict[str, Any]:
-    """Read latest/last current-day signals for detailed instrument descriptors."""
+    """Read the latest signal across available candle history for instrument descriptors."""
     started = time.perf_counter()
     request_id = f"xm-batch-{uuid.uuid4().hex[:12]}"
     service = _service(request)
@@ -179,7 +179,7 @@ async def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgePro
                 "success_count": success_count,
                 "failed_count": failed_count,
                 "generated_at": datetime.now(IST).isoformat(),
-                "data_scope": "today_only",
+                "data_scope": "available_history",
                 "results": combined_results,
             }
             logger.info(
@@ -253,7 +253,7 @@ async def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgePro
             "success_count": success_count,
             "failed_count": failed_count,
             "generated_at": datetime.now(IST).isoformat(),
-            "data_scope": "today_only",
+            "data_scope": "available_history",
             "results": results,
         }
         logger.info("XM-TRADEEDGE-BATCH request_completed request_id=%s success=%d failed=%d duration_ms=%.2f", request_id, success_count, failed_count, elapsed_ms)
