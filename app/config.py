@@ -222,6 +222,9 @@ class Settings:
     xm_tradeedgepro_max_instruments_per_connection: int = _int("XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION", 50)
     xm_tradeedgepro_max_batch_size: int = _int("XM_TRADEEDGEPRO_MAX_BATCH_SIZE", 100)
     xm_tradeedgepro_fetch_timeout_seconds: float = _float("XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS", 30.0)
+    xm_tradeedgepro_option_cli_executable: str = os.getenv("XM_TRADEEDGEPRO_OPTION_CLI_EXECUTABLE", "algoai").strip()
+    xm_tradeedgepro_option_cli_cwd: str = os.getenv("XM_TRADEEDGEPRO_OPTION_CLI_CWD", "").strip()
+    xm_tradeedgepro_option_cli_timeout_seconds: float = _float("XM_TRADEEDGEPRO_OPTION_CLI_TIMEOUT_SECONDS", 60.0)
 
     # ---------- Logging ----------
     logs_dir: Path = Path(os.getenv("LOGS_DIR", "./logs"))
@@ -337,6 +340,8 @@ class Settings:
             raise ValueError("XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION must be >= 1")
         if self.xm_tradeedgepro_fetch_timeout_seconds <= 0:
             raise ValueError("XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS must be > 0")
+        if self.xm_tradeedgepro_option_cli_timeout_seconds <= 0:
+            raise ValueError("XM_TRADEEDGEPRO_OPTION_CLI_TIMEOUT_SECONDS must be > 0")
 
         if not (0 <= self.levels_compute_hour < 24 and 0 <= self.levels_compute_minute < 60):
             raise ValueError("Invalid LEVELS_COMPUTE_HOUR/MINUTE")
