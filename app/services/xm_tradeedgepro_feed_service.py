@@ -162,8 +162,9 @@ class XmTradeEdgeProFeedService:
         }
         logger.info(
             "XM-TradeEdgePro warmup complete instrument=%s history=%d confirmed=%d "
-            "today_signals=%d last_ts=%s",
-            instrument_key, len(history), len(candles), len(signals), state.get("last_ts"),
+            "total_signals=%d today_signals=%d last_ts=%s",
+            instrument_key, len(history), len(candles), len(signals),
+            state.get("today_signal_count", 0), state.get("last_ts"),
         )
         return runtime
 
@@ -298,6 +299,8 @@ class XmTradeEdgeProFeedService:
                         **signal,
                     }
                     for signal in refreshed.get("signals", [])
+                    if parse_ts(signal.get("timestamp_iso")) is not None
+                    and parse_ts(signal.get("timestamp_iso")).date() == today
                 ]
 
             intraday = await self._fetch_intraday(instrument_key)
@@ -312,7 +315,10 @@ class XmTradeEdgeProFeedService:
             )
             known = {_signal_identity(item) for item in runtime.get("signals", [])}
             new_signals = [
-                item for item in signals if _signal_identity(item) not in known
+                item for item in signals
+                if _signal_identity(item) not in known
+                and parse_ts(item.get("timestamp_iso")) is not None
+                and parse_ts(item.get("timestamp_iso")).date() == today
             ]
             runtime.update({
                 "candles": candles,
@@ -336,6 +342,11 @@ class XmTradeEdgeProFeedService:
         today = _now_ist().date().isoformat()
         if runtime.get("today_ist_date") != today:
             return None
+        today_signals = [
+            signal for signal in runtime.get("signals", [])
+            if parse_ts(signal.get("timestamp_iso")) is not None
+            and parse_ts(signal.get("timestamp_iso")).date().isoformat() == today
+        ]
         return {
             "event": "snapshot",
             "indicator": "xm_tradeedgepro",
@@ -347,8 +358,9 @@ class XmTradeEdgeProFeedService:
             "expiry": runtime["meta"].get("expiry"),
             "data_scope": "today_only",
             "today_ist_date": today,
-            "signal_count": len(runtime.get("signals", [])),
-            "signals": runtime.get("signals", []),
+            "signal_count": len(today_signals),
+            "today_signal_count": len(today_signals),
+            "signals": today_signals,
             "state": runtime.get("state", {}),
         }
 
@@ -370,19 +382,33 @@ class XmTradeEdgeProFeedService:
                 for signal in (runtime.get("signals") or [])
             ]
             state = runtime.get("state") or {}
-            last_signal = signals[-1] if signals else None
+            today = _now_ist().date()
+            today_signals = [
+                signal for signal in signals
+                if parse_ts(signal.get("timestamp_iso")) is not None
+                and parse_ts(signal.get("timestamp_iso")).date() == today
+            ]
+            last_signal = max(
+                signals,
+                key=lambda signal: parse_ts(signal.get("timestamp_iso")) or datetime.min.replace(tzinfo=IST),
+                default=None,
+            )
             last_completed = state.get("last_ts")
+            signal_ts = parse_ts(last_signal.get("timestamp_iso")) if last_signal else None
+            completed_ts = parse_ts(last_completed)
             if last_signal is None:
                 position = "NO_SIGNAL"
+            elif signal_ts is not None and completed_ts is not None and signal_ts == completed_ts:
+                position = "LATEST_SIGNAL"
             else:
-                signal_ts = parse_ts(last_signal.get("timestamp_iso"))
-                completed_ts = parse_ts(last_completed)
-                position = (
-                    "LATEST_SIGNAL"
-                    if signal_ts is not None and completed_ts is not None
-                    and signal_ts == completed_ts
-                    else "LAST_SIGNAL"
-                )
+                position = "LAST_SIGNAL"
+            signal_date = signal_ts.date().isoformat() if signal_ts is not None else None
+            if last_signal is None:
+                message = "No signal found in available candle history"
+            elif not today_signals:
+                message = "No new signal today; showing the last available signal"
+            else:
+                message = None
             return {
                 "instrument_key": key,
                 "trading_symbol": requested_symbol or meta.get("trading_symbol"),
@@ -390,9 +416,11 @@ class XmTradeEdgeProFeedService:
                 "latest_signal": last_signal,
                 "signal_position": position,
                 "signal_count": len(signals),
+                "today_signal_count": len(today_signals),
+                "signal_date": signal_date,
                 "last_completed_candle_at": last_completed,
                 "updated_at": runtime.get("updated_at"),
-                "message": "No signal generated today" if last_signal is None else None,
+                "message": message,
             }
         except XmTradeEdgeProError as exc:
             return {
@@ -402,6 +430,8 @@ class XmTradeEdgeProFeedService:
                 "latest_signal": None,
                 "signal_position": "UNAVAILABLE",
                 "signal_count": 0,
+                "today_signal_count": 0,
+                "signal_date": None,
                 "message": str(exc),
             }
         except Exception as exc:
@@ -413,6 +443,8 @@ class XmTradeEdgeProFeedService:
                 "latest_signal": None,
                 "signal_position": "ERROR",
                 "signal_count": 0,
+                "today_signal_count": 0,
+                "signal_date": None,
                 "message": str(exc)[:300] or type(exc).__name__,
             }
 
