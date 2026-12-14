@@ -537,11 +537,11 @@ class TradeEdgeEngine:
 
 
 class MultiInstrumentTradeEdgeEngine:
-    """Coordinates one index engine and its first-candle-selected CE/PE engines.
+    """Coordinates independent REST-polled index and CE/PE candle engines.
 
     Option contracts are selected once per IST trading day and persisted.
-    Every contract owns a separate worker, candle builder, strategy lifecycle
-    and Mongo lease. No order execution is performed.
+    Every contract owns a separate polling worker, strategy lifecycle and
+    Mongo lease. No order execution is performed.
     """
     def __init__(self):
         self.index_engine = TradeEdgeEngine()
@@ -615,10 +615,6 @@ class MultiInstrumentTradeEdgeEngine:
                 f"{side} engine could not start for {key}: {engine.status_value} "
                 f"({engine.last_error or 'history warm-up or lease unavailable'})"
             )
-        from services.live_feed_service import live_feed_service
-        if not live_feed_service.subscribe_instrument(key):
-            engine.stop()
-            raise RuntimeError(f"Live feed subscription failed for {side} {key}")
         self.option_engines[key] = engine
         logger.info(
             "[tradeedge] option engine running side=%s symbol=%s key=%s bars=%d",
@@ -729,7 +725,9 @@ class MultiInstrumentTradeEdgeEngine:
             "status": self.status_value if self.index_engine.ready else index_status["status"],
             "ready": bool(index_status.get("ready") and self.selection and len(options) == 2 and all(x.get("ready") for x in options)),
             "timeframe": "1m",
-            "signal_mode": "bar_close",
+            "signal_mode": "completed_rest_candle",
+            "data_mode": "upstox_v3_intraday_poll",
+            "poll_interval_seconds": self.index_engine.poll_interval_seconds,
             "recovery_mode": "rebuild",
             "index": index_status,
             "option_selection": self.selection,
