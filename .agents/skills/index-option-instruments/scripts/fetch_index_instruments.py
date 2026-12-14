@@ -204,10 +204,22 @@ def main() -> int:
 
     try:
         config_map = load_index_config()
-        index_name = args.index.strip().upper()
-        if index_name not in config_map:
-            raise ValueError(f"Unsupported index '{index_name}'. Supported: {', '.join(sorted(config_map))}.")
-        config = config_map[index_name]
+        requested_index = args.index.strip()
+        index_name = requested_index.upper()
+        if index_name in config_map:
+            config = config_map[index_name]
+        else:
+            matched = next(
+                ((name, item) for name, item in config_map.items()
+                 if str(item.get("instrument_key", "")).casefold() == requested_index.casefold()),
+                None,
+            )
+            if matched is None:
+                raise ValueError(
+                    f"Unsupported index '{requested_index}'. Use a configured index name "
+                    f"or instrument key: {', '.join(sorted(config_map))}."
+                )
+            index_name, config = matched
         range_points = args.range_points if args.range_points is not None else float(config["range_points"])
         if range_points <= 0:
             raise ValueError("--range must be greater than zero.")

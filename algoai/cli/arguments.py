@@ -56,8 +56,8 @@ def parse_subcommand_args(argv: List[str]) -> argparse.Namespace:
     if command == "run":
         parser = argparse.ArgumentParser(prog="algoai run", allow_abbrev=False)
         _add_run_options(parser)
-        parser.add_argument("--index", choices=["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"],
-                            default=None, help="Underlying index for an index instrument skill.")
+        parser.add_argument("--index", default=None,
+                            help="Underlying index name or configured Upstox instrument key.")
         parser.add_argument("--expiry", default=None,
                             help="Expiry selector: nearest, current_week, next_week, far_week, current_month, next_month, far_month, or YYYY-MM-DD.")
         parser.add_argument("--window", type=int, default=None,
