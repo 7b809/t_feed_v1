@@ -245,6 +245,8 @@ class Settings:
         for name in ("max_archive_size_mb", "max_extracted_size_mb", "max_archive_files"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name.upper()} must be greater than zero")
+        if self.xm_tradeedgepro_max_batch_size < 1:
+            raise ValueError("XM_TRADEEDGEPRO_MAX_BATCH_SIZE must be >= 1")
         if self.schedule_hour not in range(24) or self.schedule_minute not in range(60):
             raise ValueError("Invalid schedule hour/minute")
         if self.ema_fast_period <= 1 or self.ema_slow_period <= self.ema_fast_period:
