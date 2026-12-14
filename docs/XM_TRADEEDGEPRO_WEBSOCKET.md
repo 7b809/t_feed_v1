@@ -111,10 +111,55 @@ XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION=50
 
 The default is 50. Duplicate keys in one request are de-duplicated. The server validates each direct Upstox key against its instrument catalog; the submitted trading symbol is client context only and is not used as authoritative metadata.
 
+## Batch latest-signal REST API
+
+Read the most recent signal object for one or more instruments without opening a
+WebSocket or creating new subscriptions:
+
+```http
+POST /api/v1/xm-tradeedgepro/latest/batch
+Content-Type: application/json
+```
+
+Request:
+
+```json
+{
+  "instrument_keys": ["NSE_FO|52800", "NSE_FO|52801"]
+}
+```
+
+The response includes one result per unique instrument. `latest_signal` contains
+the most recently generated signal today, even when the latest completed candle did
+not generate a new signal. `signal_position` describes its relationship to the
+latest completed candle:
+
+- `LATEST_SIGNAL`: signal timestamp equals the latest completed candle timestamp.
+- `LAST_SIGNAL`: most recent signal is from an earlier completed candle.
+- `NO_SIGNAL`: current-day data exists, but no signal has been generated today.
+- `UNAVAILABLE`: no initialized runtime exists for the current IST date.
+
+The original calculator signal object is returned unchanged, including `timestamp_iso`,
+`entry`, `initial_sl`, `tp1`, `tp2`, and `tp3`. Each result also includes
+`last_completed_candle_at`, `signal_count`, and `updated_at`.
+
+This endpoint is read-only: it does not subscribe instruments, fetch candles, or
+start a feed. Duplicate keys are de-duplicated. Invalid keys and requests exceeding
+the configured unique-instrument limit return HTTP 422. Missing current-day runtimes
+are represented as instrument-level `unavailable` results so other results remain
+available.
+
+Configure the maximum unique instrument count with:
+
+```dotenv
+XM_TRADEEDGEPRO_MAX_BATCH_SIZE=100
+```
+
 ## REST endpoints
 
 - `GET /api/v1/xm-tradeedgepro/status` — service and active instrument status.
 - `GET /api/v1/xm-tradeedgepro/{instrument_key}/latest` — latest today's snapshot for one instrument.
+- `POST /api/v1/xm-tradeedgepro/latest/batch` — latest/last signal objects for multiple instruments.
 
 ## Calculation and data rules
 
