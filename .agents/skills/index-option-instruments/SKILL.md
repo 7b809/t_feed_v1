@@ -35,19 +35,19 @@ Supported expiry selectors are `nearest` (default), `current_week`, `next_week`,
 
 ## Data retrieval stages
 
-1. **Resolve underlying and expiry:** read the configured index mapping, fetch the latest one-minute intraday candle through Upstox `HistoryV3Api`, use that candle's close as spot, and resolve one valid future expiry.
+1. **Resolve underlying and expiry:** read the configured index mapping and first fetch the latest one-minute intraday candle through Upstox `HistoryV3Api`. If History V3 returns no candles (commonly after midnight before the next trading session) or fails, fall back to Upstox `MarketQuoteV3Api.get_market_quote_ohlc("I1", instrument_key=...)`. Use the newest valid `live_ohlc`/`prev_ohlc` close as spot, then resolve one valid future expiry.
 2. **Identify valid instruments:** use the existing actual-contract filtering logic. Only CE/PE contracts for the configured underlying and selected expiry, with strikes inside the inclusive `spot ± range_points` boundaries, are retained. The underlying index is appended last.
-3. **Fetch market data:** use the newest valid one-minute intraday candle (maximum candle timestamp, close at candle index 4) as the underlying spot for strike-range filtering. Upstox returns candles newest-first, so selection is timestamp-based rather than relying on array position. Then request full market quotes from Upstox V3 in batches of up to 500 instruments. Fetch option Greeks from Upstox V3 in batches of up to 50 option instruments. No synthetic Greeks or derived option values are generated.
+3. **Fetch market data:** use the newest valid one-minute candle as the underlying spot for strike-range filtering. History V3 candles use their timestamp and close at candle index 4. The fallback Market Quote V3 OHLC request uses interval `I1` (one minute), selects the newer valid `live_ohlc` or `prev_ohlc` by its `ts` timestamp, and uses its `close`. Then request full market quotes from Upstox V3 in batches of up to 500 instruments. Fetch option Greeks from Upstox V3 in batches of up to 50 option instruments. No synthetic Greeks or derived option values are generated.
 4. **Build and validate:** emit metadata, enriched instrument records, and data-quality details. Quote/Greeks failures do not remove otherwise valid instrument identifiers; unavailable values are `null`.
 
 ## Output fields
 
-- `metadata`: index identity, live spot, selected expiry, range boundaries, session start (09:15 Asia/Kolkata), `end_time` from the latest valid one-minute candle timestamp for the underlying main index, generation timestamp, and total instrument count.
+- `metadata`: index identity, live spot, selected expiry, range boundaries, session start (09:15 Asia/Kolkata), `end_time` from the latest valid one-minute candle timestamp for the underlying main index, candle source (`upstox_v3_intraday_1m_close` or `upstox_v3_market_quote_ohlc_I1`), generation timestamp, and total instrument count.
 - Option `instruments`: instrument key, trading symbol, CE/PE type, strike, expiry, LTP, OI, volume, previous close, and provider Greeks (delta, gamma, theta, vega, IV).
 - Underlying `instruments` record (last): index identity, LTP, volume, previous close, OHLC, and percentage change from previous close. Non-applicable OI/Greeks/strike/expiry fields are `null`.
 - `data_quality`: complete/partial/error status, failed batch counts, missing quote/Greeks instrument keys, and concise provider errors.
 
-The provider's IV value is preserved as returned; it is not rescaled or recalculated. Percentage change is calculated only from provider LTP and previous close. `start_time` is the regular session start (09:15 Asia/Kolkata). `end_time` is the timestamp of the newest valid one-minute candle fetched for the configured underlying index (the main index), not the fixed 15:30 session close, the system clock, or an option-contract candle. `generated_at` remains the actual response-generation time.
+The provider's IV value is preserved as returned; it is not rescaled or recalculated. Percentage change is calculated only from provider LTP and previous close. `start_time` is the regular session start (09:15 Asia/Kolkata). `end_time` is the timestamp of the newest valid one-minute candle fetched for the configured underlying index (the main index), not the fixed 15:30 session close, the system clock, or an option-contract candle. `spot_source` identifies whether the primary History V3 endpoint or the Market Quote V3 `I1` fallback supplied that candle. `generated_at` remains the actual response-generation time.
 
 ## Index mapping and defaults
 
@@ -60,7 +60,7 @@ The mapping, default ranges, and reference strike intervals live in `config/inde
 - Never places, modifies, cancels, or submits orders.
 - Never calculates PCR, OI metrics, option-chain analysis, or trading signals.
 - Never prints or persists the access token.
-- Underlying/contract resolution failures return an error object and a non-zero exit. Market-data failures are partial results that preserve instrument identifiers.
+- Underlying/contract resolution failures return a schema-valid error object and a non-zero exit. Market-data failures are partial results that preserve instrument identifiers.
 
 ## Standalone diagnostic invocation
 
