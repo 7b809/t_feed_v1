@@ -190,7 +190,6 @@ class TradeEdgeEngine:
         self.last_timestamp = None
         self.started_at = None
         self.lease_acquired = False
-        self.listener_added = False
         self.stop_event = threading.Event()
         self.worker = None
         self.lock = threading.RLock()
