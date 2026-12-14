@@ -104,7 +104,7 @@ def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgeProBatchL
         failed_count = len(results) - success_count
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         response = {
-            "success": failed_count == 0,
+            "success": True,  # Request completed; per-instrument failures are reported below.
             "indicator": "xm_tradeedgepro",
             "request_id": request_id,
             "requested_count": len(raw_keys),
