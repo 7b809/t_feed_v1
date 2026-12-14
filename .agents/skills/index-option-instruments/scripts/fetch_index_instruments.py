@@ -1,11 +1,11 @@
-"""List valid index and option instruments around the live underlying spot."""
+"""Return index option instruments with provider-sourced market quotes and Greeks."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -15,6 +15,8 @@ import requests
 API_BASE = "https://api.upstox.com"
 IST = ZoneInfo("Asia/Kolkata")
 TIMEOUT = (5, 25)
+QUOTE_BATCH_SIZE = 500
+GREEKS_BATCH_SIZE = 50
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "index_mapping.json"
 
 
@@ -28,15 +30,13 @@ def load_index_config() -> dict[str, dict[str, Any]]:
 def parse_expiry(value: Any) -> date | None:
     if not isinstance(value, str) or not value.strip():
         return None
-    raw = value.strip()
     try:
-        return date.fromisoformat(raw[:10])
+        return date.fromisoformat(value.strip()[:10])
     except ValueError:
         return None
 
 
 def select_nearest_expiry(contracts: list[dict[str, Any]], today: date | None = None) -> str:
-    """Return the earliest non-expired contract expiry in the supplied set."""
     today = today or datetime.now(IST).date()
     expiries = {
         expiry.isoformat()
@@ -73,25 +73,44 @@ def _request_json(path: str, token: str, params: dict[str, str]) -> dict[str, An
     return payload
 
 
+def _response_data(payload: dict[str, Any], endpoint: str) -> dict[str, Any]:
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise ValueError(f"Upstox {endpoint} response did not contain quote data.")
+    return data
+
+
+def _find_quote(data: dict[str, Any], instrument_key: str) -> dict[str, Any] | None:
+    for item in data.values():
+        if not isinstance(item, dict):
+            continue
+        token = item.get("instrument_token") or item.get("instrument_key")
+        if token == instrument_key:
+            return item
+    # Upstox response object keys commonly replace the instrument-key pipe with a colon.
+    normalized = instrument_key.replace("|", ":")
+    item = data.get(normalized)
+    if isinstance(item, dict):
+        return item
+    item = data.get(instrument_key)
+    return item if isinstance(item, dict) else None
+
+
 def fetch_spot_ltp(instrument_key: str, token: str) -> float:
     payload = _request_json(
         "/v3/market-quote/ltp", token, {"instrument_key": instrument_key}
     )
-    data = payload.get("data")
-    if not isinstance(data, dict) or not data:
-        raise ValueError("Upstox LTP response did not contain quote data.")
-    quote = data.get(instrument_key)
-    if not isinstance(quote, dict):
-        # The endpoint returns a single requested instrument; tolerate key normalization.
-        quote = next((item for item in data.values() if isinstance(item, dict)), None)
-    if not isinstance(quote, dict):
-        raise ValueError("Could not locate the requested underlying quote in the LTP response.")
+    data = _response_data(payload, "LTP")
+    quote = _find_quote(data, instrument_key)
+    if quote is None and len(data) == 1:
+        candidate = next(iter(data.values()))
+        quote = candidate if isinstance(candidate, dict) else None
     try:
-        ltp = float(quote["last_price"])
+        ltp = float(quote["last_price"]) if quote else 0.0
     except (KeyError, TypeError, ValueError):
-        raise ValueError("Underlying LTP is missing or invalid in the Upstox response.") from None
+        ltp = 0.0
     if ltp <= 0:
-        raise ValueError("Underlying LTP must be positive.")
+        raise ValueError("Underlying LTP is missing or invalid in the Upstox response.")
     return ltp
 
 
@@ -112,9 +131,7 @@ def resolve_expiry(
     contracts: list[dict[str, Any]], selector: str | None, today: date | None = None
 ) -> str:
     today = today or datetime.now(IST).date()
-    if selector and selector.casefold() not in {"nearest"}:
-        # An explicit date must match exactly. API aliases are resolved to the
-        # earliest future expiry in the returned family.
+    if selector and selector.casefold() != "nearest":
         requested_date = parse_expiry(selector)
         if requested_date is not None:
             matching = [
@@ -158,46 +175,217 @@ def filter_contracts(
         selected[key] = {
             "instrument_key": key,
             "trading_symbol": str(trading_symbol),
-            "_strike": strike,
+            "instrument_type": option_type,
+            "strike_price": strike,
+            "expiry": expiry,
             "_type_order": 0 if option_type == "CE" else 1,
         }
     return sorted(
         selected.values(),
-        key=lambda row: (row["_strike"], row["_type_order"], row["instrument_key"]),
+        key=lambda row: (row["strike_price"], row["_type_order"], row["instrument_key"]),
     )
 
 
-def build_instrument_list(
+def _chunks(values: list[str], size: int):
+    for offset in range(0, len(values), size):
+        yield values[offset:offset + size]
+
+
+def fetch_full_quotes(
+    instrument_keys: list[str], token: str
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Fetch V3 full quotes in provider-supported batches of at most 500."""
+    quotes: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    for batch_number, batch in enumerate(_chunks(instrument_keys, QUOTE_BATCH_SIZE), start=1):
+        try:
+            payload = _request_json(
+                "/v3/market-quote/quotes", token, {"instrument_key": ",".join(batch)}
+            )
+            data = _response_data(payload, "full-market-quote")
+            for key in batch:
+                quote = _find_quote(data, key)
+                if quote is not None:
+                    quotes[key] = quote
+        except (requests.exceptions.RequestException, RuntimeError, ValueError) as exc:
+            errors.append(f"quotes batch {batch_number}: {str(exc)[:300]}")
+    return quotes, errors
+
+
+def fetch_option_greeks(
+    instrument_keys: list[str], token: str
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Fetch V3 option Greeks in provider-supported batches of at most 50."""
+    greeks: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    for batch_number, batch in enumerate(_chunks(instrument_keys, GREEKS_BATCH_SIZE), start=1):
+        try:
+            payload = _request_json(
+                "/v3/market-quote/option-greek", token, {"instrument_key": ",".join(batch)}
+            )
+            data = _response_data(payload, "option-greek")
+            for key in batch:
+                item = _find_quote(data, key)
+                if item is not None:
+                    greeks[key] = item
+        except (requests.exceptions.RequestException, RuntimeError, ValueError) as exc:
+            errors.append(f"Greeks batch {batch_number}: {str(exc)[:300]}")
+    return greeks, errors
+
+
+def _number(value: Any) -> float | int | None:
+    if value is None:
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not (result == result and abs(result) != float("inf")):
+        return None
+    return int(result) if result.is_integer() else result
+
+
+def _quote_value(quote: dict[str, Any] | None, greek: dict[str, Any] | None, *keys: str):
+    for source in (quote, greek):
+        if not isinstance(source, dict):
+            continue
+        for key in keys:
+            value = _number(source.get(key))
+            if value is not None:
+                return value
+    return None
+
+
+def _greek_fields(data: dict[str, Any] | None) -> dict[str, float | int | None]:
+    data = data or {}
+    return {
+        "delta": _number(data.get("delta")),
+        "gamma": _number(data.get("gamma")),
+        "theta": _number(data.get("theta")),
+        "vega": _number(data.get("vega")),
+        "iv": _number(data.get("iv")),
+    }
+
+
+def build_response(
     index_name: str,
     config: dict[str, Any],
-    spot: float,
-    contracts: list[dict[str, Any]],
-    expiry_selector: str | None,
+    spot_ltp: float,
+    expiry: str,
     range_points: float,
-    today: date | None = None,
-) -> list[dict[str, str]]:
-    expiry = resolve_expiry(contracts, expiry_selector, today=today)
-    lower = spot - range_points
-    upper = spot + range_points
-    options = filter_contracts(
-        contracts, config["instrument_key"], expiry, lower, upper
-    )
-    result = [
-        {"instrument_key": item["instrument_key"], "trading_symbol": item["trading_symbol"]}
-        for item in options
-    ]
-    result.append({
-        "instrument_key": config["instrument_key"],
+    options: list[dict[str, Any]],
+    quotes: dict[str, dict[str, Any]],
+    greeks: dict[str, dict[str, Any]],
+    quote_errors: list[str] | None = None,
+    greek_errors: list[str] | None = None,
+    generated_at: datetime | None = None,
+) -> dict[str, Any]:
+    generated_at = generated_at or datetime.now(IST)
+    trade_date = generated_at.astimezone(IST).date()
+    underlying_key = config["instrument_key"]
+    lower = spot_ltp - range_points
+    upper = spot_ltp + range_points
+    all_keys = [item["instrument_key"] for item in options] + [underlying_key]
+    quote_errors = quote_errors or []
+    greek_errors = greek_errors or []
+
+    instruments: list[dict[str, Any]] = []
+    missing_quotes: list[str] = []
+    missing_greeks: list[str] = []
+
+    for item in options:
+        key = item["instrument_key"]
+        quote = quotes.get(key)
+        greek = greeks.get(key)
+        if quote is None:
+            missing_quotes.append(key)
+        if greek is None:
+            missing_greeks.append(key)
+        previous_close = _quote_value(quote, greek, "prev_close_price", "cp")
+        instruments.append({
+            "instrument_key": key,
+            "trading_symbol": item["trading_symbol"],
+            "instrument_type": item["instrument_type"],
+            "strike_price": item["strike_price"],
+            "expiry": item["expiry"],
+            "ltp": _quote_value(quote, greek, "last_price"),
+            "oi": _quote_value(quote, greek, "oi"),
+            "volume": _quote_value(quote, greek, "volume"),
+            "previous_close": previous_close,
+            "greeks": _greek_fields(greek),
+        })
+
+    index_quote = quotes.get(underlying_key)
+    if index_quote is None:
+        missing_quotes.append(underlying_key)
+    index_ltp = _quote_value(index_quote, None, "last_price")
+    if index_ltp is None:
+        index_ltp = _number(spot_ltp)
+    index_previous_close = _quote_value(index_quote, None, "prev_close_price", "cp")
+    ohlc = index_quote.get("ohlc") if isinstance(index_quote, dict) else None
+    ohlc = ohlc if isinstance(ohlc, dict) else {}
+    percent_change = None
+    if index_ltp is not None and index_previous_close not in (None, 0):
+        percent_change = round((float(index_ltp) - float(index_previous_close)) / float(index_previous_close) * 100, 4)
+
+    instruments.append({
+        "instrument_key": underlying_key,
         "trading_symbol": config["trading_symbol"],
+        "instrument_type": "INDEX",
+        "strike_price": None,
+        "expiry": None,
+        "ltp": index_ltp,
+        "oi": None,
+        "volume": _quote_value(index_quote, None, "volume"),
+        "previous_close": index_previous_close,
+        "greeks": None,
+        "ohlc": {
+            "open": _number(ohlc.get("open")),
+            "high": _number(ohlc.get("high")),
+            "low": _number(ohlc.get("low")),
+            "close": _number(ohlc.get("close")),
+        },
+        "percent_change": percent_change,
     })
-    return result
+
+    session_start = datetime.combine(trade_date, time(9, 15), tzinfo=IST)
+    session_end = datetime.combine(trade_date, time(15, 30), tzinfo=IST)
+    failed_batches = len(quote_errors) + len(greek_errors)
+    missing_data = bool(missing_quotes or missing_greeks)
+    status = "partial" if failed_batches or missing_data else "complete"
+
+    return {
+        "metadata": {
+            "index": index_name,
+            "underlying_instrument_key": underlying_key,
+            "underlying_trading_symbol": config["trading_symbol"],
+            "spot_ltp": _number(spot_ltp),
+            "expiry": expiry,
+            "range_points": _number(range_points),
+            "lower_strike": _number(lower),
+            "upper_strike": _number(upper),
+            "start_time": session_start.isoformat(),
+            "end_time": session_end.isoformat(),
+            "generated_at": generated_at.astimezone(IST).isoformat(),
+            "total_instruments": len(instruments),
+        },
+        "instruments": instruments,
+        "data_quality": {
+            "status": status,
+            "quote_failed_batches": len(quote_errors),
+            "greeks_failed_batches": len(greek_errors),
+            "missing_quote_instruments": sorted(set(missing_quotes)),
+            "missing_greeks_instruments": sorted(set(missing_greeks)),
+            "errors": quote_errors + greek_errors,
+        },
+    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Return valid index and CE/PE option instrument identifiers around live spot."
+        description="Return index option instruments with live market quotes and provider Greeks."
     )
-    parser.add_argument("--index", required=True, help="Index name: NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY or SENSEX.")
+    parser.add_argument("--index", required=True, help="Index name or configured Upstox instrument key.")
     parser.add_argument("--expiry", default=None, help="nearest (default), an Upstox expiry alias, or YYYY-MM-DD.")
     parser.add_argument("--range", dest="range_points", type=float, default=None, help="Spot range in points; overrides configured default.")
     args = parser.parse_args()
@@ -220,6 +408,7 @@ def main() -> int:
                     f"or instrument key: {', '.join(sorted(config_map))}."
                 )
             index_name, config = matched
+
         range_points = args.range_points if args.range_points is not None else float(config["range_points"])
         if range_points <= 0:
             raise ValueError("--range must be greater than zero.")
@@ -233,17 +422,39 @@ def main() -> int:
         token = os.getenv("UPSTOX_ACCESS_TOKEN", "").strip()
         if not token:
             raise RuntimeError("UPSTOX_ACCESS_TOKEN was not provided by the AlgoAI token manager.")
+
         spot = fetch_spot_ltp(config["instrument_key"], token)
-        contracts = fetch_option_contracts(
-            config["instrument_key"], token, expiry_selector
+        contracts = fetch_option_contracts(config["instrument_key"], token, expiry_selector)
+        expiry = resolve_expiry(contracts, expiry_selector)
+        options = filter_contracts(
+            contracts, config["instrument_key"], expiry,
+            spot - range_points, spot + range_points,
         )
-        result = build_instrument_list(
-            index_name, config, spot, contracts, expiry_selector, range_points
+
+        instrument_keys = [item["instrument_key"] for item in options] + [config["instrument_key"]]
+        quotes, quote_errors = fetch_full_quotes(instrument_keys, token)
+        greek_data, greek_errors = fetch_option_greeks(
+            [item["instrument_key"] for item in options], token
+        )
+        result = build_response(
+            index_name, config, spot, expiry, range_points, options,
+            quotes, greek_data, quote_errors, greek_errors,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
         return 0
     except (requests.exceptions.RequestException, RuntimeError, ValueError, KeyError, OSError, json.JSONDecodeError) as exc:
-        print("[]")
+        print(json.dumps({
+            "metadata": {},
+            "instruments": [],
+            "data_quality": {
+                "status": "error",
+                "quote_failed_batches": 0,
+                "greeks_failed_batches": 0,
+                "missing_quote_instruments": [],
+                "missing_greeks_instruments": [],
+                "errors": [str(exc)[:300]],
+            },
+        }, indent=2, ensure_ascii=False))
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
 

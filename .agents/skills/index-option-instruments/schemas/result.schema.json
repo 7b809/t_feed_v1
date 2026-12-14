@@ -1,22 +1,89 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "IndexOptionInstruments",
-  "type": "array",
-  "items": {
-    "type": "object",
-    "required": [
-      "instrument_key",
-      "trading_symbol"
-    ],
-    "additionalProperties": false,
-    "properties": {
-      "instrument_key": {
-        "type": "string",
-        "minLength": 1
-      },
-      "trading_symbol": {
-        "type": "string",
-        "minLength": 1
+  "title": "IndexOptionInstrumentsWithMarketData",
+  "type": "object",
+  "required": ["metadata", "instruments", "data_quality"],
+  "additionalProperties": false,
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "required": ["index", "underlying_instrument_key", "underlying_trading_symbol", "spot_ltp", "expiry", "range_points", "lower_strike", "upper_strike", "start_time", "end_time", "generated_at", "total_instruments"],
+      "additionalProperties": false,
+      "properties": {
+        "index": {"type": "string"},
+        "underlying_instrument_key": {"type": "string"},
+        "underlying_trading_symbol": {"type": "string"},
+        "spot_ltp": {"type": "number"},
+        "expiry": {"type": "string", "format": "date"},
+        "range_points": {"type": "number"},
+        "lower_strike": {"type": "number"},
+        "upper_strike": {"type": "number"},
+        "start_time": {"type": "string", "format": "date-time"},
+        "end_time": {"type": "string", "format": "date-time"},
+        "generated_at": {"type": "string", "format": "date-time"},
+        "total_instruments": {"type": "integer", "minimum": 1}
+      }
+    },
+    "instruments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["instrument_key", "trading_symbol", "instrument_type", "strike_price", "expiry", "ltp", "oi", "volume", "previous_close", "greeks"],
+        "additionalProperties": false,
+        "properties": {
+          "instrument_key": {"type": "string", "minLength": 1},
+          "trading_symbol": {"type": "string", "minLength": 1},
+          "instrument_type": {"enum": ["CE", "PE", "INDEX"]},
+          "strike_price": {"type": ["number", "null"]},
+          "expiry": {"type": ["string", "null"], "format": "date"},
+          "ltp": {"type": ["number", "null"]},
+          "oi": {"type": ["number", "null"]},
+          "volume": {"type": ["number", "null"]},
+          "previous_close": {"type": ["number", "null"]},
+          "greeks": {
+            "type": ["object", "null"],
+            "required": ["delta", "gamma", "theta", "vega", "iv"],
+            "additionalProperties": false,
+            "properties": {
+              "delta": {"type": ["number", "null"]},
+              "gamma": {"type": ["number", "null"]},
+              "theta": {"type": ["number", "null"]},
+              "vega": {"type": ["number", "null"]},
+              "iv": {"type": ["number", "null"]}
+            }
+          },
+          "ohlc": {
+            "type": "object",
+            "required": ["open", "high", "low", "close"],
+            "additionalProperties": false,
+            "properties": {
+              "open": {"type": ["number", "null"]},
+              "high": {"type": ["number", "null"]},
+              "low": {"type": ["number", "null"]},
+              "close": {"type": ["number", "null"]}
+            }
+          },
+          "percent_change": {"type": ["number", "null"]}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"instrument_type": {"const": "INDEX"}}},
+            "then": {"required": ["ohlc", "percent_change"]}
+          }
+        ]
+      }
+    },
+    "data_quality": {
+      "type": "object",
+      "required": ["status", "quote_failed_batches", "greeks_failed_batches", "missing_quote_instruments", "missing_greeks_instruments", "errors"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"enum": ["complete", "partial", "error"]},
+        "quote_failed_batches": {"type": "integer", "minimum": 0},
+        "greeks_failed_batches": {"type": "integer", "minimum": 0},
+        "missing_quote_instruments": {"type": "array", "items": {"type": "string"}},
+        "missing_greeks_instruments": {"type": "array", "items": {"type": "string"}},
+        "errors": {"type": "array", "items": {"type": "string"}}
       }
     }
   }

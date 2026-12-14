@@ -1,8 +1,9 @@
-"""Offline tests for the index-option-instruments filtering rules."""
-from datetime import date
+"""Offline tests for index-option-instruments filtering and enrichment."""
+from datetime import date, datetime
 import importlib.util
 from pathlib import Path
 import unittest
+from zoneinfo import ZoneInfo
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "index-option-instruments" / "scripts" / "fetch_index_instruments.py"
 SPEC = importlib.util.spec_from_file_location("fetch_index_instruments", SCRIPT)
@@ -39,20 +40,56 @@ class IndexOptionInstrumentTests(unittest.TestCase):
             ["NSE_FO|CE", "NSE_FO|PE"],
         )
 
-    def test_output_has_only_requested_fields_and_underlying_last(self):
-        result = MODULE.build_instrument_list(
-            "NIFTY", self.config, 100, self.contracts, "nearest", 50,
-            today=date(2026, 12, 14),
+    def test_build_response_includes_metadata_quotes_greeks_and_index_ohlc(self):
+        options = MODULE.filter_contracts(
+            self.contracts, self.config["instrument_key"], "2026-12-31", 50, 150
         )
-        self.assertEqual(
-            result,
-            [
-                {"instrument_key": "NSE_FO|CE", "trading_symbol": "NIFTY CE"},
-                {"instrument_key": "NSE_FO|PE", "trading_symbol": "NIFTY PE"},
-                {"instrument_key": "NSE_INDEX|Nifty 50", "trading_symbol": "NIFTY 50"},
-            ],
+        quotes = {
+            "NSE_FO|CE": {"last_price": 10.5, "oi": 1000, "volume": 2000, "prev_close_price": 9.5},
+            "NSE_FO|PE": {"last_price": 11.5, "oi": 1100, "volume": 2100, "prev_close_price": 10.5},
+            self.config["instrument_key"]: {
+                "last_price": 101, "prev_close_price": 100, "volume": 5000,
+                "ohlc": {"open": 99, "high": 102, "low": 98, "close": 101},
+            },
+        }
+        greeks = {
+            "NSE_FO|CE": {"delta": 0.5, "gamma": 0.01, "theta": -2, "vega": 3, "iv": 0.2},
+            "NSE_FO|PE": {"delta": -0.5, "gamma": 0.01, "theta": -2, "vega": 3, "iv": 0.21},
+        }
+        generated = datetime(2026, 12, 14, 11, 25, tzinfo=ZoneInfo("Asia/Kolkata"))
+        result = MODULE.build_response(
+            "NIFTY", self.config, 100, "2026-12-31", 50, options,
+            quotes, greeks, generated_at=generated,
         )
-        self.assertTrue(all(set(item) == {"instrument_key", "trading_symbol"} for item in result))
+        self.assertEqual(set(result), {"metadata", "instruments", "data_quality"})
+        self.assertEqual(result["metadata"]["total_instruments"], 3)
+        self.assertEqual(result["metadata"]["start_time"], "2026-12-14T09:15:00+05:30")
+        self.assertEqual(result["metadata"]["end_time"], "2026-12-14T15:30:00+05:30")
+        self.assertEqual(result["instruments"][0]["greeks"]["delta"], 0.5)
+        self.assertEqual(result["instruments"][-1]["instrument_type"], "INDEX")
+        self.assertEqual(result["instruments"][-1]["ohlc"]["high"], 102)
+        self.assertEqual(result["instruments"][-1]["percent_change"], 1.0)
+        self.assertEqual(result["data_quality"]["status"], "complete")
+
+    def test_partial_market_data_keeps_identifiers_and_nulls_missing_values(self):
+        options = MODULE.filter_contracts(
+            self.contracts, self.config["instrument_key"], "2026-12-31", 50, 150
+        )
+        result = MODULE.build_response(
+            "NIFTY", self.config, 100, "2026-12-31", 50, options,
+            {}, {}, ["quotes batch 1: unavailable"], ["Greeks batch 1: unavailable"],
+        )
+        self.assertEqual(len(result["instruments"]), 3)
+        self.assertEqual(result["instruments"][0]["instrument_key"], "NSE_FO|CE")
+        self.assertIsNone(result["instruments"][0]["ltp"])
+        self.assertIsNone(result["instruments"][0]["greeks"]["delta"])
+        self.assertEqual(result["data_quality"]["status"], "partial")
+        self.assertEqual(result["data_quality"]["quote_failed_batches"], 1)
+        self.assertEqual(result["data_quality"]["greeks_failed_batches"], 1)
+
+    def test_provider_key_normalization(self):
+        data = {"NSE_FO:NIFTYCE": {"instrument_token": "NSE_FO|123", "last_price": 1}}
+        self.assertEqual(MODULE._find_quote(data, "NSE_FO|123")["last_price"], 1)
 
 
 if __name__ == "__main__":
