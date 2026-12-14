@@ -28,9 +28,6 @@ def normalize_instruments(raw: Any, maximum: int) -> list[dict[str, str]]:
     """Validate and de-duplicate client-supplied direct instrument keys."""
     if not isinstance(raw, list) or not raw:
         raise ValueError("instruments must be a non-empty array")
-    if len(raw) > maximum:
-        raise ValueError(f"Maximum {maximum} instruments are allowed per connection")
-
     normalized: list[dict[str, str]] = []
     seen: set[str] = set()
     for index, item in enumerate(raw):
@@ -46,6 +43,8 @@ def normalize_instruments(raw: Any, maximum: int) -> list[dict[str, str]]:
         normalized.append({"instrument_key": key, "trading_symbol": symbol})
     if not normalized:
         raise ValueError("No valid instruments were supplied")
+    if len(normalized) > maximum:
+        raise ValueError(f"Maximum {maximum} unique instruments are allowed per connection")
     return normalized
 
 
