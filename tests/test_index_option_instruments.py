@@ -45,6 +45,42 @@ class IndexOptionInstrumentTests(unittest.TestCase):
         self.assertEqual(timestamp, "2026-12-14T15:37:00+05:30")
         self.assertEqual(close, 10.0)
 
+    def test_market_quote_ohlc_fallback_selects_newest_live_or_previous_minute(self):
+        ts_previous = int(datetime(2026, 12, 14, 15, 37, tzinfo=ZoneInfo("Asia/Kolkata")).timestamp() * 1000)
+        ts_live = int(datetime(2026, 12, 14, 15, 38, tzinfo=ZoneInfo("Asia/Kolkata")).timestamp() * 1000)
+        data = {
+            "NSE_INDEX:Nifty 50": {
+                "live_ohlc": {"open": 101, "high": 103, "low": 100, "close": 102.5, "ts": ts_live},
+                "prev_ohlc": {"open": 100, "high": 102, "low": 99, "close": 101.5, "ts": ts_previous},
+            }
+        }
+        timestamp, close = MODULE.select_latest_market_quote_ohlc(
+            data, self.config["instrument_key"]
+        )
+        self.assertEqual(timestamp, "2026-12-14T15:38:00+05:30")
+        self.assertEqual(close, 102.5)
+
+    def test_market_quote_ohlc_fallback_uses_previous_minute_when_live_missing(self):
+        ts_previous = int(datetime(2026, 12, 14, 15, 37, tzinfo=ZoneInfo("Asia/Kolkata")).timestamp() * 1000)
+        data = {
+            "NSE_INDEX:Nifty 50": {
+                "live_ohlc": None,
+                "prev_ohlc": {"close": 101.5, "ts": ts_previous},
+            }
+        }
+        timestamp, close = MODULE.select_latest_market_quote_ohlc(
+            data, self.config["instrument_key"]
+        )
+        self.assertEqual(timestamp, "2026-12-14T15:37:00+05:30")
+        self.assertEqual(close, 101.5)
+
+    def test_market_quote_ohlc_fallback_rejects_missing_candle(self):
+        with self.assertRaises(ValueError):
+            MODULE.select_latest_market_quote_ohlc(
+                {"NSE_INDEX:Nifty 50": {"live_ohlc": None, "prev_ohlc": None}},
+                self.config["instrument_key"],
+            )
+
     def test_nearest_expiry_ignores_expired(self):
         self.assertEqual(
             MODULE.select_nearest_expiry(self.contracts, today=date(2026, 12, 14)),
@@ -81,10 +117,11 @@ class IndexOptionInstrumentTests(unittest.TestCase):
             "NIFTY", self.config, 100, "2026-12-31", 50, options,
             quotes, greeks, generated_at=generated,
             spot_candle_timestamp="2026-12-14T15:38:00+05:30",
+            spot_source="upstox_v3_market_quote_ohlc_I1",
         )
         self.assertEqual(set(result), {"metadata", "instruments", "data_quality"})
         self.assertEqual(result["metadata"]["total_instruments"], 3)
-        self.assertEqual(result["metadata"]["spot_source"], "upstox_v3_intraday_1m_close")
+        self.assertEqual(result["metadata"]["spot_source"], "upstox_v3_market_quote_ohlc_I1")
         self.assertEqual(result["metadata"]["start_time"], "2026-12-14T09:15:00+05:30")
         self.assertEqual(result["metadata"]["end_time"], "2026-12-14T15:38:00+05:30")
         self.assertEqual(result["metadata"]["generated_at"], "2026-12-14T11:25:00+05:30")
