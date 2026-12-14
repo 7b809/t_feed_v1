@@ -37,7 +37,7 @@ def test_batch_returns_last_signal_when_latest_candle_has_no_new_signal():
     signal_time = (latest_candle - timedelta(minutes=1)).isoformat()
     signal = {"signal": "SELL", "timestamp_iso": signal_time}
     service = _service_with_runtime([signal], latest_candle.isoformat())
-    result = service.latest_batch(["NSE_FO|52800"])[0]
+    result = service.latest_batch([{"instrument_key": "NSE_FO|52800", "trading_symbol": "NIFTY 25750 CE 15 DEC 26"}])[0]
     assert result["latest_signal"] == signal
     assert result["signal_position"] == "LAST_SIGNAL"
 
