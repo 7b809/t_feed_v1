@@ -244,25 +244,49 @@ class TradeEdgeEngine:
             return False
 
     def load_history(self):
-        from services.live_sr_calc_service import live_sr_calc_service
+        from services.tradeedge.market_data import fetch_tradeedge_candles
+
         days = max(1, min(30, int(getattr(config, "TRADEEDGE_HISTORICAL_LOOKBACK_DAYS", 30))))
-        source = live_sr_calc_service.build_series_for_day(self.instrument, lookback_days=days)
+        source = fetch_tradeedge_candles(self.instrument, lookback_days=days)
         now = datetime.now(ZoneInfo(getattr(config, "TRADEEDGE_TIMEZONE", "Asia/Kolkata")))
         cutoff = now.replace(second=0, microsecond=0)
         bars, seen = [], set()
+
         for raw in source:
-            dt = parse_time(raw.get("time") or raw.get("timestamp"))
+            dt = parse_time(raw.get("timestamp") or raw.get("time"))
             if dt is None:
                 continue
             dt = dt.replace(second=0, microsecond=0)
             if dt >= cutoff or not self.in_session(dt) or dt.isoformat() in seen:
                 continue
+            try:
+                bar = {
+                    "timestamp": dt.isoformat(),
+                    "open": float(raw["open"]),
+                    "high": float(raw["high"]),
+                    "low": float(raw["low"]),
+                    "close": float(raw["close"]),
+                    "volume": float(raw.get("volume") or 0),
+                }
+            except (KeyError, TypeError, ValueError):
+                logger.warning(
+                    "[tradeedge] invalid historical candle skipped instrument=%s timestamp=%s",
+                    self.instrument, raw.get("timestamp"),
+                )
+                continue
             seen.add(dt.isoformat())
-            bars.append({"timestamp": dt.isoformat(), "open": float(raw["open"]),
-                         "high": float(raw["high"]), "low": float(raw["low"]),
-                         "close": float(raw["close"]), "volume": float(raw.get("volume") or 0)})
-        bars.sort(key=lambda x: x["timestamp"])
-        return bars[-int(getattr(config, "TRADEEDGE_HISTORICAL_LOOKBACK", 2000)):]
+            bars.append(bar)
+
+        bars.sort(key=lambda item: item["timestamp"])
+        limit = int(getattr(config, "TRADEEDGE_HISTORICAL_LOOKBACK", 2000))
+        logger.info(
+            "[tradeedge] standalone history loaded instrument=%s candles=%d "
+            "minimum=%d lookback_days=%d last=%s",
+            self.instrument, min(len(bars), limit),
+            int(getattr(config, "TRADEEDGE_MIN_WARMUP_BARS", 500)),
+            days, bars[-1]["timestamp"] if bars else None,
+        )
+        return bars[-limit:]
 
     def rebuild_history(self):
         bars = self.load_history()
