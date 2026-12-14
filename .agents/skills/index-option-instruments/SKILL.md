@@ -42,12 +42,12 @@ Supported expiry selectors are `nearest` (default), `current_week`, `next_week`,
 
 ## Output fields
 
-- `metadata`: index identity, live spot, selected expiry, range boundaries, session start/end (09:15–15:30 Asia/Kolkata), generation timestamp, and total instrument count.
+- `metadata`: index identity, live spot, selected expiry, range boundaries, session start (09:15 Asia/Kolkata), `end_time` from the latest valid one-minute candle timestamp for the underlying main index, generation timestamp, and total instrument count.
 - Option `instruments`: instrument key, trading symbol, CE/PE type, strike, expiry, LTP, OI, volume, previous close, and provider Greeks (delta, gamma, theta, vega, IV).
 - Underlying `instruments` record (last): index identity, LTP, volume, previous close, OHLC, and percentage change from previous close. Non-applicable OI/Greeks/strike/expiry fields are `null`.
 - `data_quality`: complete/partial/error status, failed batch counts, missing quote/Greeks instrument keys, and concise provider errors.
 
-The provider's IV value is preserved as returned; it is not rescaled or recalculated. Percentage change is calculated only from provider LTP and previous close. The session timestamps describe the regular exchange session for the generated date; they are not a claim that the market is currently open.
+The provider's IV value is preserved as returned; it is not rescaled or recalculated. Percentage change is calculated only from provider LTP and previous close. `start_time` is the regular session start (09:15 Asia/Kolkata). `end_time` is the timestamp of the newest valid one-minute candle fetched for the configured underlying index (the main index), not the fixed 15:30 session close, the system clock, or an option-contract candle. `generated_at` remains the actual response-generation time.
 
 ## Index mapping and defaults
 
