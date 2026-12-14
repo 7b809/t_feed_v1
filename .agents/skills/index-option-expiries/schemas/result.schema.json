@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IndexOptionExpiries",
+  "type": "object",
+  "required": ["metadata", "expiries", "data_quality"],
+  "additionalProperties": false,
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "index": {"type": "string"},
+        "underlying_instrument_key": {"type": "string"},
+        "underlying_trading_symbol": {"type": "string"},
+        "generated_at": {"type": "string", "format": "date-time"},
+        "total_expiries": {"type": "integer", "minimum": 0}
+      }
+    },
+    "expiries": {
+      "type": "array",
+      "items": {"type": "string", "format": "date"},
+      "uniqueItems": true
+    },
+    "data_quality": {
+      "type": "object",
+      "required": ["status", "errors"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"enum": ["complete", "error"]},
+        "errors": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"data_quality": {"properties": {"status": {"const": "error"}}, "required": ["status"]}}, "required": ["data_quality"]},
+      "then": {"properties": {"expiries": {"maxItems": 0}}},
+      "else": {
+        "properties": {
+          "metadata": {
+            "required": ["index", "underlying_instrument_key", "underlying_trading_symbol", "generated_at", "total_expiries"]
+          },
+          "expiries": {"minItems": 1}
+        }
+      }
+    }
+  ]
+}
