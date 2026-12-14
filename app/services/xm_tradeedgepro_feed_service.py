@@ -8,12 +8,11 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.config import Settings
+from app.config import INDEX_METADATA, Settings
 from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore, InstrumentStoreError
 from app.services.upstox_client_service import UpstoxError, UpstoxService
 from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, parse_ts
-from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
@@ -36,13 +35,11 @@ class XmTradeEdgeProFeedService:
     def __init__(
         self, config: Settings, broadcaster: FeedBroadcaster,
         instruments: InstrumentStore, upstox: UpstoxService,
-        state_store: XmTradeEdgeProStateStore,
     ) -> None:
         self.config = config
         self.broadcaster = broadcaster
         self.instruments = instruments
         self.upstox = upstox
-        self.state_store = state_store
         self._runtime: dict[str, dict[str, Any]] = {}
         self._subscribed: set[str] = set()
         # Number of connected WebSocket clients holding each instrument feed.
@@ -54,15 +51,23 @@ class XmTradeEdgeProFeedService:
         self._last_cycle_at: datetime | None = None
 
     def _metadata(self, instrument_key: str) -> dict[str, Any]:
+        """Resolve exact catalog keys and case-insensitive canonical index aliases."""
         try:
             meta = self.instruments.get(instrument_key)
+            if meta:
+                return meta
+            wanted = instrument_key.casefold()
+            for catalog_key, catalog_meta in self.instruments.all().items():
+                if catalog_key.casefold() == wanted:
+                    return dict(catalog_meta)
+            for catalog_key, catalog_meta in INDEX_METADATA.items():
+                if catalog_key.casefold() == wanted:
+                    return dict(catalog_meta)
         except InstrumentStoreError as exc:
             raise XmTradeEdgeProError(str(exc)) from exc
-        if not meta:
-            raise XmTradeEdgeProError(
-                f"Instrument {instrument_key!r} was not found in the instrument catalog"
-            )
-        return meta
+        raise XmTradeEdgeProError(
+            f"Instrument {instrument_key!r} was not found in the instrument catalog"
+        )
 
     @staticmethod
     def _merge_candles(*collections: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -155,9 +160,6 @@ class XmTradeEdgeProFeedService:
             "today_ist_date": today.isoformat(),
             "updated_at": now.isoformat(),
         }
-        self.state_store.save(
-            instrument_key, meta, signals, state, today.isoformat()
-        )
         logger.info(
             "XM-TradeEdgePro warmup complete instrument=%s history=%d confirmed=%d "
             "today_signals=%d last_ts=%s",
@@ -318,9 +320,6 @@ class XmTradeEdgeProFeedService:
                 "state": state,
                 "updated_at": now.isoformat(),
             })
-            self.state_store.save(
-                instrument_key, runtime["meta"], signals, state, today.isoformat()
-            )
             return [
                 {
                     "event": "signal",
@@ -353,30 +352,23 @@ class XmTradeEdgeProFeedService:
             "state": runtime.get("state", {}),
         }
 
-    def latest_batch(self, instruments: list[dict[str, str]]) -> list[dict[str, Any]]:
-        """Return latest/last signals for detailed instrument descriptors.
-
-        The caller-provided trading symbol is response metadata only. Instrument
-        lookup and calculations continue to use the canonical instrument key/catalog.
-        """
-        today = _now_ist().date().isoformat()
-        results: list[dict[str, Any]] = []
-        for item in instruments:
-            key = item["instrument_key"]
-            requested_symbol = item.get("trading_symbol") or None
-            runtime = self._runtime.get(key)
-            if runtime is None or runtime.get("today_ist_date") != today:
-                results.append({
-                    "instrument_key": key,
-                    "trading_symbol": requested_symbol,
-                    "status": "unavailable",
-                    "latest_signal": None,
-                    "signal_position": "UNAVAILABLE",
-                    "signal_count": 0,
-                    "message": "No current-day XM-TradeEdgePro data available",
-                })
-                continue
-            signals = runtime.get("signals") or []
+    async def _calculate_batch_item(
+        self, item: dict[str, str],
+    ) -> dict[str, Any]:
+        """Calculate one instrument directly from Upstox candles; never read/write cache."""
+        key = item["instrument_key"]
+        requested_symbol = item.get("trading_symbol") or None
+        try:
+            meta = self._metadata(key)
+            if requested_symbol:
+                meta = {**meta, "trading_symbol": requested_symbol}
+            # Canonicalize case-only aliases for the Upstox request itself.
+            source_key = str(meta.get("instrument_key") or key)
+            runtime = await self._build_runtime(source_key, meta)
+            signals = [
+                {**signal, "instrument": key}
+                for signal in (runtime.get("signals") or [])
+            ]
             state = runtime.get("state") or {}
             last_signal = signals[-1] if signals else None
             last_completed = state.get("last_ts")
@@ -391,8 +383,7 @@ class XmTradeEdgeProFeedService:
                     and signal_ts == completed_ts
                     else "LAST_SIGNAL"
                 )
-            meta = runtime.get("meta") or {}
-            results.append({
+            return {
                 "instrument_key": key,
                 "trading_symbol": requested_symbol or meta.get("trading_symbol"),
                 "status": "success",
@@ -402,8 +393,35 @@ class XmTradeEdgeProFeedService:
                 "last_completed_candle_at": last_completed,
                 "updated_at": runtime.get("updated_at"),
                 "message": "No signal generated today" if last_signal is None else None,
-            })
-        return results
+            }
+        except XmTradeEdgeProError as exc:
+            return {
+                "instrument_key": key,
+                "trading_symbol": requested_symbol,
+                "status": "unavailable",
+                "latest_signal": None,
+                "signal_position": "UNAVAILABLE",
+                "signal_count": 0,
+                "message": str(exc),
+            }
+        except Exception as exc:
+            logger.exception("XM-TradeEdgePro batch calculation failed instrument=%s", key)
+            return {
+                "instrument_key": key,
+                "trading_symbol": requested_symbol,
+                "status": "error",
+                "latest_signal": None,
+                "signal_position": "ERROR",
+                "signal_count": 0,
+                "message": str(exc)[:300] or type(exc).__name__,
+            }
+
+    async def latest_batch(self, instruments: list[dict[str, str]]) -> list[dict[str, Any]]:
+        """Calculate today's signals on demand without using runtime or file cache."""
+        return await asyncio.gather(
+            *(self._calculate_batch_item(item) for item in instruments)
+        )
+
     def status(self) -> dict[str, Any]:
         return {
             "enabled": self.config.xm_tradeedgepro_enabled,
