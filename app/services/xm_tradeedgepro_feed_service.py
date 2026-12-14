@@ -353,18 +353,22 @@ class XmTradeEdgeProFeedService:
             "state": runtime.get("state", {}),
         }
 
-    def latest_batch(self, instrument_keys: list[str]) -> list[dict[str, Any]]:
-        """Return latest/last signals from current IST-day in-memory runtimes.
+    def latest_batch(self, instruments: list[dict[str, str]]) -> list[dict[str, Any]]:
+        """Return latest/last signals for detailed instrument descriptors.
 
-        This is read-only: it never subscribes instruments or fetches candles.
+        The caller-provided trading symbol is response metadata only. Instrument
+        lookup and calculations continue to use the canonical instrument key/catalog.
         """
         today = _now_ist().date().isoformat()
         results: list[dict[str, Any]] = []
-        for key in instrument_keys:
+        for item in instruments:
+            key = item["instrument_key"]
+            requested_symbol = item.get("trading_symbol") or None
             runtime = self._runtime.get(key)
             if runtime is None or runtime.get("today_ist_date") != today:
                 results.append({
                     "instrument_key": key,
+                    "trading_symbol": requested_symbol,
                     "status": "unavailable",
                     "latest_signal": None,
                     "signal_position": "UNAVAILABLE",
@@ -390,8 +394,8 @@ class XmTradeEdgeProFeedService:
             meta = runtime.get("meta") or {}
             results.append({
                 "instrument_key": key,
+                "trading_symbol": requested_symbol or meta.get("trading_symbol"),
                 "status": "success",
-                "trading_symbol": meta.get("trading_symbol"),
                 "latest_signal": last_signal,
                 "signal_position": position,
                 "signal_count": len(signals),
