@@ -21,7 +21,7 @@
         "lower_strike": {"type": "number"},
         "upper_strike": {"type": "number"},
         "start_time": {"type": "string", "format": "date-time"},
-        "end_time": {"type": "string", "format": "date-time"},
+        "end_time": {"type": "string", "format": "date-time", "description": "Timestamp of the latest valid one-minute candle fetched for the underlying main index; not the fixed exchange session close."},
         "generated_at": {"type": "string", "format": "date-time"},
         "total_instruments": {"type": "integer", "minimum": 1}
       }
