@@ -49,7 +49,12 @@ def test_tradeedge_signals_keep_reference_payload_fields_across_sessions():
     assert all(item["instrument"] == "NSE_FO|52791" for item in signals)
     assert any(item["timestamp_iso"].startswith("2026-12-13") for item in signals)
     assert any(item["timestamp_iso"].startswith("2026-12-14") for item in signals)
-    assert [item["signal_no"] for item in signals] == list(range(1, len(signals) + 1))
+    for session_date in {"2026-12-13", "2026-12-14"}:
+        session_numbers = [
+            item["signal_no"] for item in signals
+            if item["timestamp_iso"].startswith(session_date)
+        ]
+        assert session_numbers == list(range(1, len(session_numbers) + 1))
     assert state["today_signal_count"] == sum(
         item["timestamp_iso"].startswith("2026-12-14") for item in signals
     )
