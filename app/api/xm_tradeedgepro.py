@@ -30,6 +30,9 @@ class XmTradeEdgeProBatchLatestRequest(BaseModel):
     instruments: list[XmTradeEdgeProInstrument] | None = None
     # Backward compatibility for clients still sending the old key-only payload.
     instrument_keys: list[str] | None = None
+    adv: bool = False
+    index: str | None = None
+    expiry: str | None = None
 
 
 
@@ -86,6 +89,116 @@ async def xm_tradeedgepro_latest_batch(request: Request, payload: XmTradeEdgePro
     started = time.perf_counter()
     request_id = f"xm-batch-{uuid.uuid4().hex[:12]}"
     service = _service(request)
+
+    if payload.adv:
+        if payload.instruments is not None and payload.instrument_keys is not None:
+            raise HTTPException(status_code=422, detail="Send either instruments or instrument_keys, not both")
+        if not payload.index or not payload.index.strip():
+            raise HTTPException(status_code=422, detail="index is required when adv=true")
+        advanced_service = getattr(request.app.state, "xm_tradeedgepro_advanced_service", None)
+        if advanced_service is None:
+            raise HTTPException(status_code=503, detail="Advanced option-chain service unavailable")
+        try:
+            option_metadata, generated_items, resolved_expiry = await advanced_service.generate(
+                payload.index, payload.expiry
+            )
+            option_by_key = {
+                item["instrument_key"]: item["option_chain"] for item in generated_items
+            }
+            normalized = [
+                {"instrument_key": item["instrument_key"], "trading_symbol": item["trading_symbol"]}
+                for item in generated_items
+            ]
+            generated_count = len(normalized)
+            seen_advanced = {item["instrument_key"] for item in normalized}
+            extra_count = 0
+            if payload.instruments is not None:
+                for position, item in enumerate(payload.instruments):
+                    key = item.instrument_key.strip()
+                    symbol = item.trading_symbol.strip()
+                    if not key or "|" not in key or len(key) > 200:
+                        raise HTTPException(status_code=422, detail=f"instruments[{position}].instrument_key is invalid")
+                    if not symbol or len(symbol) > 120:
+                        raise HTTPException(status_code=422, detail=f"instruments[{position}].trading_symbol must be 1-120 characters")
+                    extra_count += 1
+                    if key not in seen_advanced:
+                        seen_advanced.add(key)
+                        normalized.append({"instrument_key": key, "trading_symbol": symbol})
+            elif payload.instrument_keys is not None:
+                for position, raw_key in enumerate(payload.instrument_keys):
+                    key = raw_key.strip() if isinstance(raw_key, str) else ""
+                    if not key or "|" not in key or len(key) > 200:
+                        raise HTTPException(status_code=422, detail=f"instrument_keys[{position}] must be a valid direct instrument key")
+                    extra_count += 1
+                    if key not in seen_advanced:
+                        seen_advanced.add(key)
+                        normalized.append({"instrument_key": key, "trading_symbol": ""})
+            maximum = service.config.xm_tradeedgepro_max_batch_size
+            if len(normalized) > maximum:
+                raise HTTPException(status_code=422, detail=f"Maximum {maximum} unique instruments are allowed per request")
+            logger.info(
+                "XM-TRADEEDGE-ADV request_started request_id=%s index=%s expiry=%s generated=%d extras=%d unique=%d",
+                request_id, option_metadata.get("index"), resolved_expiry,
+                generated_count, extra_count, len(normalized),
+            )
+            results = await service.latest_batch(normalized)
+            combined_results = []
+            for result in results:
+                key = result.get("instrument_key")
+                combined_results.append({
+                    **result,
+                    "option_chain": option_by_key.get(key),
+                    "tradeedgepro": {
+                        field: value for field, value in result.items()
+                        if field not in {"instrument_key", "trading_symbol"}
+                    },
+                })
+            success_count = sum(item.get("status") == "success" for item in results)
+            failed_count = len(results) - success_count
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            response = {
+                "success": True,
+                "indicator": "xm_tradeedgepro",
+                "advanced": True,
+                "request_id": request_id,
+                "metadata": option_metadata,
+                "summary": {
+                    "index": option_metadata.get("index", payload.index.upper()),
+                    "expiry": resolved_expiry,
+                    "generated_option_count": generated_count,
+                    "additional_instrument_count": extra_count,
+                    "requested_count": generated_count + extra_count,
+                    "unique_count": len(normalized),
+                    "duplicate_count": generated_count + extra_count - len(normalized),
+                    "success_count": success_count,
+                    "failed_count": failed_count,
+                },
+                "requested_count": generated_count + extra_count,
+                "unique_count": len(normalized),
+                "duplicate_count": generated_count + extra_count - len(normalized),
+                "success_count": success_count,
+                "failed_count": failed_count,
+                "generated_at": datetime.now(IST).isoformat(),
+                "data_scope": "today_only",
+                "results": combined_results,
+            }
+            logger.info(
+                "XM-TRADEEDGE-ADV request_completed request_id=%s index=%s expiry=%s success=%d failed=%d duration_ms=%.2f",
+                request_id, option_metadata.get("index"), resolved_expiry,
+                success_count, failed_count, elapsed_ms,
+            )
+            return response
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            logger.warning("XM-TRADEEDGE-ADV invalid_request request_id=%s error=%s", request_id, str(exc)[:300])
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("XM-TRADEEDGE-ADV request_failed request_id=%s", request_id)
+            from app.services.xm_tradeedgepro_advanced_service import OptionInstrumentCommandError
+            if isinstance(exc, OptionInstrumentCommandError):
+                raise HTTPException(status_code=503, detail={"message": str(exc), "request_id": request_id}) from exc
+            raise HTTPException(status_code=500, detail={"message": "Unable to retrieve advanced XM-TradeEdgePro data", "request_id": request_id}) from exc
 
     if payload.instruments is not None and payload.instrument_keys is not None:
         raise HTTPException(status_code=422, detail="Send either instruments or instrument_keys, not both")
