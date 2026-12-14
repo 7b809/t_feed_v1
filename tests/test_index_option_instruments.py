@@ -182,7 +182,7 @@ class IndexOptionInstrumentTests(unittest.TestCase):
             "NSE_FO|CE": {"delta": 0.5, "gamma": 0.01, "theta": -2, "vega": 3, "iv": 0.2},
             "NSE_FO|PE": {"delta": -0.5, "gamma": 0.01, "theta": -2, "vega": 3, "iv": 0.21},
         }
-        generated = datetime(2026, 12, 14, 11, 25, tzinfo=ZoneInfo("Asia/Kolkata"))
+        generated = datetime(2026, 12, 15, 0, 5, tzinfo=ZoneInfo("Asia/Kolkata"))
         result = MODULE.build_response(
             "NIFTY", self.config, 100, "2026-12-31", 50, options,
             quotes, greeks, generated_at=generated,
@@ -194,7 +194,7 @@ class IndexOptionInstrumentTests(unittest.TestCase):
         self.assertEqual(result["metadata"]["spot_source"], "upstox_v3_market_quote_ohlc_I1")
         self.assertEqual(result["metadata"]["start_time"], "2026-12-14T09:15:00+05:30")
         self.assertEqual(result["metadata"]["end_time"], "2026-12-14T15:38:00+05:30")
-        self.assertEqual(result["metadata"]["generated_at"], "2026-12-14T11:25:00+05:30")
+        self.assertEqual(result["metadata"]["generated_at"], "2026-12-15T00:05:00+05:30")
         self.assertEqual(result["instruments"][0]["greeks"]["delta"], 0.5)
         self.assertEqual(result["instruments"][-1]["instrument_type"], "INDEX")
         self.assertEqual(result["instruments"][-1]["ohlc"]["high"], 102)
