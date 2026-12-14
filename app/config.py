@@ -220,6 +220,7 @@ class Settings:
     xm_tradeedgepro_poll_seconds: int = _int("XM_TRADEEDGEPRO_POLL_SECONDS", 15)
     xm_tradeedgepro_max_workers: int = _int("XM_TRADEEDGEPRO_MAX_WORKERS", 3)
     xm_tradeedgepro_max_instruments_per_connection: int = _int("XM_TRADEEDGEPRO_MAX_INSTRUMENTS_PER_CONNECTION", 50)
+    xm_tradeedgepro_max_batch_size: int = _int("XM_TRADEEDGEPRO_MAX_BATCH_SIZE", 100)
     xm_tradeedgepro_fetch_timeout_seconds: float = _float("XM_TRADEEDGEPRO_FETCH_TIMEOUT_SECONDS", 30.0)
 
     # ---------- Logging ----------
