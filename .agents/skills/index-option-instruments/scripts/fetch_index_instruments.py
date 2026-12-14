@@ -389,7 +389,8 @@ def build_response(
     })
 
     session_start = datetime.combine(trade_date, time(9, 15), tzinfo=IST)
-    session_end = datetime.combine(trade_date, time(15, 30), tzinfo=IST)
+    if not spot_candle_timestamp:
+        raise ValueError("The underlying index's latest candle timestamp is required for metadata.end_time.")
     failed_batches = len(quote_errors) + len(greek_errors)
     missing_data = bool(missing_quotes or missing_greeks)
     status = "partial" if failed_batches or missing_data else "complete"
@@ -407,7 +408,7 @@ def build_response(
             "lower_strike": _number(lower),
             "upper_strike": _number(upper),
             "start_time": session_start.isoformat(),
-            "end_time": session_end.isoformat(),
+            "end_time": spot_candle_timestamp,
             "generated_at": generated_at.astimezone(IST).isoformat(),
             "total_instruments": len(instruments),
         },
