@@ -270,8 +270,9 @@
     }
     .tile-cta i { font-size: 0.78rem; }
 
-    .tile-chart-link {
-        position: absolute; top: 10px; right: 10px;
+    .tile-chart-link,
+    .tile-pro-chart-link {
+        position: absolute; top: 10px;
         width: 30px; height: 30px;
         display: none;
         align-items: center; justify-content: center;
@@ -285,12 +286,17 @@
         z-index: 2;
         box-shadow: var(--shadow-sm);
     }
-    .index-tile:focus-within .tile-chart-link { display: flex; }
-    .tile-chart-link:focus-visible {
+    .tile-chart-link { right: 46px; }
+    .tile-pro-chart-link { right: 10px; color: #7c3aed; }
+    .index-tile:focus-within .tile-chart-link,
+    .index-tile:focus-within .tile-pro-chart-link { display: flex; }
+    .tile-chart-link:focus-visible,
+    .tile-pro-chart-link:focus-visible {
         outline: none;
         box-shadow: var(--focus-ring);
     }
     .tile-chart-link:hover { background: var(--primary-blue); color: #fff; border-color: var(--primary-blue); }
+    .tile-pro-chart-link:hover { background: #7c3aed; color: #fff; border-color: #7c3aed; }
 
     /* ---- Chain Modal ---- */
     .chain-modal-backdrop {
@@ -576,7 +582,8 @@
             box-shadow: 0 5px 14px rgba(37, 99, 235, 0.4);
             transform: translateY(-1px);
         }
-        .index-tile:hover .tile-chart-link { display: flex; }
+        .index-tile:hover .tile-chart-link,
+        .index-tile:hover .tile-pro-chart-link { display: flex; }
         .chain-ladder tbody tr:hover td.ce-col { background: #f0f9ff; }
         .chain-ladder tbody tr:hover td.pe-col { background: #fff7ed; }
         .filtered-table tr:hover td { background: #f8fafc; }
@@ -1202,10 +1209,15 @@ function buildIndexTileHTML(underlying) {
          onclick="openChainModal('${underlying}')" role="button" tabindex="0"
          aria-label="Open option chain for ${escapeHtml(sym)}"
          onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openChainModal('${underlying}')}">
-        <a href="/chart/${encodeURIComponent(key)}" class="tile-chart-link" title="Open candlestick chart"
-           aria-label="Open chart for ${escapeHtml(sym)}"
+        <a href="/chart/${encodeURIComponent(key)}" class="tile-chart-link" title="Open standard chart"
+           aria-label="Open standard chart for ${escapeHtml(sym)}"
            onclick="event.stopPropagation()" rel="noopener noreferrer">
             <i class="bi bi-graph-up-arrow" aria-hidden="true"></i>
+        </a>
+        <a href="/pro-chart/${encodeURIComponent(key)}" class="tile-pro-chart-link" title="Open Pro Chart"
+           aria-label="Open Pro Chart for ${escapeHtml(sym)}"
+           onclick="event.stopPropagation()" rel="noopener noreferrer">
+            <i class="bi bi-graph-up" aria-hidden="true"></i>
         </a>
         <div class="tile-top-row">
             <div class="tile-symbol">
@@ -1788,10 +1800,17 @@ function buildFilteredRowHtml(underlying, inst) {
             <span class="sr-badge ${srBadgeCls}">${srCount}</span>
         </td>
         <td data-label="">
-            <a href="${chartUrl}" rel="noopener noreferrer" class="chart-link-btn" title="Open chart"
-               aria-label="Open chart for ${escapeHtml(type)} ${formatStrike(strike)}">
-                <i class="bi bi-graph-up-arrow" aria-hidden="true"></i> Chart
-            </a>
+            <div class="d-flex flex-wrap gap-1">
+                <a href="${chartUrl}" rel="noopener noreferrer" class="chart-link-btn" title="Open standard chart"
+                   aria-label="Open standard chart for ${escapeHtml(type)} ${formatStrike(strike)}">
+                    <i class="bi bi-graph-up-arrow" aria-hidden="true"></i> Chart
+                </a>
+                <a href="/pro-chart/${encodeURIComponent(key)}" rel="noopener noreferrer" class="chart-link-btn"
+                   title="Open Pro Chart" aria-label="Open Pro Chart for ${escapeHtml(type)} ${formatStrike(strike)}"
+                   style="color:#7c3aed;">
+                    <i class="bi bi-graph-up" aria-hidden="true"></i> Pro
+                </a>
+            </div>
         </td>
     </tr>`;
 }
