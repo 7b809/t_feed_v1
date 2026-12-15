@@ -2057,6 +2057,14 @@ body {
     closeSocket("Pro Chart page hidden");
   });
 
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    pageClosing = false;
+    manualOverrideActive = false;
+    startMarketSessionWatcher();
+    refreshMarketSession();
+  });
+
   // ---------- Main init sequence ----------
   async function initialize(force = false) {
     if (initializing) return;
