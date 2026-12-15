@@ -59,7 +59,7 @@ _GUEST_API_GET = {
     "/api/upstox/instrument",
     "/api/upstox/intraday", "/api/upstox/historical",
     "/api/upstox/subscription-status",
-    "/api/chart2/candles", "/api/chart2/search",
+    "/api/chart2/candles", "/api/chart2/search", "/api/pro-chart/signals",
 }
 
 
@@ -203,7 +203,7 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
                 and request.method in read_only_methods
             )
             member_chart_page = (
-                path.startswith("/chart/") or path.startswith("/pro-chart/") or path == "/pro-chart"
+                (path.startswith("/chart/") or path.startswith("/pro-chart/") or path == "/pro-chart")
                 and request.method in read_only_methods
             )
             member_live_read = (
