@@ -38,7 +38,6 @@ body {
   overflow: hidden;
 }
 
-/* ---------- Sub-header & Live LTP Block ---------- */
 .sub-header {
   min-height: var(--sub-header-h);
   height: var(--sub-header-h);
@@ -252,7 +251,6 @@ body {
 .connection-status.disconnected { color: var(--red); }
 .connection-status.disconnected .status-dot { background: var(--red); }
 
-/* ---------- Scrollable Workspace ---------- */
 .content-scroll {
   width: 100%;
   height: calc(100vh - var(--sub-header-h));
@@ -364,15 +362,8 @@ body {
   background: var(--surface);
 }
 
-/* ---------- Right Sidebar Panels ---------- */
-.side {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.section {
-  padding: 13px 14px;
-}
+.side { display: flex; flex-direction: column; gap: 14px; }
+.section { padding: 13px 14px; }
 .section h3 {
   margin: 0 0 10px;
   font-size: 12px;
@@ -493,12 +484,8 @@ body {
   color: var(--text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-.history {
-  max-height: 280px;
-  overflow-y: auto;
-}
+.history { max-height: 280px; overflow-y: auto; }
 
-/* ---------- Loading / Buffering Overlay ---------- */
 .loading-overlay {
   position: fixed;
   inset: 0;
@@ -535,46 +522,22 @@ body {
   animation: spin 0.9s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-.loading-title {
-  font-size: 15px;
-  font-weight: 800;
-  color: #fff;
-  margin-bottom: 6px;
-}
+.loading-title { font-size: 15px; font-weight: 800; color: #fff; margin-bottom: 6px; }
 .loading-stage {
-  font-size: 12px;
-  color: var(--text);
-  margin-bottom: 14px;
-  min-height: 16px;
+  font-size: 12px; color: var(--text); margin-bottom: 14px; min-height: 16px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-.loading-bar {
-  height: 4px;
-  background: var(--surface-3);
-  border-radius: 4px;
-  overflow: hidden;
-  margin-bottom: 10px;
-}
+.loading-bar { height: 4px; background: var(--surface-3); border-radius: 4px; overflow: hidden; margin-bottom: 10px; }
 .loading-fill {
-  height: 100%;
-  width: 0%;
+  height: 100%; width: 0%;
   background: linear-gradient(90deg, var(--blue), var(--green));
-  border-radius: 4px;
-  transition: width 0.35s ease;
+  border-radius: 4px; transition: width 0.35s ease;
 }
-.loading-hint {
-  font-size: 10.5px;
-  color: var(--muted);
-  line-height: 1.4;
-}
+.loading-hint { font-size: 10.5px; color: var(--muted); line-height: 1.4; }
 
-/* ---------- Responsive Breakpoints ---------- */
 @media (max-width: 1050px) {
   .pro-grid { grid-template-columns: 1fr; }
-  .side {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  .side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .side .wide { grid-column: 1 / -1; }
 }
 
@@ -645,7 +608,7 @@ body {
             </span>
           </div>
           <div class="text-secondary small" id="chartSub">
-            1-minute · Selected instrument's own OHLC · 1-min history + live intraday
+            1-minute · Direct Upstox v3 candles · All calculations in browser
           </div>
         </div>
         <div class="toolbar">
@@ -659,8 +622,9 @@ body {
       </div>
       <div id="chart"></div>
       <div class="note">
-        Indicators and signals are calculated in this browser from historical, intraday and completed live candles.
-        The forming live minute updates indicators; signals confirm only after candle close. No broker orders are placed.
+        Candles are fetched directly from Upstox v3 (historical + intraday). All indicators &amp; signals are
+        calculated locally in your browser — no backend candle or indicator API is used. Live feed connects
+        only after calculations complete.
       </div>
     </section>
 
@@ -681,7 +645,8 @@ body {
           <div class="controls-grid" id="filterControls"></div>
 
           <div class="note px-0 pb-0 mt-2 bg-transparent">
-            Metric switches control panel visibility. Optional filters change signal qualification. Supertrend remains the required trigger.
+            Metric switches control panel visibility. Optional filters change signal qualification. Supertrend
+            crossover remains the required trigger (matching the Python logic).
           </div>
         </div>
       </section>
@@ -707,7 +672,6 @@ body {
   </div>
 </div>
 
-<!-- Buffering / Loading Overlay -->
 <div class="loading-overlay hidden" id="loadingOverlay" role="status" aria-live="polite">
   <div class="loading-card">
     <div class="loading-spinner"></div>
@@ -715,7 +679,7 @@ body {
     <div class="loading-stage" id="loadingStage">Initializing</div>
     <div class="loading-bar"><div class="loading-fill" id="loadingFill"></div></div>
     <div class="loading-hint">
-      Loading OHLCV data → calculating indicators and signals locally in this browser → starting live updates
+      Fetching candles from Upstox v3 → combining → calculating indicators &amp; signals in browser → plotting → connecting live feed
     </div>
   </div>
 </div>
@@ -742,6 +706,11 @@ body {
   let reconnectTimer = null;
   let lastLtp = null;
   let initializing = false;
+
+  // Access token for direct Upstox API calls (expose via template context: upstox_access_token)
+  const UPSTOX_TOKEN = {{ (upstox_access_token or '') | tojson }};
+  const UPSTOX_API_BASE = "https://api.upstox.com/v3/historical-candle";
+  const HISTORY_DAYS = 30; // fetches ~30 days for warmup (EMA250 / ATR200 settle)
 
   const filters = {
     strong_signals_only: false,
@@ -770,7 +739,7 @@ body {
   ];
   const visible = new Set(indicatorNames.map((x) => x[0]));
 
-  // ---------- IST Helpers ----------
+  // ---------- IST / time helpers ----------
   const IST = "Asia/Kolkata";
 
   function timestampSec(v) {
@@ -782,7 +751,6 @@ body {
 
   const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 
-  // Parse "23-Nov-2026 10:15:00 AM IST" -> UTC seconds
   function parseIstString(str) {
     if (!str) return null;
     const m = String(str).match(/(\d{1,2})-([A-Za-z]{3})-(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s*(AM|PM)?/i);
@@ -796,7 +764,6 @@ body {
     const ap = (m[7] || "").toUpperCase();
     if (ap === "PM" && hh < 12) hh += 12;
     if (ap === "AM" && hh === 12) hh = 0;
-    // Interpret wall-clock as IST (UTC+5:30)
     const utcMs = Date.UTC(year, mon, day, hh, mm, ss) - (5.5 * 3600 * 1000);
     return Math.floor(utcMs / 1000);
   }
@@ -818,6 +785,29 @@ body {
   function istString(tsSec, opts) {
     const d = new Date(tsSec * 1000);
     return d.toLocaleString("en-IN", Object.assign({ timeZone: IST }, opts || {}));
+  }
+
+  function istDateParts(tsSec) {
+    const d = new Date(tsSec * 1000);
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    }).formatToParts(d);
+    const m = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return {
+      date: `${m.year}${m.month}${m.day}`,
+      time: `${m.hour}${m.minute}${m.second}`,
+    };
+  }
+
+  function formatDateOnly(d) {
+    return d.toISOString().slice(0, 10);
+  }
+
+  function buildHeaders() {
+    const h = { "Accept": "application/json" };
+    if (UPSTOX_TOKEN) h["Authorization"] = "Bearer " + UPSTOX_TOKEN;
+    return h;
   }
 
   // ---------- State helpers ----------
@@ -845,7 +835,6 @@ body {
     if (label) label.textContent = text || state;
   }
 
-  // ---------- Loading Overlay ----------
   function showLoading(stage, percent) {
     const ov = $("loadingOverlay");
     if (!ov) return;
@@ -877,25 +866,11 @@ body {
         tickMarkFormatter: (time, tickMarkType) => {
           const d = new Date(time * 1000);
           try {
-            if (tickMarkType === 0) {
-              return d.toLocaleString("en-IN", { timeZone: IST, year: "numeric" });
-            }
-            if (tickMarkType === 1) {
-              return d.toLocaleString("en-IN", { timeZone: IST, month: "short" });
-            }
-            if (tickMarkType === 2) {
-              return d.toLocaleString("en-IN", { timeZone: IST, day: "2-digit", month: "short" });
-            }
-            // Time / TimeWithSeconds
-            return d.toLocaleString("en-IN", {
-              timeZone: IST,
-              hour: "2-digit",
-              minute: "2-digit",
-              hour12: false,
-            });
-          } catch (_) {
-            return String(time);
-          }
+            if (tickMarkType === 0) return d.toLocaleString("en-IN", { timeZone: IST, year: "numeric" });
+            if (tickMarkType === 1) return d.toLocaleString("en-IN", { timeZone: IST, month: "short" });
+            if (tickMarkType === 2) return d.toLocaleString("en-IN", { timeZone: IST, day: "2-digit", month: "short" });
+            return d.toLocaleString("en-IN", { timeZone: IST, hour: "2-digit", minute: "2-digit", hour12: false });
+          } catch (_) { return String(time); }
         },
       },
       localization: {
@@ -905,20 +880,11 @@ body {
             return `${String(t.day).padStart(2, "0")}-${t.month}-${t.year} IST`;
           }
           try {
-            return (
-              new Date(t * 1000).toLocaleString("en-IN", {
-                timeZone: IST,
-                day: "2-digit",
-                month: "short",
-                year: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: true,
-              }) + " IST"
-            );
-          } catch (_) {
-            return String(t);
-          }
+            return new Date(t * 1000).toLocaleString("en-IN", {
+              timeZone: IST, day: "2-digit", month: "short", year: "numeric",
+              hour: "2-digit", minute: "2-digit", hour12: true,
+            }) + " IST";
+          } catch (_) { return String(t); }
         },
       },
       crosshair: {
@@ -938,33 +904,82 @@ body {
 
     new ResizeObserver(() => {
       if (!chart || !$("chart")) return;
-      chart.applyOptions({
-        width: $("chart").clientWidth,
-        height: $("chart").clientHeight,
-      });
+      chart.applyOptions({ width: $("chart").clientWidth, height: $("chart").clientHeight });
     }).observe(container);
   }
 
-  // ---------- Normalization ----------
+  // ---------- Direct Upstox fetch (no backend) ----------
+  // Response shape: { status, data: { candles: [[ts, o, h, l, c, v, oi], ...] } }
+  async function fetchHistorical() {
+    const endDate = new Date();
+    const startDate = new Date(endDate.getTime());
+    startDate.setDate(startDate.getDate() - HISTORY_DAYS);
+
+    // 7-day batches (matching Python fetch_historical_candles)
+    const batches = [];
+    let cur = new Date(startDate.getTime());
+    while (cur <= endDate) {
+      const batchEnd = new Date(cur.getTime());
+      batchEnd.setDate(batchEnd.getDate() + 6);
+      if (batchEnd > endDate) batchEnd.setTime(endDate.getTime());
+      batches.push({ start: new Date(cur.getTime()), end: new Date(batchEnd.getTime()) });
+      cur = new Date(batchEnd.getTime());
+      cur.setDate(cur.getDate() + 1);
+    }
+
+    const allCandles = [];
+    const totalBatches = batches.length;
+    for (let i = 0; i < batches.length; i++) {
+      const { start, end } = batches[i];
+      const url = `${UPSTOX_API_BASE}/${encodeURIComponent(instrumentKey)}/minutes/1/${formatDateOnly(end)}/${formatDateOnly(start)}`;
+      showLoading(`Fetching history batch ${i + 1}/${totalBatches}…`, 8 + Math.round((i / totalBatches) * 30));
+      try {
+        const r = await fetch(url, { headers: buildHeaders() });
+        if (!r.ok) {
+          console.warn(`History batch ${i+1} HTTP ${r.status}`);
+          continue;
+        }
+        const d = await r.json();
+        const list = (d && d.data && d.data.candles) || [];
+        if (list.length) allCandles.push(...list);
+        // brief pause to be gentle on rate limits
+        await new Promise(res => setTimeout(res, 120));
+      } catch (e) {
+        console.warn(`History batch ${i+1} failed:`, e);
+      }
+    }
+    return { candles: allCandles, meta: null };
+  }
+
+  async function fetchIntraday() {
+    const url = `${UPSTOX_API_BASE}/intraday/${encodeURIComponent(instrumentKey)}/minutes/1`;
+    try {
+      const r = await fetch(url, { headers: buildHeaders() });
+      if (!r.ok) return { candles: [], meta: null };
+      const d = await r.json();
+      return { candles: (d && d.data && d.data.candles) || [], meta: null };
+    } catch (_) {
+      return { candles: [], meta: null };
+    }
+  }
+
+  // ---------- Normalization (accepts Upstox array or object shapes) ----------
   function normalize(raw) {
     if (Array.isArray(raw)) {
       return {
         time: timestampSec(raw[0]),
-        open: +raw[1],
-        high: +raw[2],
-        low: +raw[3],
-        close: +raw[4],
+        open: +raw[1], high: +raw[2], low: +raw[3], close: +raw[4],
         volume: +(raw[5] || 0),
       };
     }
-    const t = timestampSec(raw.timestamp || raw.time || raw.timestamp_iso);
+    const t = timestampSec(raw.timestamp || raw.time || raw.timestamp_iso || raw[0]);
     return {
       time: t,
-      open: +raw.open,
-      high: +raw.high,
-      low: +raw.low,
-      close: +raw.close,
-      volume: +(raw.volume || 0),
+      open: +(raw.open ?? raw[1]),
+      high: +(raw.high ?? raw[2]),
+      low: +(raw.low ?? raw[3]),
+      close: +(raw.close ?? raw[4]),
+      volume: +(raw.volume ?? raw[5] ?? 0),
     };
   }
 
@@ -976,29 +991,417 @@ body {
     return Array.from(map.values()).sort((a, b) => a.time - b.time);
   }
 
-  // ---------- Browser-side TradeEdge calculations ----------
-  // Pro Chart indicators and signals are calculated locally from the selected instrument's OHLCV bars.
-  function ema(v,n){const o=Array(v.length).fill(null),a=2/(n+1);let c=null;for(let i=0;i<v.length;i++){const x=+v[i];if(!Number.isFinite(x))continue;c=c===null?x:a*x+(1-a)*c;o[i]=c;}return o;}
-  function rma(v,n){const o=Array(v.length).fill(null),seed=[];let si=-1;for(let i=0;i<v.length;i++){const x=v[i];if(x==null||!Number.isFinite(+x))continue;seed.push(+x);if(seed.length===n){o[i]=seed.reduce((a,b)=>a+b,0)/n;si=i;break;}}if(si<0)return o;for(let i=si+1;i<v.length;i++)o[i]=v[i]==null||!Number.isFinite(+v[i])?o[i-1]:(o[i-1]*(n-1)+ +v[i])/n;return o;}
-  function wma(v,n){const o=Array(v.length).fill(null),d=n*(n+1)/2;for(let i=n-1;i<v.length;i++){let s=0;for(let j=0;j<n;j++)s+= +v[i-n+1+j]*(j+1);o[i]=s/d;}return o;}
-  function hma(v,n){const f=wma(v,Math.max(1,Math.floor(n/2))),s=wma(v,n),d=v.map((_,i)=>f[i]!=null&&s[i]!=null?2*f[i]-s[i]:null),o=Array(v.length).fill(null),k=d.findIndex(x=>x!=null);if(k<0)return o;wma(d.slice(k).filter(x=>x!=null),Math.max(1,Math.floor(Math.sqrt(n)))).forEach((x,i)=>{if(x!=null)o[k+i]=x;});return o;}
-  function tr(b){let p=null;return b.map(x=>{const h=+x.high,l=+x.low,c=+x.close,r=p==null?h-l:Math.max(h-l,Math.abs(h-p),Math.abs(l-p));p=c;return r;});}
-  function atr(b,n){return rma(tr(b),n);}
-  function rsi(v,n=14){const g=[null],l=[null];for(let i=1;i<v.length;i++){const x=v[i]-v[i-1];g.push(Math.max(x,0));l.push(Math.max(-x,0));}const a=rma(g,n),b=rma(l,n);return v.map((_,i)=>a[i]==null||b[i]==null?null:b[i]===0?(a[i]>0?100:50):a[i]===0?0:100-100/(1+a[i]/b[i]));}
-  function adxCalc(b){const p=[null],m=[null];for(let i=1;i<b.length;i++){const u=+b[i].high- +b[i-1].high,d=+b[i-1].low- +b[i].low;p.push(u>d&&u>0?u:0);m.push(d>u&&d>0?d:0);}const t=tr(b),st=rma(t,14),sp=rma(p,14),sm=rma(m,14),dx=Array(b.length).fill(null);for(let i=0;i<b.length;i++){if(st[i]==null||st[i]===0||sp[i]==null||sm[i]==null)continue;const a=100*sp[i]/st[i],z=100*sm[i]/st[i],d=a+z;dx[i]=d?100*Math.abs(a-z)/d:0;}return rma(dx,14);}
-  function supertrend(b,f,n){const a=atr(b,n),o=Array(b.length).fill(null);let lp=0,up=0,dir=null;for(let i=0;i<b.length;i++){if(a[i]==null)continue;const x=b[i],s=(+x.open + +x.high + +x.low + +x.close)/4,c=+x.close,pc=i?+b[i-1].close:0;let lo=s-f*a[i],hi=s+f*a[i];lo=lo>lp||pc<lp?lo:lp;hi=hi<up||pc>up?hi:up;const nd=dir==null?(c<lo?-1:1):dir===-1?(c>hi?1:-1):(c<lo?-1:1);o[i]=nd===1?lo:hi;lp=lo;up=hi;dir=nd;}return o;}
-  function calculateSeries(b,cloudFactor){if(!b.length)return[];const c=b.map(x=>+x.close),v=b.map(x=>+(x.volume||0)),e150=ema(c,150),e250=ema(c,250),e200=ema(c,200),h55=hma(c,55),mf=ema(c,12),ms=ema(c,26),ml=c.map((_,i)=>mf[i]!=null&&ms[i]!=null?mf[i]-ms[i]:null),vm=ml.filter(x=>x!=null),vs=ema(vm,9),mSig=Array(b.length).fill(null);let q=0;ml.forEach((x,i)=>{if(x!=null)mSig[i]=vs[q++];});const mh=c.map((_,i)=>ml[i]!=null&&mSig[i]!=null?ml[i]-mSig[i]:null),r=rsi(c),a10=atr(b,10),a14=atr(b,14),a200=atr(b,200),st=supertrend(b,5,10),tc=supertrend(b,cloudFactor,10),adx=adxCalc(b),ve25=ema(v,25),ve26=ema(v,26),mt=Array(b.length).fill(0);for(let i=0;i<b.length;i++){if(i>=30){let hh=-Infinity,ll=Infinity;for(let j=i-30;j<i;j++){hh=Math.max(hh,+b[j].high);ll=Math.min(ll,+b[j].low);}mt[i]=c[i]>hh?1:c[i]<ll?-1:mt[i-1];}else if(i)mt[i]=mt[i-1];}const ts=Array(b.length).fill(0);let band=null,state=0;for(let i=0;i<b.length;i++){if(e200[i]==null||a200[i]==null)continue;const x=2*a200[i];if(band==null){state=c[i]>e200[i]?1:-1;band=state===1?e200[i]-x:e200[i]+x;}if(state===1){band=e200[i]-x;if(c[i]<band)state=-1;}else{band=e200[i]+x;if(c[i]>band)state=1;}ts[i]=state;}return b.map((x,i)=>({...x,rsi:r[i],ema150:e150[i],ema250:e250[i],ema200:e200[i],hma55:h55[i],macd_hist:mh[i],adx:adx[i],atr10:a10[i],atr14:a14[i],atr200:a200[i],supertrend:st[i],trend_cloud:tc[i],maintrend:mt[i],trend_state:ts[i],volume_ema25:ve25[i],volume_ema26:ve26[i]}));}
-  function pivots(b){if(!b.length)return null;const g=new Map();b.forEach(x=>{const p=new Intl.DateTimeFormat("en-CA",{timeZone:IST,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date(x.time*1000)),k=p.find(y=>y.type==="year").value+"-"+p.find(y=>y.type==="month").value+"-"+p.find(y=>y.type==="day").value;if(!g.has(k))g.set(k,[]);g.get(k).push(x);});const ss=[...g.values()];if(ss.length<2)return null;const z=ss[ss.length-2],h=Math.max(...z.map(x=>+x.high)),l=Math.min(...z.map(x=>+x.low)),c=+z[z.length-1].close,p=(h+l+c)/3,d=h-l;return{H:h,L:l,AVG:(h+l)/2,P:p,R1:2*p-l,S1:2*p-h,R2:p+d,S2:p-d,R3:h+2*(p-l),S3:l-2*(h-p)};}
-  function localSignal(c,p){if(c.supertrend==null||p.supertrend==null)return null;const x=+c.close,y=+p.close,bull=y<=+p.supertrend&&x>+c.supertrend,bear=y>=+p.supertrend&&x<+c.supertrend;if(!bull&&!bear)return null;if(filters.strong_signals_only&&(c.ema200==null||(bull&&x<=c.ema200)||(bear&&x>=c.ema200)))return null;if(filters.consolidation_filter&&(c.adx==null||c.adx<=20))return null;if(filters.high_volume_filter&&(c.volume_ema25==null||c.volume_ema26==null||c.volume_ema26===0||(c.volume_ema25-c.volume_ema26)/c.volume_ema26<=0))return null;if(filters.trend_cloud_filter){if(filters.trend_cloud_period==="New"){if(c.ema150==null||c.ema250==null||(bull&&c.ema150<=c.ema250)||(bear&&c.ema150>=c.ema250))return null;}else if(c.trend_cloud==null||(bull&&x<=c.trend_cloud)||(bear&&x>=c.trend_cloud))return null;}const t=+(c.trend_state||0);return{signal:bull?(t===1?"STRONG_BUY":"BUY"):(t===-1?"STRONG_SELL":"SELL"),side:bull?"LONG":"SHORT",price:x,timestamp:new Date(c.time*1000).toISOString(),trend_state:t===1?"BULLISH":t===-1?"BEARISH":"NEUTRAL"};}
-  function localSignals(b,count){const out=[];let seq=0;for(let i=1;i<Math.min(count,b.length);i++){const c=b[i],s=localSignal(c,b[i-1]);if(!s||c.atr14==null)continue;seq++;const e=s.price,band=2.2*c.atr14,sl=s.side==="LONG"?+c.low-band:+c.high+band,r=Math.abs(e-sl),time=istString(c.time,{day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:true})+" IST",stamp=new Date(c.time*1000).toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z"),tag=String(instrumentKey.split("|").pop()||"INSTRUMENT").replace(/[^a-zA-Z0-9]/g,"_").slice(0,48);out.push({...s,event_type:"ENTRY",instrument:instrumentKey,contract:selectedMeta.underlying||selectedMeta.underlying_symbol||selectedMeta.trading_symbol||instrumentKey,trading_symbol:selectedMeta.trading_symbol||instrumentKey,signal_no:seq,signal_seq:seq,trade_id:tag+"_"+s.side+"_"+stamp+"_IST_"+String(seq).padStart(4,"0"),time,timestamp_iso:s.timestamp,entry_price:e,entry:e,initial_sl:sl,sl,tp1:s.side==="LONG"?e+r:e-r,tp2:s.side==="LONG"?e+2*r:e-2*r,tp3:s.side==="LONG"?e+3*r:e-3*r,rsi:c.rsi,ema150:c.ema150,ema250:c.ema250,ema200:c.ema200,hma55:c.hma55,macd_histogram:c.macd_hist,adx:c.adx,trend:c.trend_state,supertrend:c.supertrend,atr14:c.atr14,maintrend:c.maintrend,trend_cloud:c.trend_cloud});}return out.slice(-500);}
-  function analyze(previewBar){if(!instrumentKey||candles.length<35)return;try{const src=previewBar?dedupeAndSort(candles.concat([previewBar])):candles,b=calculateSeries(src,filters.trend_cloud_period==="Long term"?7:4);if(!b.length)return;const x=b[b.length-1];renderAnalysis({indicators:{rsi:x.rsi,ema150:x.ema150,ema250:x.ema250,ema200:x.ema200,hma55:x.hma55,macd_hist:x.macd_hist,adx:x.adx,atr14:x.atr14,supertrend:x.supertrend,maintrend:x.maintrend,trend_cloud:x.trend_cloud,trend_state:x.trend_state},pivots:pivots(candles),signals:localSignals(b,candles.length)});}catch(e){console.error("Local Pro Chart calculation failed:",e);}}
+  // =========================================================================
+  //  Python-faithful indicator implementations (browser-side)
+  // =========================================================================
 
-
-  // ---------- Trade levels & markers ----------
-  function clearLines(arr) {
-    for (const line of arr || []) {
-      try { candleSeries.removePriceLine(line); } catch (_) {}
+  // EMA: pandas ewm(span=n, adjust=False, min_periods=1)
+  function ema(v, n) {
+    const alpha = 2 / (n + 1);
+    const out = Array(v.length).fill(null);
+    let prev = null;
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (x == null || !Number.isFinite(+x)) continue;
+      prev = prev === null ? +x : alpha * (+x) + (1 - alpha) * prev;
+      out[i] = prev;
     }
+    return out;
+  }
+
+  // RMA (Wilder): pandas ewm(alpha=1/n, adjust=False, min_periods=1) — starts from first non-null
+  function rma(v, n) {
+    const alpha = 1 / n;
+    const out = Array(v.length).fill(null);
+    let prev = null;
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (x == null || !Number.isFinite(+x)) continue;
+      prev = prev === null ? +x : alpha * (+x) + (1 - alpha) * prev;
+      out[i] = prev;
+    }
+    return out;
+  }
+
+  // WMA: rolling weighted mean, first valid at index n-1 (matches pandas rolling(length).apply)
+  function wma(v, n) {
+    const out = Array(v.length).fill(null);
+    if (n <= 0) return out;
+    const wsum = n * (n + 1) / 2;
+    for (let i = n - 1; i < v.length; i++) {
+      let s = 0, valid = true;
+      for (let j = 0; j < n; j++) {
+        const x = v[i - n + 1 + j];
+        if (x == null || !Number.isFinite(+x)) { valid = false; break; }
+        s += (+x) * (j + 1);
+      }
+      if (valid) out[i] = s / wsum;
+    }
+    return out;
+  }
+
+  // HMA: 2*WMA(n/2) - WMA(n), then WMA(sqrt(n)) — matches Python hma()
+  function hma(v, n) {
+    const half = Math.floor(n / 2);
+    const sqrtLen = Math.round(Math.sqrt(n));
+    const w1 = wma(v, half);
+    const w2 = wma(v, n);
+    const raw = v.map((_, i) => (w1[i] != null && w2[i] != null) ? 2 * w1[i] - w2[i] : null);
+    return wma(raw, sqrtLen);
+  }
+
+  // True range — matches Python atr_wilder TR calculation
+  function trueRange(b) {
+    const out = Array(b.length).fill(null);
+    let prevClose = null;
+    for (let i = 0; i < b.length; i++) {
+      const h = +b[i].high, l = +b[i].low, c = +b[i].close;
+      if (prevClose == null) out[i] = h - l;
+      else out[i] = Math.max(h - l, Math.abs(h - prevClose), Math.abs(l - prevClose));
+      prevClose = c;
+    }
+    return out;
+  }
+
+  function atr(b, n) {
+    return rma(trueRange(b), n);
+  }
+
+  // RSI Wilder — matches Python rsi_wilder (with fillna(100) for no-loss edge)
+  function rsi(close, n = 14) {
+    const d = close.map((_, i) => i === 0 ? null : (+close[i]) - (+close[i - 1]));
+    const g = d.map(x => x == null ? null : Math.max(x, 0));
+    const l = d.map(x => x == null ? null : Math.max(-x, 0));
+    const ag = rma(g, n);
+    const al = rma(l, n);
+    return close.map((_, i) => {
+      if (ag[i] == null || al[i] == null) return null;
+      if (al[i] === 0) return 100;          // no losses → 100 (Python fillna(100))
+      if (ag[i] === 0) return 0;            // no gains → 0
+      const rs = ag[i] / al[i];
+      return 100 - 100 / (1 + rs);
+    });
+  }
+
+  // MACD (12,26,9) — returns { macd, signal, hist }
+  function macdCalc(close, fast = 12, slow = 26, sig = 9) {
+    const mf = ema(close, fast);
+    const ms = ema(close, slow);
+    const macd = close.map((_, i) => (mf[i] != null && ms[i] != null) ? mf[i] - ms[i] : null);
+    // Signal line is EMA on the MACD series (only over its valid values)
+    const validMacd = macd.map(x => x == null ? null : x);
+    const sigLine = ema(validMacd, sig);
+    const hist = close.map((_, i) => (macd[i] != null && sigLine[i] != null) ? macd[i] - sigLine[i] : null);
+    return { macd, signal: sigLine, hist };
+  }
+
+  // ADX + DI (Wilder), matching Python dmi_adx
+  function dmiAdx(b, diLen = 14, adxLen = 14) {
+    const n = b.length;
+    const pdm = Array(n).fill(null);
+    const mdm = Array(n).fill(null);
+    for (let i = 1; i < n; i++) {
+      const up = (+b[i].high) - (+b[i - 1].high);
+      const down = (+b[i - 1].low) - (+b[i].low);
+      pdm[i] = (up > down && up > 0) ? up : 0;
+      mdm[i] = (down > up && down > 0) ? down : 0;
+    }
+    const tr = trueRange(b);
+    const tr_1 = tr.map((x, i) => i === 0 ? null : x); // align with pdm/mdm (no diff at 0)
+    const atrW = rma(tr_1, diLen);
+    const pdiA = rma(pdm, diLen);
+    const mdiA = rma(mdm, diLen);
+    const pdi = Array(n).fill(null);
+    const mdi = Array(n).fill(null);
+    for (let i = 0; i < n; i++) {
+      if (atrW[i] != null && atrW[i] !== 0 && pdiA[i] != null && mdiA[i] != null) {
+        pdi[i] = 100 * pdiA[i] / atrW[i];
+        mdi[i] = 100 * mdiA[i] / atrW[i];
+      }
+    }
+    const dx = Array(n).fill(null);
+    for (let i = 0; i < n; i++) {
+      if (pdi[i] == null || mdi[i] == null) continue;
+      const sum = pdi[i] + mdi[i];
+      dx[i] = sum === 0 ? 0 : 100 * Math.abs(pdi[i] - mdi[i]) / sum;
+    }
+    const adx = rma(dx, adxLen);
+    return { pdi, mdi, adx };
+  }
+
+  // Supertrend — faithful port of Python calc_supertrend(high, low, close, src, factor, length)
+  function calcSupertrend(b, factor, length) {
+    const high = b.map(x => +x.high);
+    const low = b.map(x => +x.low);
+    const close = b.map(x => +x.close);
+    const src = b.map(x => (+x.open + +x.high + +x.low + +x.close) / 4);
+    const atrA = atr(b, length);
+    const n = b.length;
+    const st = Array(n).fill(null);
+    let prevUb = null, prevLb = null, prevSt = null;
+    for (let i = 0; i < n; i++) {
+      if (atrA[i] == null) continue;
+      const ub = src[i] + factor * atrA[i];
+      const lb = src[i] - factor * atrA[i];
+      const pclose = i > 0 ? close[i - 1] : close[i];
+
+      if (prevLb == null) prevLb = lb;
+      if (prevUb == null) prevUb = ub;
+
+      const newLb = (lb > prevLb || pclose < prevLb) ? lb : prevLb;
+      const newUb = (ub < prevUb || pclose > prevUb) ? ub : prevUb;
+
+      let d;
+      if (prevSt != null && Math.abs(prevSt - prevUb) < 1e-9) {
+        // previous st was upper band → currently in downtrend
+        d = close[i] > newUb ? 1 : -1;
+      } else {
+        d = close[i] < newLb ? -1 : 1;
+      }
+      st[i] = d === 1 ? newLb : newUb;
+      prevSt = st[i];
+      prevUb = newUb;
+      prevLb = newLb;
+    }
+    return st;
+  }
+
+  // EMA+ATR trend state — faithful port of Python compute_trend_state
+  function computeTrendState(b, emaLen, atrLen, atrMult) {
+    const c = b.map(x => +x.close);
+    const e = ema(c, emaLen);
+    const aRaw = atr(b, atrLen);
+    const a = aRaw.map(x => x == null ? null : x * atrMult);
+    const n = c.length;
+    const trend = Array(n).fill(0);
+    const band = Array(n).fill(null);
+    let init = false, prev = 0;
+    for (let i = 0; i < n; i++) {
+      if (e[i] == null || a[i] == null) continue;
+      if (!init) {
+        if (c[i] > e[i]) { band[i] = e[i] - a[i]; trend[i] = 1; }
+        else { band[i] = e[i] + a[i]; trend[i] = -1; }
+        init = true; prev = trend[i];
+      } else {
+        if (prev === 1) { band[i] = e[i] - a[i]; trend[i] = c[i] < band[i] ? -1 : 1; }
+        else { band[i] = e[i] + a[i]; trend[i] = c[i] > band[i] ? 1 : -1; }
+        prev = trend[i];
+      }
+    }
+    return { trend, band };
+  }
+
+  // Donchian main trend (display only — not used for signal triggering)
+  function computeMainTrend(b) {
+    const n = b.length;
+    const out = Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      if (i >= 30) {
+        let hh = -Infinity, ll = Infinity;
+        for (let j = i - 30; j < i; j++) { hh = Math.max(hh, +b[j].high); ll = Math.min(ll, +b[j].low); }
+        const c = +b[i].close;
+        out[i] = c > hh ? 1 : (c < ll ? -1 : out[i - 1]);
+      } else if (i > 0) out[i] = out[i - 1];
+    }
+    return out;
+  }
+
+  // Full series calculation returning per-bar enriched objects
+  function calculateSeries(b, cloudFactor) {
+    if (!b.length) return [];
+    const c = b.map(x => +x.close);
+    const v = b.map(x => +(x.volume || 0));
+
+    const e150 = ema(c, 150);
+    const e250 = ema(c, 250);
+    const e200 = ema(c, 200);
+    const h55 = hma(c, 55);
+    const macdRes = macdCalc(c, 12, 26, 9);
+    const macdHist = macdRes.hist;
+    const r = rsi(c, 14);
+    const a10 = atr(b, 10);
+    const a14 = atr(b, 14);
+    const a200 = atr(b, 200);
+    const st = calcSupertrend(b, 5, 10);       // Supertrend(5,10)
+    const tc = calcSupertrend(b, cloudFactor, 10); // Trend cloud — alternate factor
+    const dmi = dmiAdx(b, 14, 14);
+    const ve25 = ema(v, 25);
+    const ve26 = ema(v, 26);
+    const mt = computeMainTrend(b);
+    const ts = computeTrendState(b, 200, 200, 2.0);
+
+    return b.map((x, i) => ({
+      ...x,
+      rsi: r[i],
+      ema150: e150[i],
+      ema250: e250[i],
+      ema200: e200[i],
+      hma55: h55[i],
+      macd_hist: macdHist[i],
+      adx: dmi.adx[i],
+      atr10: a10[i],
+      atr14: a14[i],
+      atr200: a200[i],
+      supertrend: st[i],
+      trend_cloud: tc[i],
+      maintrend: mt[i],
+      trend_state: ts.trend[i],
+      trend_band: ts.band[i],
+      volume_ema25: ve25[i],
+      volume_ema26: ve26[i],
+    }));
+  }
+
+  // Daily pivots from previous completed session (IST days)
+  function pivots(b) {
+    if (!b.length) return null;
+    const groups = new Map();
+    b.forEach(x => {
+      const p = new Intl.DateTimeFormat("en-CA", {
+        timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit",
+      }).formatToParts(new Date(x.time * 1000));
+      const key = p.find(y => y.type === "year").value + "-" +
+                  p.find(y => y.type === "month").value + "-" +
+                  p.find(y => y.type === "day").value;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(x);
+    });
+    const sessions = [...groups.values()];
+    if (sessions.length < 2) return null;
+    const prev = sessions[sessions.length - 2];
+    const h = Math.max(...prev.map(x => +x.high));
+    const l = Math.min(...prev.map(x => +x.low));
+    const c = +prev[prev.length - 1].close;
+    const P = (h + l + c) / 3;
+    const d = h - l;
+    return {
+      H: h, L: l, AVG: (h + l) / 2, P,
+      R1: 2 * P - l, S1: 2 * P - h,
+      R2: P + d, S2: P - d,
+      R3: h + 2 * (P - l), S3: l - 2 * (h - P),
+    };
+  }
+
+  // Signal generator — matches Python crossover/crossunder on close vs supertrend
+  function localSignal(c, p) {
+    if (c.supertrend == null || p.supertrend == null) return null;
+    const x = +c.close, y = +p.close;
+    const bull = y < +p.supertrend && x > +c.supertrend;
+    const bear = y > +p.supertrend && x < +c.supertrend;
+    if (!bull && !bear) return null;
+
+    // Optional filters
+    if (filters.strong_signals_only && (c.ema200 == null || (bull && x <= c.ema200) || (bear && x >= c.ema200))) return null;
+    if (filters.consolidation_filter && (c.adx == null || c.adx <= 20)) return null;
+    if (filters.high_volume_filter && (
+      c.volume_ema25 == null || c.volume_ema26 == null || c.volume_ema26 === 0 ||
+      (c.volume_ema25 - c.volume_ema26) / c.volume_ema26 <= 0
+    )) return null;
+    if (filters.trend_cloud_filter) {
+      if (filters.trend_cloud_period === "New") {
+        if (c.ema150 == null || c.ema250 == null ||
+            (bull && c.ema150 <= c.ema250) || (bear && c.ema150 >= c.ema250)) return null;
+      } else if (c.trend_cloud == null ||
+                 (bull && x <= c.trend_cloud) || (bear && x >= c.trend_cloud)) return null;
+    }
+
+    const trend_v = +(c.trend_state || 0);
+    const isBull = bull;
+    const strongBuy = isBull && trend_v === 1;
+    const strongSell = (!isBull) && trend_v === -1;
+    const signalStr = strongBuy ? "STRONG_BUY" : strongSell ? "STRONG_SELL" : isBull ? "BUY" : "SELL";
+    return {
+      signal: signalStr,
+      side: isBull ? "LONG" : "SHORT",
+      price: x,
+      timestamp: new Date(c.time * 1000).toISOString(),
+      trend_state: trend_v === 1 ? "BULLISH" : trend_v === -1 ? "BEARISH" : "NEUTRAL",
+      trend: trend_v,
+    };
+  }
+
+  function localSignals(b, count) {
+    const out = [];
+    let seq = 0;
+    for (let i = 1; i < Math.min(count, b.length); i++) {
+      const c = b[i];
+      const s = localSignal(c, b[i - 1]);
+      if (!s || c.atr14 == null) continue;
+      seq++;
+      const entry = s.price;
+      const band = 2.2 * c.atr14;
+      const sl = s.side === "LONG" ? +c.low - band : +c.high + band;
+      const risk = Math.abs(entry - sl);
+      const tp1 = s.side === "LONG" ? entry + risk : entry - risk;
+      const tp2 = s.side === "LONG" ? entry + 2 * risk : entry - 2 * risk;
+      const tp3 = s.side === "LONG" ? entry + 3 * risk : entry - 3 * risk;
+      const timeStr = istString(c.time, {
+        day: "2-digit", month: "short", year: "numeric",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
+      }) + " IST";
+      const parts = istDateParts(c.time);
+      const symLabel = (selectedMeta.trading_symbol || instrumentKey.split("|").pop() || "INSTRUMENT")
+        .replace(/[^a-zA-Z0-9]/g, "_").slice(0, 48);
+      const tradeId = `${symLabel}_${s.side}_${parts.date}_${parts.time}_IST_${String(seq).padStart(4, "0")}`;
+      out.push({
+        ...s,
+        event_type: "ENTRY",
+        instrument: instrumentKey,
+        contract: selectedMeta.underlying || selectedMeta.underlying_symbol || selectedMeta.trading_symbol || instrumentKey,
+        trading_symbol: selectedMeta.trading_symbol || instrumentKey,
+        signal_no: seq,
+        signal_seq: seq,
+        trade_id: tradeId,
+        time: timeStr,
+        timestamp_iso: s.timestamp,
+        entry_price: entry,
+        entry: entry,
+        initial_sl: sl,
+        sl: sl,
+        tp1, tp2, tp3,
+        rsi: c.rsi,
+        ema150: c.ema150,
+        ema250: c.ema250,
+        ema200: c.ema200,
+        hma55: c.hma55,
+        macd_histogram: c.macd_hist,
+        adx: c.adx,
+        trend: c.trend_state,
+        supertrend: c.supertrend,
+        atr14: c.atr14,
+        maintrend: c.maintrend,
+        trend_cloud: c.trend_cloud,
+      });
+    }
+    return out.slice(-500);
+  }
+
+  // analyze — runs on optional preview bar during live updates
+  function analyze(previewBar) {
+    if (!instrumentKey || candles.length < 35) return;
+    try {
+      const src = previewBar ? dedupeAndSort(candles.concat([previewBar])) : candles;
+      const b = calculateSeries(src, filters.trend_cloud_period === "Long term" ? 7 : 4);
+      if (!b.length) return;
+      const x = b[b.length - 1];
+      renderAnalysis({
+        indicators: {
+          rsi: x.rsi, ema150: x.ema150, ema250: x.ema250, ema200: x.ema200,
+          hma55: x.hma55, macd_hist: x.macd_hist, adx: x.adx, atr14: x.atr14,
+          supertrend: x.supertrend, maintrend: x.maintrend, trend_cloud: x.trend_cloud,
+          trend_state: x.trend_state,
+        },
+        pivots: pivots(candles),
+        signals: localSignals(b, candles.length),
+      });
+    } catch (e) {
+      console.error("Local Pro Chart calculation failed:", e);
+    }
+  }
+
+  // ---------- Trade levels, markers, pivots ----------
+  function clearLines(arr) {
+    for (const line of arr || []) { try { candleSeries.removePriceLine(line); } catch (_) {} }
   }
 
   function drawTradeLevels(signal) {
@@ -1019,10 +1422,7 @@ body {
       if (!Number.isFinite(price)) continue;
       window.tradeLines.push(
         candleSeries.createPriceLine({
-          price,
-          color,
-          lineWidth: 1,
-          lineStyle: 2,
+          price, color, lineWidth: 1, lineStyle: 2,
           axisLabelVisible: true,
           title: `${title} ${fmt(price)}${stamp ? " · " + stamp : ""}`,
         })
@@ -1033,7 +1433,7 @@ body {
   function setSignalMarkers(signals) {
     if (!candleSeries) return;
     const items = (signals || [])
-      .map((s) => {
+      .map(s => {
         const t = signalTimeSec(s);
         if (!t) return null;
         const side = String(s.side || "").toUpperCase();
@@ -1049,11 +1449,7 @@ body {
       })
       .filter(Boolean)
       .sort((a, b) => a.time - b.time);
-    try {
-      candleSeries.setMarkers(items);
-    } catch (e) {
-      console.warn("setMarkers:", e);
-    }
+    try { candleSeries.setMarkers(items); } catch (e) { console.warn("setMarkers:", e); }
   }
 
   function drawPivots(p) {
@@ -1066,10 +1462,7 @@ body {
         candleSeries.createPriceLine({
           price: Number(v),
           color: k.startsWith("R") ? "#f23645" : k.startsWith("S") ? "#089981" : "#f5c451",
-          lineWidth: 1,
-          lineStyle: 1,
-          axisLabelVisible: true,
-          title: `${k} ${fmt(v)}`,
+          lineWidth: 1, lineStyle: 1, axisLabelVisible: true, title: `${k} ${fmt(v)}`,
         })
       );
     }
@@ -1079,91 +1472,52 @@ body {
         .join("") || '<span class="text-secondary small">No pivot levels.</span>';
   }
 
-  // ---------- Rendering ----------
   function renderAnalysis(data) {
     const metrics = data.indicators || {};
     $("metrics").innerHTML =
-      indicatorNames
-        .filter(([k]) => visible.has(k))
+      indicatorNames.filter(([k]) => visible.has(k))
         .map(([k, label]) => `<div class="metric"><small>${label}</small><b>${fmt(metrics[k])}</b></div>`)
         .join("") || '<span class="text-secondary small">All metrics hidden.</span>';
 
     drawPivots(data.pivots);
 
     const allSignals = Array.isArray(data.signals) ? data.signals : [];
-    // Show all signal rows (ENTRY event type optional for backward-compat)
-    const items = allSignals.filter((x) => !x.event_type || x.event_type === "ENTRY");
+    const items = allSignals.filter(x => !x.event_type || x.event_type === "ENTRY");
 
     $("signals").innerHTML =
-      items
-        .slice()
-        .reverse()
-        .map((s) => {
-          const isBuy = String(s.side || "").toUpperCase() === "LONG" || String(s.signal || "").includes("BUY");
-          const entry = s.entry_price !== undefined ? s.entry_price : s.entry;
-          const sl = s.initial_sl !== undefined ? s.initial_sl : s.sl;
-          return (
-            `<div class="signal ${isBuy ? "buy" : "sell"}">` +
-            `<strong>${s.signal} · ${s.side || ""}</strong>` +
-            `<div class="text-secondary small">${s.trading_symbol || s.instrument || ""} · ${s.time || s.timestamp_iso || s.timestamp || ""}${s.trade_id ? " · " + s.trade_id : ""}</div>` +
-            `<div class="levels">` +
-            `<span>Entry ${fmt(entry)}</span>` +
-            `<span>SL ${fmt(sl)}</span>` +
-            `<span>TP1 ${fmt(s.tp1)}</span>` +
-            `<span>TP2 ${fmt(s.tp2)}</span>` +
-            `<span>TP3 ${fmt(s.tp3)}</span>` +
-            `<span>RSI ${fmt(s.rsi)}</span>` +
-            `<span>EMA150 ${fmt(s.ema150)}</span>` +
-            `<span>EMA250 ${fmt(s.ema250)}</span>` +
-            `<span>HMA55 ${fmt(s.hma55)}</span>` +
-            `<span>MACD ${fmt(s.macd_histogram)}</span>` +
-            `<span>ADX ${fmt(s.adx)}</span>` +
-            `<span>Trend ${s.trend ?? "—"}</span>` +
-            `</div></div>`
-          );
-        })
-        .join("") || '<span class="text-secondary small">No confirmed signals in loaded history.</span>';
+      items.slice().reverse().map(s => {
+        const isBuy = String(s.side || "").toUpperCase() === "LONG" || String(s.signal || "").includes("BUY");
+        const entry = s.entry_price !== undefined ? s.entry_price : s.entry;
+        const sl = s.initial_sl !== undefined ? s.initial_sl : s.sl;
+        return (
+          `<div class="signal ${isBuy ? "buy" : "sell"}">` +
+          `<strong>${s.signal} · ${s.side || ""}</strong>` +
+          `<div class="text-secondary small">${s.trading_symbol || s.instrument || ""} · ${s.time || s.timestamp_iso || s.timestamp || ""}${s.trade_id ? " · " + s.trade_id : ""}</div>` +
+          `<div class="levels">` +
+          `<span>Entry ${fmt(entry)}</span>` +
+          `<span>SL ${fmt(sl)}</span>` +
+          `<span>TP1 ${fmt(s.tp1)}</span>` +
+          `<span>TP2 ${fmt(s.tp2)}</span>` +
+          `<span>TP3 ${fmt(s.tp3)}</span>` +
+          `<span>RSI ${fmt(s.rsi)}</span>` +
+          `<span>EMA150 ${fmt(s.ema150)}</span>` +
+          `<span>EMA250 ${fmt(s.ema250)}</span>` +
+          `<span>HMA55 ${fmt(s.hma55)}</span>` +
+          `<span>MACD ${fmt(s.macd_histogram)}</span>` +
+          `<span>ADX ${fmt(s.adx)}</span>` +
+          `<span>Trend ${s.trend ?? "—"}</span>` +
+          `</div></div>`
+        );
+      }).join("") || '<span class="text-secondary small">No confirmed signals in loaded history.</span>';
 
     drawTradeLevels(items.length ? items[items.length - 1] : null);
     setSignalMarkers(items);
   }
 
-  // ---------- History APIs (raw OHLCV candles only) ----------
-  async function fetchHistorical() {
-    const r = await fetch(
-      `/api/chart2/candles?instrument_key=${encodeURIComponent(instrumentKey)}&interval=1minute`
-    );
-    const d = await r.json();
-    if (!r.ok || !Array.isArray(d.candles)) {
-      throw new Error(d.error || d.detail || "History unavailable");
-    }
-    return { candles: d.candles, meta: d.meta || null };
-  }
-
-  async function fetchIntraday() {
-    // Optional endpoint — if unavailable, gracefully returns empty list
-    try {
-      const r = await fetch(
-        `/api/chart2/intraday?instrument_key=${encodeURIComponent(instrumentKey)}&interval=1minute`
-      );
-      if (!r.ok) return { candles: [], meta: null };
-      const d = await r.json();
-      return { candles: Array.isArray(d.candles) ? d.candles : [], meta: d.meta || null };
-    } catch (_) {
-      return { candles: [], meta: null };
-    }
-  }
-
   // ---------- Live WebSocket ----------
-  function payloadKey(p) {
-    return p.instrument_key || p.instrumentKey || p.key || p.info?.instrument_key || "";
-  }
-  function tickPrice(p) {
-    return Number(p.ltp ?? p.feed?.ltpc?.ltp ?? p.feed?.ltp ?? p.data?.ltp ?? p.data?.feed?.ltpc?.ltp);
-  }
-  function tickTime(p) {
-    return timestampSec(p.timestamp ?? p.currentTs ?? p.feed?.ltpc?.ltt ?? p.feed?.timestamp ?? Date.now());
-  }
+  function payloadKey(p) { return p.instrument_key || p.instrumentKey || p.key || p.info?.instrument_key || ""; }
+  function tickPrice(p) { return Number(p.ltp ?? p.feed?.ltpc?.ltp ?? p.feed?.ltp ?? p.data?.ltp ?? p.data?.feed?.ltpc?.ltp); }
+  function tickTime(p) { return timestampSec(p.timestamp ?? p.currentTs ?? p.feed?.ltpc?.ltt ?? p.feed?.timestamp ?? Date.now()); }
 
   let lastLiveAnalysisAt = 0;
   function refreshLiveAnalysis() {
@@ -1177,7 +1531,6 @@ body {
     if (payloadKey(p) !== instrumentKey) return;
     const price = tickPrice(p);
     if (!Number.isFinite(price) || price <= 0) return;
-
     updateHeaderLtp(price);
 
     const snap = p.candle_1m || p.feed?.candle_1m || p.data?.candle_1m || {};
@@ -1195,8 +1548,7 @@ body {
 
     if (currentMinute === null) {
       currentMinute = minute;
-      currentLive = Object.keys(snap).length
-        ? fromSnap()
+      currentLive = Object.keys(snap).length ? fromSnap()
         : { time: minute, open: price, high: price, low: price, close: price, volume: 0 };
       candleSeries.update(currentLive);
       refreshLiveAnalysis();
@@ -1211,8 +1563,7 @@ body {
       }
       discardFirstMinute = false;
       currentMinute = minute;
-      currentLive = Object.keys(snap).length
-        ? fromSnap()
+      currentLive = Object.keys(snap).length ? fromSnap()
         : { time: minute, open: price, high: price, low: price, close: price, volume: 0 };
     } else if (Object.keys(snap).length) {
       currentLive = fromSnap();
@@ -1226,13 +1577,8 @@ body {
   }
 
   function connectSocket() {
-    if (socket) {
-      try { socket.close(); } catch (_) {}
-    }
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
+    if (socket) { try { socket.close(); } catch (_) {} }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     setStatus("connecting", "Connecting");
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     socket = new WebSocket(`${protocol}//${location.host}/all-feeds?instrument_key=${encodeURIComponent(instrumentKey)}`);
@@ -1257,52 +1603,50 @@ body {
   // ---------- Main init sequence ----------
   async function initialize(force = false) {
     if (initializing) return;
-    if (!instrumentKey) {
-      setStatus("disconnected", "Select an instrument");
-      return;
-    }
+    if (!instrumentKey) { setStatus("disconnected", "Select an instrument"); return; }
     initializing = true;
 
-    // Close any existing live socket — we do not connect live until calculations are done
-    if (socket) {
-      try { socket.close(); } catch (_) {}
-      socket = null;
-    }
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
+    // Close any existing live socket — live feed only starts AFTER calculations finish
+    if (socket) { try { socket.close(); } catch (_) {} socket = null; }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
 
     setStatus("connecting", "Loading history");
-    showLoading("Fetching historical candles…", 8);
+    showLoading("Fetching historical candles from Upstox…", 5);
     lastLtp = null;
     if ($("topSymbolKey")) $("topSymbolKey").textContent = instrumentKey;
-    if ($("chartSub")) $("chartSub").textContent = "1-minute · Selected instrument's own OHLC · loading…";
+    if ($("chartSub")) $("chartSub").textContent = "1-minute · fetching Upstox history…";
 
     try {
-      // 1) Historical candles
+      // 1) Historical candles directly from Upstox
       const hist = await fetchHistorical();
-      showLoading("Fetching intraday candles…", 28);
+      showLoading("Fetching intraday candles from Upstox…", 42);
 
-      // 2) Intraday candles (today)
+      // 2) Intraday candles directly from Upstox
       const intra = await fetchIntraday();
 
-      // 3) Combine + normalize + dedupe + sort
-      showLoading("Building combined candle series…", 42);
-      const now = Math.floor(Date.now() / 60000) * 60;
+      if (!(hist.candles?.length) && !(intra.candles?.length)) {
+        throw new Error(
+          "No candles returned. Ensure the instrument key is valid and the Upstox access token has " +
+          "read access (or the API allows unauthenticated historical access)."
+        );
+      }
+
+      // 3) Combine + normalize + dedupe + sort (matches Python list(hist) + list(intra))
+      showLoading("Building combined candle series…", 56);
+      const nowMinute = Math.floor(Date.now() / 60000) * 60;
       const rows = dedupeAndSort(
         [...(hist.candles || []), ...(intra.candles || [])]
           .map(normalize)
-          .filter((x) => Number.isFinite(x.time) && Number.isFinite(x.close))
-      ).filter((x) => x.time < now);
+          .filter(x => Number.isFinite(x.time) && Number.isFinite(x.close))
+      ).filter(x => x.time < nowMinute);
 
       candles = rows.slice(-2500);
       currentMinute = null;
       currentLive = null;
       discardFirstMinute = true;
 
-      // 4) Render candles
-      showLoading("Plotting candles…", 58);
+      // 4) Plot candles
+      showLoading("Plotting candles…", 70);
       candleSeries.setData(candles.map(({ volume, ...c }) => c));
       if (candles.length) {
         chart.timeScale().fitContent();
@@ -1310,26 +1654,26 @@ body {
       }
 
       const resolvedName =
-        hist.meta?.trading_symbol ||
-        intra.meta?.trading_symbol ||
-        selectedMeta?.trading_symbol ||
-        instrumentKey;
+        hist.meta?.trading_symbol || intra.meta?.trading_symbol ||
+        selectedMeta?.trading_symbol || instrumentKey;
       if ($("chartTitle")) $("chartTitle").textContent = resolvedName;
       if ($("topSymbolName")) $("topSymbolName").textContent = resolvedName;
 
-      // 5) Calculate indicators and confirmed signals locally in this browser.
-      showLoading("Calculating indicators & signals in browser…", 78);
+      // 5) Calculate indicators & signals locally (browser) — WAIT for completion
+      showLoading("Calculating indicators & signals in browser…", 86);
+      // Defer one frame so the loader renders before the heavy loop
+      await new Promise(res => requestAnimationFrame(() => setTimeout(res, 0)));
       analyze();
 
-      // 6) Connect live WebSocket — only after calculations complete
-      showLoading("Connecting live feed…", 94);
+      // 6) Connect live WebSocket only after calculations complete
+      showLoading("Connecting live feed…", 96);
       connectSocket();
       if ($("chartSub")) {
         $("chartSub").textContent =
-          `1-minute · ${candles.length} bars loaded · history + intraday · live feed connecting`;
+          `1-minute · ${candles.length} bars · history + intraday · live feed connecting`;
       }
 
-      // 7) Done — hide loading overlay
+      // 7) Done
       showLoading("Ready", 100);
       setTimeout(hideLoading, 180);
     } catch (e) {
@@ -1356,10 +1700,7 @@ body {
 
   async function search() {
     const q = $("search").value.trim();
-    if (q.length < 2) {
-      $("searchResults").classList.remove("visible");
-      return;
-    }
+    if (q.length < 2) { $("searchResults").classList.remove("visible"); return; }
     try {
       const r = await fetch(`/api/chart2/search?query=${encodeURIComponent(q)}&records=20`);
       const d = await r.json();
@@ -1369,21 +1710,19 @@ body {
       if (!items.length) {
         $("searchResults").innerHTML = '<div class="search-result-empty">No matches</div>';
       } else {
-        $("searchResults").innerHTML = items
-          .map((x) => {
-            const metaBits = [];
-            if (x.strike_price != null) metaBits.push("₹" + Number(x.strike_price).toFixed(0));
-            if (x.expiry) metaBits.push(x.expiry);
-            const typeLabel = String(x.instrument_type || "—").toUpperCase();
-            return (
-              `<div class="search-result-item" data-key="${encodeURIComponent(x.instrument_key)}">` +
-              `<span class="sym">${x.trading_symbol}</span>` +
-              `<span class="meta">${metaBits.join(" · ")}</span>` +
-              `<span class="pill ${pillClassFor(x)}">${typeLabel}</span>` +
-              `</div>`
-            );
-          })
-          .join("");
+        $("searchResults").innerHTML = items.map(x => {
+          const metaBits = [];
+          if (x.strike_price != null) metaBits.push("₹" + Number(x.strike_price).toFixed(0));
+          if (x.expiry) metaBits.push(x.expiry);
+          const typeLabel = String(x.instrument_type || "—").toUpperCase();
+          return (
+            `<div class="search-result-item" data-key="${encodeURIComponent(x.instrument_key)}">` +
+            `<span class="sym">${x.trading_symbol}</span>` +
+            `<span class="meta">${metaBits.join(" · ")}</span>` +
+            `<span class="pill ${pillClassFor(x)}">${typeLabel}</span>` +
+            `</div>`
+          );
+        }).join("");
       }
       $("searchResults").classList.add("visible");
     } catch (_) {
@@ -1392,10 +1731,7 @@ body {
   }
 
   let searchTimer = null;
-  $("search").addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(search, 280);
-  });
+  $("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 280); });
   $("search").addEventListener("keydown", (e) => {
     if (e.key === "Enter") search();
     else if (e.key === "Escape") $("searchResults").classList.remove("visible");
@@ -1409,7 +1745,7 @@ body {
     if (!row?.dataset.key) return;
     const nextKey = decodeURIComponent(row.dataset.key);
     instrumentKey = nextKey;
-    selectedMeta = (window.proChartSearchResults || []).find((x) => x.instrument_key === instrumentKey) || {};
+    selectedMeta = (window.proChartSearchResults || []).find(x => x.instrument_key === instrumentKey) || {};
     $("searchResults").classList.remove("visible");
     $("search").value = "";
     history.replaceState(null, "", `/pro-chart/${encodeURIComponent(instrumentKey)}`);
@@ -1423,12 +1759,9 @@ body {
   $("refresh").onclick = () => initialize(true);
 
   // ---------- Indicator & filter toggles ----------
-  $("indicatorControls").innerHTML = indicatorNames
-    .map(
-      ([k, label]) =>
-        `<label class="toggle-chip"><input type="checkbox" checked data-indicator="${k}"><span>${label}</span></label>`
-    )
-    .join("");
+  $("indicatorControls").innerHTML = indicatorNames.map(([k, label]) =>
+    `<label class="toggle-chip"><input type="checkbox" checked data-indicator="${k}"><span>${label}</span></label>`
+  ).join("");
   $("indicatorControls").onchange = (e) => {
     const k = e.target.dataset.indicator;
     if (!k) return;
@@ -1442,12 +1775,9 @@ body {
     ["high_volume_filter", "High volume"],
     ["trend_cloud_filter", "Trend cloud"],
   ];
-  $("filterControls").innerHTML = filterNames
-    .map(
-      ([k, label]) =>
-        `<label class="toggle-chip"><input type="checkbox" data-filter="${k}"><span>${label}</span></label>`
-    )
-    .join("");
+  $("filterControls").innerHTML = filterNames.map(([k, label]) =>
+    `<label class="toggle-chip"><input type="checkbox" data-filter="${k}"><span>${label}</span></label>`
+  ).join("");
   $("filterControls").onchange = (e) => {
     const k = e.target.dataset.filter;
     if (!k) return;
@@ -1457,11 +1787,8 @@ body {
 
   // ---------- Boot ----------
   initChart();
-  if (instrumentKey) {
-    initialize(false);
-  } else {
-    setStatus("disconnected", "Select an instrument");
-  }
+  if (instrumentKey) initialize(false);
+  else setStatus("disconnected", "Select an instrument");
 })();
 </script>
 {% endblock %}
