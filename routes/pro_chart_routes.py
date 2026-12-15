@@ -63,9 +63,10 @@ async def analyze(request: Request):
         key = str(payload.get("instrument_key") or "").strip()
         candles = payload.get("candles")
         filters = payload.get("filters") or {}
+        instrument_meta = payload.get("instrument_meta") or {}
         if not key:
             raise ValueError("instrument_key is required")
-        result = pro_chart_engine.analyze(key, candles, filters)
+        result = pro_chart_engine.analyze(key, candles, filters, instrument_meta)
         return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
