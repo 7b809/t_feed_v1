@@ -310,15 +310,47 @@ body {
   white-space: nowrap;
 }
 
+.plot-legend-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  background: rgba(19, 23, 34, 0.72);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+.legend-items {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.legend-swatch {
+  width: 14px;
+  height: 2px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
 #chart {
-  height: clamp(360px, calc(100dvh - 210px), 780px);
+  height: clamp(360px, calc(100dvh - 245px), 780px);
   width: 100%;
   background: var(--bg);
 }
 
 .toolbar {
   display: flex;
-  gap: 8px;
+  gap: 7px;
   align-items: center;
   flex-wrap: wrap;
 }
@@ -344,7 +376,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 6px 11px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -352,6 +384,11 @@ body {
   background: var(--surface-3);
   border-color: var(--blue);
   color: #fff;
+}
+.btn-pro.active {
+  background: rgba(245, 196, 81, 0.16);
+  border-color: rgba(245, 196, 81, 0.55);
+  color: #f5c451;
 }
 
 .note {
@@ -470,11 +507,38 @@ body {
   border: 1px solid var(--border);
   border-left: 3px solid var(--blue);
   margin-bottom: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.signal:hover {
+  background: var(--surface-3);
+}
+.signal.selected {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 1px rgba(41, 98, 255, 0.45);
 }
 .signal:last-child { margin-bottom: 0; }
 .signal.sell { border-left-color: var(--red); }
 .signal.buy { border-left-color: var(--green); }
+.signal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .signal strong { font-size: 12.5px; color: #fff; }
+.outcome-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.outcome-active { background: rgba(41, 98, 255, 0.2); color: #8ab0ff; }
+.outcome-tp { background: rgba(8, 153, 129, 0.22); color: #6ee7c2; }
+.outcome-sl { background: rgba(242, 54, 69, 0.22); color: #ff8a95; }
+
 .signal .levels {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -615,16 +679,32 @@ body {
           <select id="timeframe" class="form-select" aria-label="Timeframe">
             <option value="1minute">1 minute</option>
           </select>
+          <button type="button" id="togglePivotsBtn" class="btn-pro" aria-pressed="false" title="Toggle Pivot Points on chart (disabled by default)">
+            <i class="bi bi-layers"></i><span>Pivots: OFF</span>
+          </button>
+          <button type="button" id="fitChartBtn" class="btn-pro" title="Fit chart to loaded candles">
+            <i class="bi bi-arrows-fullscreen"></i><span>Fit</span>
+          </button>
           <button type="button" id="refresh" class="btn-pro">
-            <i class="bi bi-arrow-clockwise"></i><span>Refresh history</span>
+            <i class="bi bi-arrow-clockwise"></i><span>Refresh</span>
           </button>
         </div>
       </div>
+
+      <div class="plot-legend-strip">
+        <div class="legend-items">
+          <span class="legend-chip"><span class="legend-swatch" style="background:#2962ff;"></span>Entry</span>
+          <span class="legend-chip"><span class="legend-swatch" style="background:#f23645;"></span>Stop-Loss</span>
+          <span class="legend-chip"><span class="legend-swatch" style="background:#089981;"></span>TP1 / TP2 / TP3</span>
+          <span class="legend-chip"><span class="legend-swatch" style="background:#f5c451; border-top:1px dashed #f5c451;"></span>Pivots (Off by default)</span>
+        </div>
+        <div id="plotCutInfo">Trade lines cut at SL / TP3 / opposite signal</div>
+      </div>
+
       <div id="chart"></div>
       <div class="note">
-        Candles are fetched directly from Upstox v3 (historical + intraday). All indicators &amp; signals are
-        calculated locally in your browser — no backend candle or indicator API is used. Live feed connects
-        only after calculations complete.
+        Candles are fetched directly from Upstox v3 (historical + intraday). Entry, SL, and TP lines are bounded segments
+        that terminate when SL or targets are hit or an opposite signal occurs. Pivot lines are disabled by default.
       </div>
     </section>
 
@@ -646,7 +726,7 @@ body {
 
           <div class="note px-0 pb-0 mt-2 bg-transparent">
             Metric switches control panel visibility. Optional filters change signal qualification. Supertrend
-            crossover remains the required trigger (matching the Python logic).
+            crossover remains the required trigger.
           </div>
         </div>
       </section>
@@ -662,7 +742,7 @@ body {
 
       <section class="panel wide">
         <div class="section">
-          <h3><i class="bi bi-bell"></i>Signal history</h3>
+          <h3><i class="bi bi-bell"></i>Signal history <span class="text-secondary fw-normal small">(click to focus)</span></h3>
           <div class="history" id="signals">
             <span class="text-secondary small">No confirmed signals yet.</span>
           </div>
@@ -679,7 +759,7 @@ body {
     <div class="loading-stage" id="loadingStage">Initializing</div>
     <div class="loading-bar"><div class="loading-fill" id="loadingFill"></div></div>
     <div class="loading-hint">
-      Fetching candles from Upstox v3 → combining → calculating indicators &amp; signals in browser → plotting → connecting live feed
+      Fetching candles from Upstox v3 → combining → calculating indicators & signals in browser → plotting → connecting live feed
     </div>
   </div>
 </div>
@@ -707,10 +787,20 @@ body {
   let lastLtp = null;
   let initializing = false;
 
+  // Pivot chart overlay is DISABLED by default
+  let showPivotLinesOnChart = false;
+  let latestPivotsData = null;
+  let latestSignalsList = [];
+  let selectedSignalIndex = null; // null => latest signal
+
+  // Bounded line series references
+  let tradeLineSeriesList = [];
+  let pivotLineSeriesList = [];
+
   // Access token for direct Upstox API calls (expose via template context: upstox_access_token)
   const UPSTOX_TOKEN = {{ (upstox_access_token or '') | tojson }};
   const UPSTOX_API_BASE = "https://api.upstox.com/v3/historical-candle";
-  const HISTORY_DAYS = 30; // fetches ~30 days for warmup (EMA250 / ATR200 settle)
+  const HISTORY_DAYS = 30;
 
   const filters = {
     strong_signals_only: false,
@@ -770,6 +860,7 @@ body {
 
   function signalTimeSec(s) {
     if (!s) return null;
+    if (s.bar_time) return Number(s.bar_time);
     if (s.timestamp_iso) return timestampSec(s.timestamp_iso);
     if (s.timestamp) return timestampSec(s.timestamp);
     if (typeof s.time === "number") return s.time > 1e12 ? Math.floor(s.time / 1000) : Math.floor(s.time);
@@ -908,14 +999,12 @@ body {
     }).observe(container);
   }
 
-  // ---------- Direct Upstox fetch (no backend) ----------
-  // Response shape: { status, data: { candles: [[ts, o, h, l, c, v, oi], ...] } }
+  // ---------- Direct Upstox fetch ----------
   async function fetchHistorical() {
     const endDate = new Date();
     const startDate = new Date(endDate.getTime());
     startDate.setDate(startDate.getDate() - HISTORY_DAYS);
 
-    // 7-day batches (matching Python fetch_historical_candles)
     const batches = [];
     let cur = new Date(startDate.getTime());
     while (cur <= endDate) {
@@ -935,14 +1024,10 @@ body {
       showLoading(`Fetching history batch ${i + 1}/${totalBatches}…`, 8 + Math.round((i / totalBatches) * 30));
       try {
         const r = await fetch(url, { headers: buildHeaders() });
-        if (!r.ok) {
-          console.warn(`History batch ${i+1} HTTP ${r.status}`);
-          continue;
-        }
+        if (!r.ok) continue;
         const d = await r.json();
         const list = (d && d.data && d.data.candles) || [];
         if (list.length) allCandles.push(...list);
-        // brief pause to be gentle on rate limits
         await new Promise(res => setTimeout(res, 120));
       } catch (e) {
         console.warn(`History batch ${i+1} failed:`, e);
@@ -963,7 +1048,6 @@ body {
     }
   }
 
-  // ---------- Normalization (accepts Upstox array or object shapes) ----------
   function normalize(raw) {
     if (Array.isArray(raw)) {
       return {
@@ -992,10 +1076,8 @@ body {
   }
 
   // =========================================================================
-  //  Python-faithful indicator implementations (browser-side)
+  //  Indicator calculations
   // =========================================================================
-
-  // EMA: pandas ewm(span=n, adjust=False, min_periods=1)
   function ema(v, n) {
     const alpha = 2 / (n + 1);
     const out = Array(v.length).fill(null);
@@ -1009,7 +1091,6 @@ body {
     return out;
   }
 
-  // RMA (Wilder): pandas ewm(alpha=1/n, adjust=False, min_periods=1) — starts from first non-null
   function rma(v, n) {
     const alpha = 1 / n;
     const out = Array(v.length).fill(null);
@@ -1023,7 +1104,6 @@ body {
     return out;
   }
 
-  // WMA: rolling weighted mean, first valid at index n-1 (matches pandas rolling(length).apply)
   function wma(v, n) {
     const out = Array(v.length).fill(null);
     if (n <= 0) return out;
@@ -1040,7 +1120,6 @@ body {
     return out;
   }
 
-  // HMA: 2*WMA(n/2) - WMA(n), then WMA(sqrt(n)) — matches Python hma()
   function hma(v, n) {
     const half = Math.floor(n / 2);
     const sqrtLen = Math.round(Math.sqrt(n));
@@ -1050,7 +1129,6 @@ body {
     return wma(raw, sqrtLen);
   }
 
-  // True range — matches Python atr_wilder TR calculation
   function trueRange(b) {
     const out = Array(b.length).fill(null);
     let prevClose = null;
@@ -1067,7 +1145,6 @@ body {
     return rma(trueRange(b), n);
   }
 
-  // RSI Wilder — matches Python rsi_wilder (with fillna(100) for no-loss edge)
   function rsi(close, n = 14) {
     const d = close.map((_, i) => i === 0 ? null : (+close[i]) - (+close[i - 1]));
     const g = d.map(x => x == null ? null : Math.max(x, 0));
@@ -1076,26 +1153,21 @@ body {
     const al = rma(l, n);
     return close.map((_, i) => {
       if (ag[i] == null || al[i] == null) return null;
-      if (al[i] === 0) return 100;          // no losses → 100 (Python fillna(100))
-      if (ag[i] === 0) return 0;            // no gains → 0
-      const rs = ag[i] / al[i];
-      return 100 - 100 / (1 + rs);
+      if (al[i] === 0) return 100;
+      if (ag[i] === 0) return 0;
+      return 100 - 100 / (1 + ag[i] / al[i]);
     });
   }
 
-  // MACD (12,26,9) — returns { macd, signal, hist }
   function macdCalc(close, fast = 12, slow = 26, sig = 9) {
     const mf = ema(close, fast);
     const ms = ema(close, slow);
     const macd = close.map((_, i) => (mf[i] != null && ms[i] != null) ? mf[i] - ms[i] : null);
-    // Signal line is EMA on the MACD series (only over its valid values)
-    const validMacd = macd.map(x => x == null ? null : x);
-    const sigLine = ema(validMacd, sig);
+    const sigLine = ema(macd.map(x => x == null ? null : x), sig);
     const hist = close.map((_, i) => (macd[i] != null && sigLine[i] != null) ? macd[i] - sigLine[i] : null);
     return { macd, signal: sigLine, hist };
   }
 
-  // ADX + DI (Wilder), matching Python dmi_adx
   function dmiAdx(b, diLen = 14, adxLen = 14) {
     const n = b.length;
     const pdm = Array(n).fill(null);
@@ -1107,7 +1179,7 @@ body {
       mdm[i] = (down > up && down > 0) ? down : 0;
     }
     const tr = trueRange(b);
-    const tr_1 = tr.map((x, i) => i === 0 ? null : x); // align with pdm/mdm (no diff at 0)
+    const tr_1 = tr.map((x, i) => i === 0 ? null : x);
     const atrW = rma(tr_1, diLen);
     const pdiA = rma(pdm, diLen);
     const mdiA = rma(mdm, diLen);
@@ -1125,14 +1197,10 @@ body {
       const sum = pdi[i] + mdi[i];
       dx[i] = sum === 0 ? 0 : 100 * Math.abs(pdi[i] - mdi[i]) / sum;
     }
-    const adx = rma(dx, adxLen);
-    return { pdi, mdi, adx };
+    return { pdi, mdi, adx: rma(dx, adxLen) };
   }
 
-  // Supertrend — faithful port of Python calc_supertrend(high, low, close, src, factor, length)
   function calcSupertrend(b, factor, length) {
-    const high = b.map(x => +x.high);
-    const low = b.map(x => +x.low);
     const close = b.map(x => +x.close);
     const src = b.map(x => (+x.open + +x.high + +x.low + +x.close) / 4);
     const atrA = atr(b, length);
@@ -1144,16 +1212,12 @@ body {
       const ub = src[i] + factor * atrA[i];
       const lb = src[i] - factor * atrA[i];
       const pclose = i > 0 ? close[i - 1] : close[i];
-
       if (prevLb == null) prevLb = lb;
       if (prevUb == null) prevUb = ub;
-
       const newLb = (lb > prevLb || pclose < prevLb) ? lb : prevLb;
       const newUb = (ub < prevUb || pclose > prevUb) ? ub : prevUb;
-
       let d;
       if (prevSt != null && Math.abs(prevSt - prevUb) < 1e-9) {
-        // previous st was upper band → currently in downtrend
         d = close[i] > newUb ? 1 : -1;
       } else {
         d = close[i] < newLb ? -1 : 1;
@@ -1166,12 +1230,10 @@ body {
     return st;
   }
 
-  // EMA+ATR trend state — faithful port of Python compute_trend_state
   function computeTrendState(b, emaLen, atrLen, atrMult) {
     const c = b.map(x => +x.close);
     const e = ema(c, emaLen);
-    const aRaw = atr(b, atrLen);
-    const a = aRaw.map(x => x == null ? null : x * atrMult);
+    const a = atr(b, atrLen).map(x => x == null ? null : x * atrMult);
     const n = c.length;
     const trend = Array(n).fill(0);
     const band = Array(n).fill(null);
@@ -1191,7 +1253,6 @@ body {
     return { trend, band };
   }
 
-  // Donchian main trend (display only — not used for signal triggering)
   function computeMainTrend(b) {
     const n = b.length;
     const out = Array(n).fill(0);
@@ -1206,7 +1267,6 @@ body {
     return out;
   }
 
-  // Full series calculation returning per-bar enriched objects
   function calculateSeries(b, cloudFactor) {
     if (!b.length) return [];
     const c = b.map(x => +x.close);
@@ -1216,14 +1276,11 @@ body {
     const e250 = ema(c, 250);
     const e200 = ema(c, 200);
     const h55 = hma(c, 55);
-    const macdRes = macdCalc(c, 12, 26, 9);
-    const macdHist = macdRes.hist;
+    const macdHist = macdCalc(c, 12, 26, 9).hist;
     const r = rsi(c, 14);
-    const a10 = atr(b, 10);
     const a14 = atr(b, 14);
-    const a200 = atr(b, 200);
-    const st = calcSupertrend(b, 5, 10);       // Supertrend(5,10)
-    const tc = calcSupertrend(b, cloudFactor, 10); // Trend cloud — alternate factor
+    const st = calcSupertrend(b, 5, 10);
+    const tc = calcSupertrend(b, cloudFactor, 10);
     const dmi = dmiAdx(b, 14, 14);
     const ve25 = ema(v, 25);
     const ve26 = ema(v, 26);
@@ -1239,9 +1296,7 @@ body {
       hma55: h55[i],
       macd_hist: macdHist[i],
       adx: dmi.adx[i],
-      atr10: a10[i],
       atr14: a14[i],
-      atr200: a200[i],
       supertrend: st[i],
       trend_cloud: tc[i],
       maintrend: mt[i],
@@ -1252,7 +1307,6 @@ body {
     }));
   }
 
-  // Daily pivots from previous completed session (IST days)
   function pivots(b) {
     if (!b.length) return null;
     const groups = new Map();
@@ -1282,7 +1336,6 @@ body {
     };
   }
 
-  // Signal generator — matches Python crossover/crossunder on close vs supertrend
   function localSignal(c, p) {
     if (c.supertrend == null || p.supertrend == null) return null;
     const x = +c.close, y = +p.close;
@@ -1290,7 +1343,6 @@ body {
     const bear = y > +p.supertrend && x < +c.supertrend;
     if (!bull && !bear) return null;
 
-    // Optional filters
     if (filters.strong_signals_only && (c.ema200 == null || (bull && x <= c.ema200) || (bear && x >= c.ema200))) return null;
     if (filters.consolidation_filter && (c.adx == null || c.adx <= 20)) return null;
     if (filters.high_volume_filter && (
@@ -1306,13 +1358,12 @@ body {
     }
 
     const trend_v = +(c.trend_state || 0);
-    const isBull = bull;
-    const strongBuy = isBull && trend_v === 1;
-    const strongSell = (!isBull) && trend_v === -1;
-    const signalStr = strongBuy ? "STRONG_BUY" : strongSell ? "STRONG_SELL" : isBull ? "BUY" : "SELL";
+    const strongBuy = bull && trend_v === 1;
+    const strongSell = (!bull) && trend_v === -1;
+    const signalStr = strongBuy ? "STRONG_BUY" : strongSell ? "STRONG_SELL" : bull ? "BUY" : "SELL";
     return {
       signal: signalStr,
-      side: isBull ? "LONG" : "SHORT",
+      side: bull ? "LONG" : "SHORT",
       price: x,
       timestamp: new Date(c.time * 1000).toISOString(),
       trend_state: trend_v === 1 ? "BULLISH" : trend_v === -1 ? "BEARISH" : "NEUTRAL",
@@ -1320,10 +1371,85 @@ body {
     };
   }
 
+  // Evaluate trade cut-off logic over subsequent bars
+  function evaluateTradeLifecycle(b, entryIdx, side, sl, tp1, tp2, tp3) {
+    const isLong = side === "LONG";
+    const lastIdx = b.length - 1;
+    let endIdx = lastIdx;
+    let outcome = "ACTIVE";
+    let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+    let tp1EndIdx = lastIdx, tp2EndIdx = lastIdx, tp3EndIdx = lastIdx;
+
+    for (let j = entryIdx + 1; j <= lastIdx; j++) {
+      const bar = b[j];
+      const hi = +bar.high;
+      const lo = +bar.low;
+
+      // Check Stop-Loss first (conservative cut)
+      const slHit = isLong ? (lo <= sl) : (hi >= sl);
+      if (slHit) {
+        endIdx = j;
+        outcome = hitTp2 ? "TP2 -> SL" : (hitTp1 ? "TP1 -> SL" : "SL HIT");
+        if (!hitTp1) tp1EndIdx = j;
+        if (!hitTp2) tp2EndIdx = j;
+        tp3EndIdx = j;
+        break;
+      }
+
+      // Check targets
+      if (!hitTp1 && ((isLong && hi >= tp1) || (!isLong && lo <= tp1))) {
+        hitTp1 = true;
+        tp1EndIdx = j;
+        outcome = "TP1 HIT";
+      }
+      if (!hitTp2 && ((isLong && hi >= tp2) || (!isLong && lo <= tp2))) {
+        hitTp2 = true;
+        tp2EndIdx = j;
+        outcome = "TP2 HIT";
+      }
+      if (!hitTp3 && ((isLong && hi >= tp3) || (!isLong && lo <= tp3))) {
+        hitTp3 = true;
+        tp3EndIdx = j;
+        endIdx = j;
+        outcome = "TP3 HIT";
+        break; // All 3 targets completed — cut trade lines here
+      }
+
+      // Check if an opposite signal occurs on this bar -> cut trade window
+      const opp = localSignal(bar, b[j - 1]);
+      if (opp && opp.side !== side) {
+        endIdx = j;
+        if (!hitTp1) tp1EndIdx = j;
+        if (!hitTp2) tp2EndIdx = j;
+        if (!hitTp3) tp3EndIdx = j;
+        if (outcome === "ACTIVE") outcome = "REVERSED";
+        break;
+      }
+    }
+
+    // Ensure at least 1 bar span so line segment renders clearly
+    if (endIdx <= entryIdx && entryIdx < lastIdx) {
+      endIdx = Math.min(lastIdx, entryIdx + 1);
+    }
+
+    return {
+      startTime: b[entryIdx].time,
+      endTime: b[Math.max(entryIdx, endIdx)].time,
+      tp1EndTime: b[Math.max(entryIdx, tp1EndIdx)].time,
+      tp2EndTime: b[Math.max(entryIdx, tp2EndIdx)].time,
+      tp3EndTime: b[Math.max(entryIdx, tp3EndIdx)].time,
+      outcome,
+      hitTp1,
+      hitTp2,
+      hitTp3,
+    };
+  }
+
   function localSignals(b, count) {
     const out = [];
     let seq = 0;
-    for (let i = 1; i < Math.min(count, b.length); i++) {
+    const limit = Math.min(count, b.length);
+    for (let i = 1; i < limit; i++) {
       const c = b[i];
       const s = localSignal(c, b[i - 1]);
       if (!s || c.atr14 == null) continue;
@@ -1331,10 +1457,12 @@ body {
       const entry = s.price;
       const band = 2.2 * c.atr14;
       const sl = s.side === "LONG" ? +c.low - band : +c.high + band;
-      const risk = Math.abs(entry - sl);
+      const risk = Math.max(Math.abs(entry - sl), 0.01);
       const tp1 = s.side === "LONG" ? entry + risk : entry - risk;
       const tp2 = s.side === "LONG" ? entry + 2 * risk : entry - 2 * risk;
       const tp3 = s.side === "LONG" ? entry + 3 * risk : entry - 3 * risk;
+      const life = evaluateTradeLifecycle(b, i, s.side, sl, tp1, tp2, tp3);
+
       const timeStr = istString(c.time, {
         day: "2-digit", month: "short", year: "numeric",
         hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
@@ -1343,6 +1471,7 @@ body {
       const symLabel = (selectedMeta.trading_symbol || instrumentKey.split("|").pop() || "INSTRUMENT")
         .replace(/[^a-zA-Z0-9]/g, "_").slice(0, 48);
       const tradeId = `${symLabel}_${s.side}_${parts.date}_${parts.time}_IST_${String(seq).padStart(4, "0")}`;
+
       out.push({
         ...s,
         event_type: "ENTRY",
@@ -1352,6 +1481,7 @@ body {
         signal_no: seq,
         signal_seq: seq,
         trade_id: tradeId,
+        bar_time: c.time,
         time: timeStr,
         timestamp_iso: s.timestamp,
         entry_price: entry,
@@ -1359,6 +1489,7 @@ body {
         initial_sl: sl,
         sl: sl,
         tp1, tp2, tp3,
+        lifecycle: life,
         rsi: c.rsi,
         ema150: c.ema150,
         ema250: c.ema250,
@@ -1376,7 +1507,6 @@ body {
     return out.slice(-500);
   }
 
-  // analyze — runs on optional preview bar during live updates
   function analyze(previewBar) {
     if (!instrumentKey || candles.length < 35) return;
     try {
@@ -1399,34 +1529,66 @@ body {
     }
   }
 
-  // ---------- Trade levels, markers, pivots ----------
-  function clearLines(arr) {
-    for (const line of arr || []) { try { candleSeries.removePriceLine(line); } catch (_) {} }
+  // ---------- Bounded Trade Lines, Markers, Pivots ----------
+  function clearLineSeriesList(list) {
+    if (!chart || !Array.isArray(list)) return;
+    for (const s of list) {
+      try { chart.removeSeries(s); } catch (_) {}
+    }
+    list.length = 0;
+  }
+
+  function addSegment(targetList, startSec, endSec, price, color, lineStyle = 2, lineWidth = 2) {
+    if (!chart || !Number.isFinite(Number(price)) || !startSec || !endSec) return;
+    const t1 = Math.min(Number(startSec), Number(endSec));
+    const t2 = Math.max(Number(startSec), Number(endSec));
+    if (t1 === t2) return;
+    const s = chart.addLineSeries({
+      color,
+      lineWidth,
+      lineStyle,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    s.setData([
+      { time: t1, value: Number(price) },
+      { time: t2, value: Number(price) },
+    ]);
+    targetList.push(s);
   }
 
   function drawTradeLevels(signal) {
-    clearLines(window.tradeLines);
-    window.tradeLines = [];
-    if (!signal) return;
-    const stamp = signal.time || signal.timestamp || "";
-    const defs = [
-      ["entry_price", "entry", "Entry", "#2962ff"],
-      ["initial_sl", "sl", "Initial SL", "#f23645"],
-      ["tp1", "tp1", "TP1", "#089981"],
-      ["tp2", "tp2", "TP2", "#089981"],
-      ["tp3", "tp3", "TP3", "#089981"],
-    ];
-    for (const [primary, fallback, title, color] of defs) {
-      const raw = signal[primary] !== undefined ? signal[primary] : signal[fallback];
-      const price = Number(raw);
-      if (!Number.isFinite(price)) continue;
-      window.tradeLines.push(
-        candleSeries.createPriceLine({
-          price, color, lineWidth: 1, lineStyle: 2,
-          axisLabelVisible: true,
-          title: `${title} ${fmt(price)}${stamp ? " · " + stamp : ""}`,
-        })
-      );
+    clearLineSeriesList(tradeLineSeriesList);
+    if (!signal || !candles.length) {
+      if ($("plotCutInfo")) $("plotCutInfo").textContent = "No active trade segment";
+      return;
+    }
+
+    const startSec = signalTimeSec(signal) || candles[Math.max(0, candles.length - 20)].time;
+    const life = signal.lifecycle || {};
+    const fallbackEnd = candles[candles.length - 1].time;
+    const cutEndSec = life.endTime || fallbackEnd;
+
+    const entry = Number(signal.entry_price ?? signal.entry);
+    const sl = Number(signal.initial_sl ?? signal.sl);
+    const tp1 = Number(signal.tp1);
+    const tp2 = Number(signal.tp2);
+    const tp3 = Number(signal.tp3);
+
+    // Entry & SL cut at trade termination (SL hit, TP3 hit, or opposite signal)
+    addSegment(tradeLineSeriesList, startSec, cutEndSec, entry, "#2962ff", 0, 2);
+    addSegment(tradeLineSeriesList, startSec, cutEndSec, sl, "#f23645", 2, 2);
+
+    // Targets cut individually once reached or at trade termination
+    addSegment(tradeLineSeriesList, startSec, life.tp1EndTime || cutEndSec, tp1, "#089981", 2, 1);
+    addSegment(tradeLineSeriesList, startSec, life.tp2EndTime || cutEndSec, tp2, "#089981", 2, 1);
+    addSegment(tradeLineSeriesList, startSec, life.tp3EndTime || cutEndSec, tp3, "#089981", 1, 2);
+
+    if ($("plotCutInfo")) {
+      const endLabel = istString(cutEndSec, { hour: "2-digit", minute: "2-digit", hour12: false }) + " IST";
+      $("plotCutInfo").textContent =
+        `${signal.signal} #${signal.signal_no || ""} · ${life.outcome || "ACTIVE"} · Cut at ${endLabel}`;
     }
   }
 
@@ -1452,24 +1614,51 @@ body {
     try { candleSeries.setMarkers(items); } catch (e) { console.warn("setMarkers:", e); }
   }
 
-  function drawPivots(p) {
-    if (!p) return;
-    clearLines(window.pivotLines);
-    window.pivotLines = [];
-    for (const [k, v] of Object.entries(p)) {
+  function syncPivotOverlay() {
+    clearLineSeriesList(pivotLineSeriesList);
+    if (!showPivotLinesOnChart || !latestPivotsData || !candles.length) return;
+
+    // Draw pivot lines across the latest session window only (cut to current session)
+    const lastTime = candles[candles.length - 1].time;
+    const lastDayKey = new Intl.DateTimeFormat("en-CA", {
+      timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date(lastTime * 1000));
+
+    const sessionBars = candles.filter(c => {
+      const dk = new Intl.DateTimeFormat("en-CA", {
+        timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit",
+      }).format(new Date(c.time * 1000));
+      return dk === lastDayKey;
+    });
+
+    const startSec = sessionBars.length ? sessionBars[0].time : candles[Math.max(0, candles.length - 60)].time;
+    const endSec = lastTime;
+
+    for (const [k, v] of Object.entries(latestPivotsData)) {
       if (!Number.isFinite(Number(v))) continue;
-      window.pivotLines.push(
-        candleSeries.createPriceLine({
-          price: Number(v),
-          color: k.startsWith("R") ? "#f23645" : k.startsWith("S") ? "#089981" : "#f5c451",
-          lineWidth: 1, lineStyle: 1, axisLabelVisible: true, title: `${k} ${fmt(v)}`,
-        })
-      );
+      const color = k.startsWith("R") ? "#f23645" : k.startsWith("S") ? "#089981" : "#f5c451";
+      addSegment(pivotLineSeriesList, startSec, endSec, Number(v), color, 1, 1);
     }
-    $("pivots").innerHTML =
-      Object.entries(p)
-        .map(([k, v]) => `<div class="pivot"><small>${k}</small><b>${fmt(v)}</b></div>`)
-        .join("") || '<span class="text-secondary small">No pivot levels.</span>';
+  }
+
+  function renderPivotsPanel(p) {
+    latestPivotsData = p;
+    if (!p) {
+      $("pivots").innerHTML = '<span class="text-secondary small">Waiting for history…</span>';
+    } else {
+      $("pivots").innerHTML =
+        Object.entries(p)
+          .map(([k, v]) => `<div class="pivot"><small>${k}</small><b>${fmt(v)}</b></div>`)
+          .join("");
+    }
+    syncPivotOverlay();
+  }
+
+  function outcomeBadgeHtml(outcome) {
+    const o = String(outcome || "ACTIVE");
+    if (o.includes("TP")) return `<span class="outcome-badge outcome-tp">${o}</span>`;
+    if (o.includes("SL") || o.includes("REV")) return `<span class="outcome-badge outcome-sl">${o}</span>`;
+    return `<span class="outcome-badge outcome-active">${o}</span>`;
   }
 
   function renderAnalysis(data) {
@@ -1479,20 +1668,36 @@ body {
         .map(([k, label]) => `<div class="metric"><small>${label}</small><b>${fmt(metrics[k])}</b></div>`)
         .join("") || '<span class="text-secondary small">All metrics hidden.</span>';
 
-    drawPivots(data.pivots);
+    renderPivotsPanel(data.pivots);
 
     const allSignals = Array.isArray(data.signals) ? data.signals : [];
     const items = allSignals.filter(x => !x.event_type || x.event_type === "ENTRY");
+    latestSignalsList = items;
 
-    $("signals").innerHTML =
-      items.slice().reverse().map(s => {
+    if (!items.length) {
+      selectedSignalIndex = null;
+      $("signals").innerHTML = '<span class="text-secondary small">No confirmed signals in loaded history.</span>';
+      drawTradeLevels(null);
+      setSignalMarkers([]);
+      return;
+    }
+
+    if (selectedSignalIndex === null || selectedSignalIndex >= items.length) {
+      selectedSignalIndex = items.length - 1;
+    }
+
+    $("signals").innerHTML = items
+      .map((s, idx) => ({ s, idx }))
+      .reverse()
+      .map(({ s, idx }) => {
         const isBuy = String(s.side || "").toUpperCase() === "LONG" || String(s.signal || "").includes("BUY");
         const entry = s.entry_price !== undefined ? s.entry_price : s.entry;
         const sl = s.initial_sl !== undefined ? s.initial_sl : s.sl;
+        const activeCls = idx === selectedSignalIndex ? "selected" : "";
         return (
-          `<div class="signal ${isBuy ? "buy" : "sell"}">` +
-          `<strong>${s.signal} · ${s.side || ""}</strong>` +
-          `<div class="text-secondary small">${s.trading_symbol || s.instrument || ""} · ${s.time || s.timestamp_iso || s.timestamp || ""}${s.trade_id ? " · " + s.trade_id : ""}</div>` +
+          `<div class="signal ${isBuy ? "buy" : "sell"} ${activeCls}" data-sig-idx="${idx}">` +
+          `<div class="signal-top"><strong>${s.signal} · ${s.side || ""}</strong>${outcomeBadgeHtml(s.lifecycle?.outcome)}</div>` +
+          `<div class="text-secondary small">${s.trading_symbol || s.instrument || ""} · ${s.time || s.timestamp_iso || s.timestamp || ""}</div>` +
           `<div class="levels">` +
           `<span>Entry ${fmt(entry)}</span>` +
           `<span>SL ${fmt(sl)}</span>` +
@@ -1508,11 +1713,50 @@ body {
           `<span>Trend ${s.trend ?? "—"}</span>` +
           `</div></div>`
         );
-      }).join("") || '<span class="text-secondary small">No confirmed signals in loaded history.</span>';
+      }).join("");
 
-    drawTradeLevels(items.length ? items[items.length - 1] : null);
+    drawTradeLevels(items[selectedSignalIndex]);
     setSignalMarkers(items);
   }
+
+  // Click a signal card to focus & draw bounded lines for that trade
+  $("signals").addEventListener("click", (e) => {
+    const card = e.target.closest(".signal[data-sig-idx]");
+    if (!card) return;
+    const idx = Number(card.dataset.sigIdx);
+    if (!Number.isInteger(idx) || !latestSignalsList[idx]) return;
+    selectedSignalIndex = idx;
+    const sig = latestSignalsList[idx];
+    document.querySelectorAll("#signals .signal").forEach(el => {
+      el.classList.toggle("selected", Number(el.dataset.sigIdx) === idx);
+    });
+    drawTradeLevels(sig);
+    const t = signalTimeSec(sig);
+    if (t && chart) {
+      chart.timeScale().scrollToPosition(-8, false);
+    }
+  });
+
+  // Pivot toggle button (OFF by default)
+  function updatePivotButtonUi() {
+    const btn = $("togglePivotsBtn");
+    if (!btn) return;
+    btn.setAttribute("aria-pressed", String(showPivotLinesOnChart));
+    btn.classList.toggle("active", showPivotLinesOnChart);
+    btn.innerHTML = showPivotLinesOnChart
+      ? '<i class="bi bi-layers-fill"></i><span>Pivots: ON</span>'
+      : '<i class="bi bi-layers"></i><span>Pivots: OFF</span>';
+  }
+
+  $("togglePivotsBtn").addEventListener("click", () => {
+    showPivotLinesOnChart = !showPivotLinesOnChart;
+    updatePivotButtonUi();
+    syncPivotOverlay();
+  });
+
+  $("fitChartBtn").addEventListener("click", () => {
+    if (chart) chart.timeScale().fitContent();
+  });
 
   // ---------- Live WebSocket ----------
   function payloadKey(p) { return p.instrument_key || p.instrumentKey || p.key || p.info?.instrument_key || ""; }
@@ -1559,6 +1803,7 @@ body {
       if (currentLive && !discardFirstMinute) {
         candles.push({ ...currentLive });
         candles = candles.slice(-2500);
+        selectedSignalIndex = null; // follow latest signal on new bar
         analyze();
       }
       discardFirstMinute = false;
@@ -1606,9 +1851,12 @@ body {
     if (!instrumentKey) { setStatus("disconnected", "Select an instrument"); return; }
     initializing = true;
 
-    // Close any existing live socket — live feed only starts AFTER calculations finish
     if (socket) { try { socket.close(); } catch (_) {} socket = null; }
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+
+    clearLineSeriesList(tradeLineSeriesList);
+    clearLineSeriesList(pivotLineSeriesList);
+    selectedSignalIndex = null;
 
     setStatus("connecting", "Loading history");
     showLoading("Fetching historical candles from Upstox…", 5);
@@ -1617,11 +1865,8 @@ body {
     if ($("chartSub")) $("chartSub").textContent = "1-minute · fetching Upstox history…";
 
     try {
-      // 1) Historical candles directly from Upstox
       const hist = await fetchHistorical();
       showLoading("Fetching intraday candles from Upstox…", 42);
-
-      // 2) Intraday candles directly from Upstox
       const intra = await fetchIntraday();
 
       if (!(hist.candles?.length) && !(intra.candles?.length)) {
@@ -1631,7 +1876,6 @@ body {
         );
       }
 
-      // 3) Combine + normalize + dedupe + sort (matches Python list(hist) + list(intra))
       showLoading("Building combined candle series…", 56);
       const nowMinute = Math.floor(Date.now() / 60000) * 60;
       const rows = dedupeAndSort(
@@ -1645,7 +1889,6 @@ body {
       currentLive = null;
       discardFirstMinute = true;
 
-      // 4) Plot candles
       showLoading("Plotting candles…", 70);
       candleSeries.setData(candles.map(({ volume, ...c }) => c));
       if (candles.length) {
@@ -1659,13 +1902,10 @@ body {
       if ($("chartTitle")) $("chartTitle").textContent = resolvedName;
       if ($("topSymbolName")) $("topSymbolName").textContent = resolvedName;
 
-      // 5) Calculate indicators & signals locally (browser) — WAIT for completion
       showLoading("Calculating indicators & signals in browser…", 86);
-      // Defer one frame so the loader renders before the heavy loop
       await new Promise(res => requestAnimationFrame(() => setTimeout(res, 0)));
       analyze();
 
-      // 6) Connect live WebSocket only after calculations complete
       showLoading("Connecting live feed…", 96);
       connectSocket();
       if ($("chartSub")) {
@@ -1673,7 +1913,6 @@ body {
           `1-minute · ${candles.length} bars · history + intraday · live feed connecting`;
       }
 
-      // 7) Done
       showLoading("Ready", 100);
       setTimeout(hideLoading, 180);
     } catch (e) {
@@ -1787,6 +2026,7 @@ body {
 
   // ---------- Boot ----------
   initChart();
+  updatePivotButtonUi();
   if (instrumentKey) initialize(false);
   else setStatus("disconnected", "Select an instrument");
 })();
