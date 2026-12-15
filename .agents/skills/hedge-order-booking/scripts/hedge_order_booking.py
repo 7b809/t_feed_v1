@@ -43,6 +43,8 @@ def validate_contracts(index, expiry, short_key, hedge_key, quantity, mapping, t
     cfg = mapping.get(index)
     if not cfg:
         raise ValueError(f"Unsupported index {index!r}. Configured indexes: {', '.join(mapping)}")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", expiry or ""):
+        raise ValueError("Expiry must use YYYY-MM-DD.")
     if datetime.fromisoformat(expiry).date() < datetime.now(ZoneInfo("Asia/Kolkata")).date():
         raise ValueError("Expiry must not be in the past (Asia/Kolkata).")
     if not isinstance(quantity, int) or quantity <= 0:
@@ -74,8 +76,15 @@ def validate_contracts(index, expiry, short_key, hedge_key, quantity, mapping, t
     lot_size = short_lot or hedge_lot
     if lot_size and quantity % lot_size:
         raise ValueError(f"Quantity {quantity} must be a multiple of contract lot size {lot_size}.")
-    if float(short.get("strike_price") or 0) == float(hedge.get("strike_price") or 0):
+    short_strike = float(short.get("strike_price") or 0)
+    hedge_strike = float(hedge.get("strike_price") or 0)
+    option_type = str(short["instrument_type"]).upper()
+    if short_strike == hedge_strike:
         raise ValueError("Short and hedge strikes must differ.")
+    if option_type == "CE" and hedge_strike <= short_strike:
+        raise ValueError("For a call credit spread, hedge CE strike must be above the short CE strike.")
+    if option_type == "PE" and hedge_strike >= short_strike:
+        raise ValueError("For a put credit spread, hedge PE strike must be below the short PE strike.")
     return {"underlying": cfg["instrument_key"], "short": short, "hedge": hedge}
 
 
@@ -189,26 +198,47 @@ def run(args):
         if (STATE_DIR / (pid + ".json")).exists():
             raise ValueError("This --position-id already exists; choose a new ID.")
         tag = "hedge-" + pid[:20]
-        hedge_id = _place(token, hedge_key, "BUY", args.quantity, args.product,
-                          args.order_type, args.hedge_price, tag)
-        hedge = _order_state(token, hedge_id, args.poll_seconds)
-        if hedge["status"].lower() not in {"complete", "completed", "rejected", "cancelled", "canceled"} and not args.force_order:
+        hedge_id = None
+        try:
+            hedge_id = _place(token, hedge_key, "BUY", args.quantity, args.product,
+                              args.order_type, args.hedge_price, tag)
+            hedge = _order_state(token, hedge_id, args.poll_seconds)
+        except Exception as exc:
+            hedge = {"order_id": None, "status": "rejected", "quantity": args.quantity,
+                     "filled_quantity": 0, "average_price": 0, "error": str(exc)}
+            if not args.force_order:
+                return {"status": "blocked", "operation": "ENTRY", "dry_run": False,
+                    "force_order": False, "hedge_order": hedge,
+                    "message": "Hedge order was rejected; short SELL was not submitted."}
+        if hedge_id and hedge["status"].lower() not in {"complete", "completed", "rejected", "cancelled", "canceled"} and not args.force_order:
             _cancel(token, hedge_id)
             hedge = _order_state(token, hedge_id, 3)
             if hedge["status"].lower() not in {"complete", "completed", "rejected", "cancelled", "canceled"}:
+                pending_state = {"position_id": pid, "index": args.index.upper(), "expiry": args.expiry,
+                    "short_instrument_key": short_key, "hedge_instrument_key": hedge_key,
+                    "product": args.product, "short_entry": None, "hedge_entry": hedge,
+                    "short_order_id": None, "hedge_order_id": hedge_id,
+                    "short_open_quantity": 0, "hedge_open_quantity": hedge["filled_quantity"],
+                    "open_quantity": 0, "status": "pending_reconciliation"}
+                _save(pending_state)
                 return {"status": "blocked", "operation": "ENTRY", "dry_run": False,
                     "force_order": False, "position_id": pid, "hedge_order": hedge,
-                    "message": "Hedge cancellation is not confirmed; short order withheld. Reconcile the pending order in Upstox."}
+                    "message": "Hedge cancellation is not confirmed; short order withheld. Reconcile the pending order and broker position before EXIT."}
         hedge_filled = hedge["filled_quantity"]
         if hedge_filled <= 0 and not args.force_order:
             return {"status": "blocked", "operation": "ENTRY", "dry_run": False,
                 "force_order": False, "position_id": pid, "hedge_order": hedge,
                 "message": "No confirmed hedge fill; short SELL was not submitted."}
         short_qty = args.quantity if args.force_order else hedge_filled
-        short_id = _place(token, short_key, "SELL", short_qty, args.product,
-                          args.order_type, args.short_price, tag)
-        short = _order_state(token, short_id, args.poll_seconds)
-        if short["status"].lower() not in {"complete", "completed", "rejected", "cancelled", "canceled"} and not args.force_order:
+        short_id = None
+        try:
+            short_id = _place(token, short_key, "SELL", short_qty, args.product,
+                              args.order_type, args.short_price, tag)
+            short = _order_state(token, short_id, args.poll_seconds)
+        except Exception as exc:
+            short = {"order_id": None, "status": "rejected", "quantity": short_qty,
+                     "filled_quantity": 0, "average_price": 0, "error": str(exc)}
+        if short_id and short["status"].lower() not in {"complete", "completed", "rejected", "cancelled", "canceled"} and not args.force_order:
             _cancel(token, short_id)
             short = _order_state(token, short_id, 3)
             if short["status"].lower() not in {"complete", "completed", "rejected", "cancelled", "canceled"}:
@@ -229,8 +259,12 @@ def run(args):
         excess = max(0, hedge_filled - matched)
         unwind = None
         if excess:
-            unwind_id = _place(token, hedge_key, "SELL", excess, args.product, "MARKET", 0, tag)
-            unwind = _order_state(token, unwind_id, args.poll_seconds)
+            try:
+                unwind_id = _place(token, hedge_key, "SELL", excess, args.product, "MARKET", 0, tag)
+                unwind = _order_state(token, unwind_id, args.poll_seconds)
+            except Exception as exc:
+                unwind = {"order_id": None, "status": "rejected", "quantity": excess,
+                          "filled_quantity": 0, "average_price": 0, "error": str(exc)}
         hedge_remaining = max(0, hedge_filled - (unwind or {}).get("filled_quantity", 0))
         state = {"position_id": pid, "index": args.index.upper(), "expiry": args.expiry,
             "short_instrument_key": short_key, "hedge_instrument_key": hedge_key,
@@ -271,18 +305,26 @@ def run(args):
         tag = "hedge-" + args.position_id[:20]
         short_exit = {"filled_quantity": 0, "average_price": 0, "status": "not_submitted"}
         if short_qty_open:
-            short_id = _place(token, state["short_instrument_key"], "BUY", short_qty_open,
-                state["product"], args.order_type, args.short_price, tag)
-            short_exit = _order_state(token, short_id, args.poll_seconds)
-            if short_exit["status"].lower() not in {"complete", "completed", "rejected", "cancelled", "canceled"} and not args.force_order:
+            try:
+                short_id = _place(token, state["short_instrument_key"], "BUY", short_qty_open,
+                    state["product"], args.order_type, args.short_price, tag)
+                short_exit = _order_state(token, short_id, args.poll_seconds)
+            except Exception as exc:
+                short_exit = {"order_id": None, "status": "rejected", "quantity": short_qty_open,
+                              "filled_quantity": 0, "average_price": 0, "error": str(exc)}
+            if short_exit.get("order_id") and short_exit["status"].lower() not in {"complete", "completed", "rejected", "cancelled", "canceled"} and not args.force_order:
                 _cancel(token, short_id)
                 short_exit = _order_state(token, short_id, 3)
         hedge_qty = hedge_qty_open if args.force_order or short_qty_open == 0 else min(hedge_qty_open, short_exit["filled_quantity"])
         hedge_exit = None
         if hedge_qty:
-            hedge_id = _place(token, state["hedge_instrument_key"], "SELL", hedge_qty,
-                state["product"], args.order_type, args.hedge_price, tag)
-            hedge_exit = _order_state(token, hedge_id, args.poll_seconds)
+            try:
+                hedge_id = _place(token, state["hedge_instrument_key"], "SELL", hedge_qty,
+                    state["product"], args.order_type, args.hedge_price, tag)
+                hedge_exit = _order_state(token, hedge_id, args.poll_seconds)
+            except Exception as exc:
+                hedge_exit = {"order_id": None, "status": "rejected", "quantity": hedge_qty,
+                              "filled_quantity": 0, "average_price": 0, "error": str(exc)}
         state["short_open_quantity"] = max(0, short_qty_open - short_exit["filled_quantity"])
         state["hedge_open_quantity"] = max(0, hedge_qty_open - (hedge_exit or {}).get("filled_quantity", 0))
         state["open_quantity"] = min(state["short_open_quantity"], state["hedge_open_quantity"])
@@ -290,7 +332,7 @@ def run(args):
         tranche_pnl = _pnl(state, short_exit, hedge_exit)
         if tranche_pnl:
             state["realized_pnl_total"] = round(float(state.get("realized_pnl_total") or 0) + tranche_pnl["combined_pnl"], 2)
-        state["status"] = "closed" if state["open_quantity"] == 0 else "partially_closed"
+        state["status"] = "closed" if state["short_open_quantity"] == 0 and state["hedge_open_quantity"] == 0 else "partially_closed"
         _save(state)
         return {"status": "success" if state["short_open_quantity"] == 0 and state["hedge_open_quantity"] == 0 else "partial",
             "operation": "EXIT", "dry_run": False, "force_order": bool(args.force_order),
