@@ -154,7 +154,7 @@ PERFORMANCE_SNAPSHOT_CONNECT_TIMEOUT_MS = max(
 MARKET_TIMEZONE = _str("MARKET_TIMEZONE", "Asia/Kolkata")
 # Canonical market-data WebSocket window. End is exclusive.
 MARKET_SESSION_START = _str("MARKET_SESSION_START", "09:00")
-MARKET_SESSION_END = _str("MARKET_SESSION_END", "15:45")
+MARKET_SESSION_END = _str("MARKET_SESSION_END", "15:46")
 MARKET_SESSION_DAYS = _csv("MARKET_SESSION_DAYS", "mon,tue,wed,thu,fri")
 MARKET_TIME_FORMAT = _str("MARKET_TIME_FORMAT", "%Y-%m-%d %H:%M:%S %Z")
 
@@ -213,7 +213,7 @@ def market_session_is_open(at=None) -> bool:
     else:
         now = now.astimezone(market_tz)
     start_h, start_m = _market_hhmm(MARKET_SESSION_START, (9, 0))
-    end_h, end_m = _market_hhmm(MARKET_SESSION_END, (15, 45))
+    end_h, end_m = _market_hhmm(MARKET_SESSION_END, (15, 46))
     return (
         market_session_is_trading_day(now.date())
         and dt_time(start_h, start_m) <= now.time().replace(tzinfo=None) < dt_time(end_h, end_m)
@@ -230,7 +230,7 @@ def market_session_status() -> dict:
         market_tz = ZoneInfo("Asia/Kolkata")
     now = datetime.now(market_tz)
     start_h, start_m = _market_hhmm(MARKET_SESSION_START, (9, 0))
-    end_h, end_m = _market_hhmm(MARKET_SESSION_END, (15, 45))
+    end_h, end_m = _market_hhmm(MARKET_SESSION_END, (15, 46))
     start = dt_time(start_h, start_m)
     end = dt_time(end_h, end_m)
     trading_day = market_session_is_trading_day(now.date())
