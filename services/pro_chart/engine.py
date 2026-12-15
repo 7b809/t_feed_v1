@@ -122,6 +122,7 @@ class ProChartEngine:
     def analyze(
         self, instrument_key: str, raw_candles: Any,
         filters: dict[str, Any] | None = None,
+        instrument_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         key = str(instrument_key or "").strip()
         if not key:
@@ -145,9 +146,10 @@ class ProChartEngine:
         lifecycle = TradeLifecycle(instrument_tag=self._instrument_tag(key))
         try:
             from services.instrument_registry import instrument_registry
-            instrument_meta = instrument_registry.get(key) or {}
+            registry_meta = instrument_registry.get(key) or {}
         except Exception:
-            instrument_meta = {}
+            registry_meta = {}
+        instrument_meta = {**registry_meta, **(instrument_meta if isinstance(instrument_meta, dict) else {})}
         signals: list[dict[str, Any]] = []
         for index in range(1, len(enriched)):
             current, previous = enriched[index], enriched[index - 1]
@@ -157,7 +159,7 @@ class ProChartEngine:
                 if event.get("event_type") == "ENTRY":
                     event.update({
                         "instrument": key,
-                        "contract": instrument_meta.get("underlying") or self._contract_name(key),
+                        "contract": instrument_meta.get("underlying") or instrument_meta.get("underlying_symbol") or instrument_meta.get("trading_symbol") or self._contract_name(key),
                         "expiry": instrument_meta.get("expiry") or self._expiry_from_key(key),
                         "trading_symbol": instrument_meta.get("trading_symbol") or key,
                         "signal_no": event.get("signal_seq"),
