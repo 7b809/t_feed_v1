@@ -353,6 +353,12 @@ body {
   border-color: var(--blue);
   color: #fff;
 }
+.btn-pro.active {
+  background: rgba(41, 98, 255, 0.18);
+  border-color: var(--blue);
+  color: #fff;
+  box-shadow: 0 0 0 2px rgba(41, 98, 255, 0.14);
+}
 
 .note {
   padding: 9px 14px;
@@ -615,6 +621,12 @@ body {
           <select id="timeframe" class="form-select" aria-label="Timeframe">
             <option value="1minute">1 minute</option>
           </select>
+
+          <button type="button" id="pivotToggle" class="btn-pro" aria-pressed="false"
+                  title="Show / hide daily pivot lines on the chart">
+            <i class="bi bi-hr"></i><span id="pivotToggleLabel">Pivots: Off</span>
+          </button>
+
           <button type="button" id="refresh" class="btn-pro">
             <i class="bi bi-arrow-clockwise"></i><span>Refresh history</span>
           </button>
@@ -624,7 +636,8 @@ body {
       <div class="note">
         Candles are fetched directly from Upstox v3 (historical + intraday). All indicators &amp; signals are
         calculated locally in your browser — no backend candle or indicator API is used. Live feed connects
-        only after calculations complete.
+        only after calculations complete. Overlay lines (pivots / trade levels) start at their own bar time
+        and are not drawn across the whole history.
       </div>
     </section>
 
@@ -707,6 +720,9 @@ body {
   let lastLtp = null;
   let initializing = false;
 
+  // Pivot overlay lines: OFF by default (toggle via chart toolbar button)
+  let pivotsEnabled = false;
+
   // Access token for direct Upstox API calls (expose via template context: upstox_access_token)
   const UPSTOX_TOKEN = {{ (upstox_access_token or '') | tojson }};
   const UPSTOX_API_BASE = "https://api.upstox.com/v3/historical-candle";
@@ -770,6 +786,7 @@ body {
 
   function signalTimeSec(s) {
     if (!s) return null;
+    if (s.time_sec != null && Number.isFinite(Number(s.time_sec))) return Math.floor(Number(s.time_sec));
     if (s.timestamp_iso) return timestampSec(s.timestamp_iso);
     if (s.timestamp) return timestampSec(s.timestamp);
     if (typeof s.time === "number") return s.time > 1e12 ? Math.floor(s.time / 1000) : Math.floor(s.time);
@@ -906,6 +923,72 @@ body {
       if (!chart || !$("chart")) return;
       chart.applyOptions({ width: $("chart").clientWidth, height: $("chart").clientHeight });
     }).observe(container);
+  }
+
+  // =========================================================================
+  //  Time-limited overlay lines
+  //  Lightweight-Charts price lines always span the full chart width, so any
+  //  level that must "start at its own time" is drawn as a dedicated line
+  //  series whose data begins at the required timestamp and ends at the last
+  //  candle. Series are cached per key and updated in place (no flicker).
+  // =========================================================================
+  const lineGroups = { pivot: new Map(), trade: new Map() };
+
+  function removeLineGroup(groupName) {
+    const g = lineGroups[groupName];
+    if (!g) return;
+    for (const [, rec] of Array.from(g.entries())) {
+      try { chart.removeSeries(rec.series); } catch (_) {}
+    }
+    g.clear();
+  }
+
+  function pruneLineGroup(groupName, keepKeys) {
+    const g = lineGroups[groupName];
+    if (!g) return;
+    for (const [k, rec] of Array.from(g.entries())) {
+      if (!keepKeys.has(k)) {
+        try { chart.removeSeries(rec.series); } catch (_) {}
+        g.delete(k);
+      }
+    }
+  }
+
+  function upsertHLine(groupName, key, price, color, title, startTime, endTime, dashed) {
+    const g = lineGroups[groupName];
+    if (!g || !chart) return;
+    const p = Number(price);
+    if (!Number.isFinite(p)) return;
+
+    const opts = {
+      color,
+      lineWidth: 1,
+      lineStyle: dashed ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Solid,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+      lastValueVisible: true,
+      title: String(title || ""),
+      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+    };
+
+    let rec = g.get(key);
+    if (!rec) {
+      const series = chart.addLineSeries(opts);
+      rec = { series };
+      g.set(key, rec);
+    } else {
+      rec.series.applyOptions(opts);
+    }
+
+    let st = Number.isFinite(startTime) ? startTime : endTime;
+    let et = Number.isFinite(endTime) ? endTime : startTime;
+    if (!Number.isFinite(st) || !Number.isFinite(et)) return;
+    if (st > et) { const tmp = st; st = et; et = tmp; }
+
+    const data = [{ time: st, value: p }];
+    // A line series needs at least two points to render
+    data.push({ time: et > st ? et : st + 60, value: p });
+    rec.series.setData(data);
   }
 
   // ---------- Direct Upstox fetch (no backend) ----------
@@ -1252,7 +1335,10 @@ body {
     }));
   }
 
-  // Daily pivots from previous completed session (IST days)
+  // Daily pivots from previous completed session (IST days).
+  // Returns values + the time window (current session start → last bar) so the
+  // chart lines can begin exactly at the session start instead of the whole
+  // historical range.
   function pivots(b) {
     if (!b.length) return null;
     const groups = new Map();
@@ -1268,17 +1354,25 @@ body {
     });
     const sessions = [...groups.values()];
     if (sessions.length < 2) return null;
+
     const prev = sessions[sessions.length - 2];
+    const cur = sessions[sessions.length - 1];
+
     const h = Math.max(...prev.map(x => +x.high));
     const l = Math.min(...prev.map(x => +x.low));
     const c = +prev[prev.length - 1].close;
     const P = (h + l + c) / 3;
     const d = h - l;
+
     return {
-      H: h, L: l, AVG: (h + l) / 2, P,
-      R1: 2 * P - l, S1: 2 * P - h,
-      R2: P + d, S2: P - d,
-      R3: h + 2 * (P - l), S3: l - 2 * (h - P),
+      values: {
+        H: h, L: l, AVG: (h + l) / 2, P,
+        R1: 2 * P - l, S1: 2 * P - h,
+        R2: P + d, S2: P - d,
+        R3: h + 2 * (P - l), S3: l - 2 * (h - P),
+      },
+      startTime: cur[0].time,                  // first bar of the applicable session
+      endTime: b[b.length - 1].time,           // last candle (extend right to here)
     };
   }
 
@@ -1314,6 +1408,7 @@ body {
       signal: signalStr,
       side: isBull ? "LONG" : "SHORT",
       price: x,
+      time_sec: c.time,                                  // <-- bar time of the signal
       timestamp: new Date(c.time * 1000).toISOString(),
       trend_state: trend_v === 1 ? "BULLISH" : trend_v === -1 ? "BEARISH" : "NEUTRAL",
       trend: trend_v,
@@ -1399,16 +1494,19 @@ body {
     }
   }
 
-  // ---------- Trade levels, markers, pivots ----------
-  function clearLines(arr) {
-    for (const line of arr || []) { try { candleSeries.removePriceLine(line); } catch (_) {} }
-  }
-
+  // ---------- Time-limited trade levels ----------
   function drawTradeLevels(signal) {
-    clearLines(window.tradeLines);
-    window.tradeLines = [];
-    if (!signal) return;
-    const stamp = signal.time || signal.timestamp || "";
+    if (!signal || !candles.length) {
+      removeLineGroup("trade");
+      return;
+    }
+
+    const lastTime = candles[candles.length - 1].time;
+    let startTime = signalTimeSec(signal);
+    if (!Number.isFinite(startTime)) startTime = lastTime;
+    // Never start in the future / beyond the data
+    if (startTime > lastTime) startTime = lastTime;
+
     const defs = [
       ["entry_price", "entry", "Entry", "#2962ff"],
       ["initial_sl", "sl", "Initial SL", "#f23645"],
@@ -1416,18 +1514,21 @@ body {
       ["tp2", "tp2", "TP2", "#089981"],
       ["tp3", "tp3", "TP3", "#089981"],
     ];
+
+    const keep = new Set();
     for (const [primary, fallback, title, color] of defs) {
       const raw = signal[primary] !== undefined ? signal[primary] : signal[fallback];
       const price = Number(raw);
       if (!Number.isFinite(price)) continue;
-      window.tradeLines.push(
-        candleSeries.createPriceLine({
-          price, color, lineWidth: 1, lineStyle: 2,
-          axisLabelVisible: true,
-          title: `${title} ${fmt(price)}${stamp ? " · " + stamp : ""}`,
-        })
+      const key = primary;
+      keep.add(key);
+      upsertHLine(
+        "trade", key, price, color,
+        `${title} ${fmt(price)}`,
+        startTime, lastTime, true
       );
     }
+    pruneLineGroup("trade", keep);
   }
 
   function setSignalMarkers(signals) {
@@ -1452,24 +1553,40 @@ body {
     try { candleSeries.setMarkers(items); } catch (e) { console.warn("setMarkers:", e); }
   }
 
+  // ---------- Pivot panel + time-limited pivot lines ----------
   function drawPivots(p) {
-    if (!p) return;
-    clearLines(window.pivotLines);
-    window.pivotLines = [];
-    for (const [k, v] of Object.entries(p)) {
-      if (!Number.isFinite(Number(v))) continue;
-      window.pivotLines.push(
-        candleSeries.createPriceLine({
-          price: Number(v),
-          color: k.startsWith("R") ? "#f23645" : k.startsWith("S") ? "#089981" : "#f5c451",
-          lineWidth: 1, lineStyle: 1, axisLabelVisible: true, title: `${k} ${fmt(v)}`,
-        })
-      );
+    const panel = $("pivots");
+    if (!p || !p.values) {
+      removeLineGroup("pivot");
+      if (panel) panel.innerHTML = '<span class="text-secondary small">No pivot levels.</span>';
+      return;
     }
-    $("pivots").innerHTML =
-      Object.entries(p)
+
+    // Numeric panel is always shown
+    if (panel) {
+      panel.innerHTML = Object.entries(p.values)
         .map(([k, v]) => `<div class="pivot"><small>${k}</small><b>${fmt(v)}</b></div>`)
         .join("") || '<span class="text-secondary small">No pivot levels.</span>';
+    }
+
+    // Chart lines only when the toggle is enabled
+    if (!pivotsEnabled) {
+      removeLineGroup("pivot");
+      return;
+    }
+
+    let startTime = Number.isFinite(p.startTime) ? p.startTime : null;
+    const endTime = Number.isFinite(p.endTime) ? p.endTime : null;
+    if (!Number.isFinite(startTime)) startTime = endTime;
+
+    const keep = new Set();
+    for (const [k, v] of Object.entries(p.values)) {
+      if (!Number.isFinite(Number(v))) continue;
+      keep.add(k);
+      const color = k.startsWith("R") ? "#f23645" : k.startsWith("S") ? "#089981" : "#f5c451";
+      upsertHLine("pivot", k, v, color, k, startTime, endTime, false);
+    }
+    pruneLineGroup("pivot", keep);
   }
 
   function renderAnalysis(data) {
@@ -1609,6 +1726,10 @@ body {
     // Close any existing live socket — live feed only starts AFTER calculations finish
     if (socket) { try { socket.close(); } catch (_) {} socket = null; }
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+
+    // Drop overlay lines from the previous instrument/series
+    removeLineGroup("pivot");
+    removeLineGroup("trade");
 
     setStatus("connecting", "Loading history");
     showLoading("Fetching historical candles from Upstox…", 5);
@@ -1757,6 +1878,26 @@ body {
   });
 
   $("refresh").onclick = () => initialize(true);
+
+  // ---------- Pivot points toggle (OFF by default) ----------
+  function syncPivotToggleUi() {
+    const btn = $("pivotToggle");
+    const lbl = $("pivotToggleLabel");
+    if (!btn) return;
+    btn.setAttribute("aria-pressed", String(pivotsEnabled));
+    btn.classList.toggle("active", pivotsEnabled);
+    if (lbl) lbl.textContent = pivotsEnabled ? "Pivots: On" : "Pivots: Off";
+  }
+
+  if ($("pivotToggle")) {
+    syncPivotToggleUi();
+    $("pivotToggle").addEventListener("click", () => {
+      pivotsEnabled = !pivotsEnabled;
+      syncPivotToggleUi();
+      if (!pivotsEnabled) removeLineGroup("pivot");
+      if (candles.length) analyze();
+    });
+  }
 
   // ---------- Indicator & filter toggles ----------
   $("indicatorControls").innerHTML = indicatorNames.map(([k, label]) =>
