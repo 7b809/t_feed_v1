@@ -277,6 +277,7 @@ from routes.api_explorer_route import router as api_explorer_router
 from routes.sandbox_routes import router as sandbox_router
 from routes.option_contracts_routes import router as option_contracts_router
 from routes.tradeedge_routes import router as tradeedge_router
+from routes.pro_chart_routes import router as pro_chart_router
 
 from upstox_app.apis.expired_instruments_api import (
     router as expired_instruments_router,
@@ -1372,6 +1373,7 @@ else:
 app.include_router(auth_router)          # legacy administrator login
 app.include_router(user_auth_router)     # member registration, login and account administration
 app.include_router(page_router)          # /, /charts, /chart, /isolated,
+app.include_router(pro_chart_router)     # public read-only Pro Chart
 app.include_router(performance_router)    # read-only upstream daily snapshot
                                          # /positions, /favicon.ico
 app.include_router(live_router)
