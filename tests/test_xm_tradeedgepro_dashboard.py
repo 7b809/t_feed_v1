@@ -23,3 +23,10 @@ def test_xm_tradeedgepro_dashboard_posts_advanced_batch_and_defaults_to_30_secon
     assert 'const payload={adv:true,index:indexSelect.value}' in page
     assert '<option value="30" selected>30 seconds</option>' in page
     assert 'cache:"no-store"' in page
+
+
+
+def test_dashboard_route_is_registered_and_discoverable():
+    main_source = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    assert '@app.get("/xm-tradeedgepro", include_in_schema=False)' in main_source
+    assert '"xm_tradeedgepro_dashboard": "/xm-tradeedgepro"' in main_source
