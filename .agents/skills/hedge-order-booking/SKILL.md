@@ -11,7 +11,7 @@ result_schema: schemas/result.schema.json
 
 # Hedge Order Booking
 
-This skill manages a two-leg index option spread through Upstox.
+This skill manages a two-leg index option spread through the official Upstox Python SDK. It does not use raw HTTP clients, urllib, or the requests package.
 
 ## Entry
 
@@ -40,10 +40,20 @@ algoai run hedge-order-booking --operation EXIT --position-id <id> --execute --a
 
 Exit sequence: BUY back short first; then SELL hedge only for the confirmed short-exit quantity. Unclosed quantities remain recorded for another EXIT attempt.
 
+## API transport
+
+- Uses the project's shared Upstox SDK client/token manager.
+- Contract validation uses `upstox_client.OptionsApi.get_option_contracts()`.
+- Order submission/cancellation uses `upstox_client.OrderApiV3`.
+- Order status polling uses `upstox_client.OrderApi.get_order_status()`.
+- No raw `urllib`, `requests`, or custom HTTP calls are made by this skill.
+- Cloudflare Error 1010 is not retried. The error output includes the Ray ID when supplied and advises contacting Upstox API support.
+- Validation failures before order submission report `action_may_have_occurred=false`; an order API request attempt is tracked separately from an accepted order.
+
 ## Orders and parameters
 
 - Exact Upstox instrument keys are required to avoid symbol ambiguity.
-- Live ENTRY validates both contracts against Upstox option contracts for the selected underlying and expiry, including CE/PE identity and expiry.
+- Live ENTRY validates both contracts against Upstox option contracts for the selected underlying and expiry, including CE/PE identity, strike direction, lot size and expiry.
 - Default order type is MARKET; use `--order-type LIMIT --short-price <price> --hedge-price <price>` for limit orders.
 - Product defaults to intraday (`I`); `--product D` selects delivery.
 - `--poll-seconds` controls bounded order-status polling (1-60 seconds).
@@ -51,11 +61,7 @@ Exit sequence: BUY back short first; then SELL hedge only for the confirmed shor
 
 ## Force-order testing
 
-`--force-order` is accepted only with `--execute --allow-write`. It bypasses execution-state sequencing gates for test purposes:
-- ENTRY submits the short SELL for requested quantity even if hedge BUY has no confirmed fill.
-- EXIT submits hedge SELL for stored open quantity even if short BUY has not filled that quantity.
-
-This can deliberately create naked or unmatched exposure. Use only with a controlled test account and small test quantity. Force mode is clearly marked in JSON. It does not bypass authentication, malformed key checks, or live contract identity/expiry/option-type validation.
+`--force-order` is accepted only with `--execute --allow-write`. It bypasses execution-state sequencing gates for test purposes, but never bypasses contract identity validation or authentication. This can deliberately create naked or unmatched exposure. Use only with a controlled test account and small test quantity.
 
 ## Safety
 
@@ -63,4 +69,4 @@ This can deliberately create naked or unmatched exposure. Use only with a contro
 - Live orders require both `--execute` and `--allow-write`.
 - Without force mode, rejected/zero-fill hedge blocks short entry; rejected/zero-fill short exit keeps hedge open.
 - Order API errors are reported; never infer a fill from an accepted order ID.
-- After each run, reconcile remaining quantity against Upstox positions. Charges, slippage and taxes are excluded from P&L.
+- After each run, reconcile remaining quantities against the Upstox positions book. Charges, slippage and taxes are excluded from P&L.
