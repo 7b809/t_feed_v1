@@ -867,6 +867,12 @@ body {
     return !["Sat", "Sun"].includes(weekday) && minute >= MARKET_OPEN_MINUTE && minute < MARKET_CLOSE_MINUTE;
   }
 
+  // Server status applies holiday rules; this local boundary guard prevents
+  // reconnect attempts continuing beyond 15:46 while the next poll is pending.
+  function isFeedWindowOpen() {
+    return marketFeedSessionAllowed && isMarketWindowOpenLocally();
+  }
+
   function timestampSec(v) {
     if (typeof v === "number") return v > 1e12 ? Math.floor(v / 1000) : Math.floor(v);
     if (v instanceof Date) return Math.floor(v.getTime() / 1000);
@@ -1001,7 +1007,7 @@ body {
     const countdown = $("marketCountdown");
     const forceBtn = $("manualFeedBtn");
     const forceText = $("manualFeedBtnText");
-    const open = marketFeedSessionAllowed;
+    const open = isFeedWindowOpen();
     if (pill) pill.hidden = open;
     if (forceBtn) {
       forceBtn.hidden = open;
@@ -1012,7 +1018,10 @@ body {
     }
     if (forceText) forceText.textContent = manualOverrideActive ? "Disconnect" : "Force Connect";
     if (!open) {
+      if (!manualOverrideActive && socket) closeSocket("Automatic feed window ended");
+      if (!manualOverrideActive && !pageClosing) setStatus("closed", marketSessionData && marketSessionData.is_holiday ? "Exchange holiday" : "Outside feed hours");
       const next = nextMarketOpenDate();
+      if (pill) pill.title = "Automatic feed window: weekdays 09:00–15:46 IST; exchange holidays are checked by the server.";
       if (label) {
         const holiday = marketSessionData && marketSessionData.is_holiday;
         const prefix = holiday ? "Exchange holiday" : "Market closed";
@@ -1043,7 +1052,7 @@ body {
     }
 
     updateMarketStatusUI();
-    if (marketFeedSessionAllowed) {
+    if (isFeedWindowOpen()) {
       if (manualOverrideActive) {
         manualOverrideActive = false;
         closeSocket("Market session opened; switching to automatic feed");
@@ -1943,7 +1952,7 @@ body {
 
   function scheduleReconnect() {
     if (pageClosing || reconnectTimer) return;
-    if (!marketFeedSessionAllowed && !manualOverrideActive) {
+    if (!isFeedWindowOpen() && !manualOverrideActive) {
       setStatus("closed", "Outside feed hours");
       updateMarketStatusUI();
       return;
@@ -1959,7 +1968,7 @@ body {
 
   function connectSocket() {
     if (!instrumentKey || pageClosing) return;
-    if (!marketFeedSessionAllowed && !manualOverrideActive) {
+    if (!isFeedWindowOpen() && !manualOverrideActive) {
       setStatus("closed", "Outside feed hours");
       updateMarketStatusUI();
       return;
@@ -2010,7 +2019,7 @@ body {
         refreshMarketSession();
         return;
       }
-      if (!marketFeedSessionAllowed && !manualOverrideActive) {
+      if (!isFeedWindowOpen() && !manualOverrideActive) {
         setStatus("closed", "Outside feed hours");
         updateMarketStatusUI();
         return;
@@ -2027,7 +2036,7 @@ body {
       setStatus("closed", "Manually disconnected");
       return;
     }
-    if (marketFeedSessionAllowed || !instrumentKey || pageClosing) return;
+    if (isFeedWindowOpen() || !instrumentKey || pageClosing) return;
     manualOverrideActive = true;
     reconnectAttempts = 0;
     updateMarketStatusUI();
