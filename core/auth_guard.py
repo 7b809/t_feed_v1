@@ -193,6 +193,10 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
                 path.startswith("/live-sr/")
                 and request.method in read_only_methods
             )
+            member_read_only_chart_api = (
+                path in {"/api/chart2/candles", "/api/chart2/search", "/api/pro-chart/signals"}
+                and request.method in read_only_methods
+            )
 
             member_page = (
                 path in {"/", "/charts", "/isolated", "/positions", "/user/me"}
@@ -221,6 +225,7 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
                 or member_read_only_upstox
                 or member_read_only_isolation
                 or member_read_only_sr
+                or member_read_only_chart_api
             ):
                 request.state.member = member
                 request.state.is_admin = False
