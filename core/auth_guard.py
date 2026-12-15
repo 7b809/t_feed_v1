@@ -59,13 +59,14 @@ _GUEST_API_GET = {
     "/api/upstox/instrument",
     "/api/upstox/intraday", "/api/upstox/historical",
     "/api/upstox/subscription-status",
+    "/api/chart2/candles", "/api/chart2/search",
 }
 
 
 def _is_guest_read_only_request(path: str, method: str) -> bool:
     if not config.GUEST_MODE_ENABLED or method not in {"GET", "HEAD"}:
         return False
-    return path in _GUEST_PAGE_EXACT or path.startswith("/chart/") or path in _GUEST_API_GET
+    return path in _GUEST_PAGE_EXACT or path.startswith("/chart/") or path.startswith("/pro-chart") or path in _GUEST_API_GET or path in {"/all-feeds", "/ws/live", "/ws/chart"}
 
 
 def _instrument_search_api_key_ok(request: Request) -> bool:
@@ -113,6 +114,16 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
             request.state.member = None
             request.state.is_admin = False
             request.state.external_search_api = True
+            response = await call_next(request)
+            response.headers.setdefault("Cache-Control", "no-store")
+            response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+            return response
+
+        # Read-only Pro Chart calculation accepts POST because candle arrays can be large;
+        # it only computes and returns analysis and cannot mutate broker or account state.
+        if path == "/api/pro-chart/analyze" and request.method == "POST" and config.GUEST_MODE_ENABLED:
+            request.state.member = None
+            request.state.is_admin = False
             response = await call_next(request)
             response.headers.setdefault("Cache-Control", "no-store")
             response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
@@ -192,14 +203,14 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
                 and request.method in read_only_methods
             )
             member_chart_page = (
-                path.startswith("/chart/")
+                path.startswith("/chart/") or path.startswith("/pro-chart/") or path == "/pro-chart"
                 and request.method in read_only_methods
             )
             member_live_read = (
                 path.startswith("/live/")
                 and request.method in read_only_methods
             )
-            member_websocket = path in {"/ws/live", "/ws/chart"}
+            member_websocket = path in {"/ws/live", "/ws/chart", "/all-feeds"}
 
             if (
                 member_page
