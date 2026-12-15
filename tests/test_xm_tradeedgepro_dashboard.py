@@ -1,0 +1,25 @@
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATES = ROOT / "templates"
+
+
+def test_xm_tradeedgepro_dashboard_extends_shared_base_template():
+    environment = Environment(loader=FileSystemLoader(TEMPLATES))
+    rendered = environment.get_template("xm_tradeedgepro.html").render()
+    assert "Novag7 Trading" in rendered
+    assert 'href="/"' in rendered
+    assert 'href="/xm-tradeedgepro"' in rendered
+    assert 'id="results-body"' in rendered
+
+
+def test_xm_tradeedgepro_dashboard_posts_advanced_batch_and_defaults_to_30_seconds():
+    page = (TEMPLATES / "xm_tradeedgepro.html").read_text(encoding="utf-8")
+    assert 'const API_URL = "/api/v1/xm-tradeedgepro/latest/batch"' in page
+    assert 'body:JSON.stringify(payload)' in page
+    assert 'const payload={adv:true,index:indexSelect.value}' in page
+    assert '<option value="30" selected>30 seconds</option>' in page
+    assert 'cache:"no-store"' in page

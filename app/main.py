@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.templating import Jinja2Templates
 
 from app.api.ema import router as ema_router
 from app.api.health import router as health_router
@@ -48,6 +49,7 @@ configure_logging(
 logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = PROJECT_ROOT / "templates"
+template_engine = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -314,6 +316,22 @@ def dashboard():
         html_path,
         media_type="text/html",
         content_disposition_type="inline",
+        headers={"Cache-Control": "no-store"},
+    )
+
+@app.get("/xm-tradeedgepro", include_in_schema=False)
+def xm_tradeedgepro_dashboard(request: Request):
+    """Render the Advanced XM-TradeEdgePro polling dashboard."""
+    html_path = TEMPLATES_DIR / "xm_tradeedgepro.html"
+    if not html_path.exists():
+        return JSONResponse(
+            status_code=500,
+            content={"error": "XM-TradeEdgePro dashboard template missing"},
+        )
+    return template_engine.TemplateResponse(
+        request=request,
+        name="xm_tradeedgepro.html",
+        context={},
         headers={"Cache-Control": "no-store"},
     )
 

@@ -628,11 +628,14 @@
 
 <nav class="navbar navbar-expand-lg">
   <div class="container-fluid px-4">
-    <span class="navbar-brand">
+    <a class="navbar-brand text-decoration-none" href="/">
       <i class="bi bi-graph-up-arrow text-primary me-2"></i>
       EMA + SR Live Dashboard
-    </span>
-    <div class="d-flex align-items-center gap-3">
+    </a>
+    <div class="d-flex align-items-center gap-2 gap-md-3">
+      <a class="btn btn-sm btn-outline-info" href="/xm-tradeedgepro" title="XM TradeEdgePro Advanced Dashboard">
+        <i class="bi bi-lightning-charge-fill me-1"></i><span class="d-none d-sm-inline">TradeEdgePro</span>
+      </a>
       <span class="text-muted small"><span class="live-dot"></span>Live</span>
       <span class="text-muted small d-none d-md-inline" id="last-update">—</span>
       <button class="btn btn-sm btn-primary" id="add-btn" title="Add instrument">
