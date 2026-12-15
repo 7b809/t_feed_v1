@@ -1,22 +1,63 @@
 {% extends "base.html" %}
 {% block title %}XM TradeEdgePro Advanced · Novag7{% endblock %}
+
 {% block content %}
+<style>
+  .table-xs th, .table-xs td {
+    padding: 0.45rem 0.55rem;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+  .sticky-col {
+    position: sticky;
+    left: 0;
+    background-color: var(--bs-body-bg, #fff);
+    z-index: 2;
+  }
+  .table-hover tbody tr:hover .sticky-col {
+    background-color: var(--bs-table-hover-bg, #f8f9fa);
+  }
+  .mono {
+    font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  .detail-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 0.5rem;
+  }
+  .detail-cell {
+    background: #fff;
+    border: 1px solid rgba(0,0,0,0.08);
+    border-radius: 0.375rem;
+    padding: 0.45rem 0.65rem;
+  }
+  .signal-buy { background-color: #d1e7dd; color: #0f5132; border: 1px solid #badbcc; }
+  .signal-sell { background-color: #f8d7da; color: #842029; border: 1px solid #f5c2c7; }
+</style>
+
+<!-- Header -->
 <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
   <div>
-    <div class="eyebrow mb-2"><i class="bi bi-lightning-charge-fill text-primary me-1"></i>Advanced option-chain analytics</div>
+    <div class="eyebrow mb-1 text-uppercase fw-semibold small text-primary">
+      <i class="bi bi-lightning-charge-fill me-1"></i>Advanced Option-Chain Analytics
+    </div>
     <h1 class="h3 fw-bold mb-1">XM TradeEdgePro <span class="text-primary">Advanced</span></h1>
-    <div class="muted small">Generated option universe · latest available-history signal · auto-refreshing batch monitor</div>
+    <div class="text-muted small">Full API payload monitor · Separate Call (CE) & Put (PE) tables · Auto-refreshing batch engine</div>
   </div>
   <div class="d-flex align-items-center gap-2">
-    <span class="badge rounded-pill text-bg-light border px-3 py-2"><span class="live-pulse me-2"></span><span id="connection-label">Starting</span></span>
-    <span class="small muted" id="last-updated">Waiting for first response</span>
+    <span class="badge rounded-pill text-bg-light border px-3 py-2">
+      <span class="live-pulse me-2"></span><span id="connection-label">Starting</span>
+    </span>
+    <span class="small text-muted" id="last-updated">Waiting for first response</span>
   </div>
 </div>
 
-<section class="panel p-3 p-lg-4 mb-3">
+<!-- Controls Panel -->
+<section class="panel card shadow-sm border-0 p-3 p-lg-4 mb-4">
   <div class="row g-3 align-items-end">
     <div class="col-6 col-md-3">
-      <label class="form-label eyebrow" for="index-select">Underlying index</label>
+      <label class="form-label small fw-semibold text-uppercase text-muted" for="index-select">Underlying Index</label>
       <select class="form-select" id="index-select">
         <option value="NIFTY" selected>NIFTY</option>
         <option value="BANKNIFTY">BANKNIFTY</option>
@@ -25,12 +66,11 @@
       </select>
     </div>
     <div class="col-6 col-md-3">
-      <label class="form-label eyebrow" for="expiry-input">Expiry <span class="fw-normal text-lowercase">(optional)</span></label>
+      <label class="form-label small fw-semibold text-uppercase text-muted" for="expiry-input">Expiry <span class="fw-normal text-lowercase">(optional)</span></label>
       <input class="form-control" type="date" id="expiry-input">
-      <div class="form-text">Blank uses the API's default expiry.</div>
     </div>
     <div class="col-6 col-md-2">
-      <label class="form-label eyebrow" for="interval-select">Refresh interval</label>
+      <label class="form-label small fw-semibold text-uppercase text-muted" for="interval-select">Refresh Interval</label>
       <select class="form-select" id="interval-select">
         <option value="15">15 seconds</option>
         <option value="30" selected>30 seconds</option>
@@ -40,53 +80,164 @@
       </select>
     </div>
     <div class="col-6 col-md-4 d-flex gap-2">
-      <button class="btn btn-primary flex-fill" id="refresh-now"><i class="bi bi-arrow-repeat me-1"></i>Fetch now</button>
+      <button class="btn btn-primary flex-fill" id="refresh-now"><i class="bi bi-arrow-repeat me-1"></i>Fetch Now</button>
       <button class="btn btn-outline-secondary" id="toggle-auto" type="button"><i class="bi bi-pause-fill me-1"></i>Pause</button>
     </div>
   </div>
-  <div class="d-flex flex-wrap justify-content-between gap-2 mt-3 pt-3 border-top small muted">
-    <span><i class="bi bi-shield-check me-1"></i>POST <code>/api/v1/xm-tradeedgepro/latest/batch</code> · <code>{"adv":true,"index":"NIFTY"}</code></span>
-    <span>Next request in <strong id="countdown" class="text-dark">—</strong></span>
+
+  <!-- Global Filters -->
+  <div class="row g-2 align-items-center mt-3 pt-3 border-top">
+    <div class="col-12 col-md-4">
+      <div class="input-group input-group-sm">
+        <span class="input-group-text bg-light"><i class="bi bi-search"></i></span>
+        <input class="form-control" id="search-input" placeholder="Filter by strike, symbol, trade ID, or key...">
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <select class="form-select form-select-sm" id="result-filter">
+        <option value="all">All Contracts</option>
+        <option value="signal">With Latest Signal</option>
+        <option value="buy">BUY Signals Only</option>
+        <option value="sell">SELL Signals Only</option>
+        <option value="none">No Signal</option>
+        <option value="failed">Failed Status</option>
+      </select>
+    </div>
+    <div class="col-6 col-md-5 text-md-end small text-muted">
+      <span>POST <code>/api/v1/xm-tradeedgepro/latest/batch</code></span> ·
+      <span>Next in <strong id="countdown" class="text-dark">—</strong></span>
+    </div>
   </div>
 </section>
 
 <div id="error-banner" class="alert alert-danger d-none" role="alert"></div>
-<div class="row g-3 mb-3">
-  <div class="col-6 col-lg-3"><div class="panel p-3 h-100"><div class="eyebrow">Spot LTP</div><div class="metric-value" id="spot-ltp">—</div><div class="small muted" id="spot-source">Underlying quote</div></div></div>
-  <div class="col-6 col-lg-3"><div class="panel p-3 h-100"><div class="eyebrow">Contracts processed</div><div class="metric-value" id="contracts-count">—</div><div class="small muted" id="contracts-hint">Generated option universe</div></div></div>
-  <div class="col-6 col-lg-3"><div class="panel p-3 h-100"><div class="eyebrow">Successful / Failed</div><div class="metric-value" id="success-count">—</div><div class="small muted" id="success-hint">Batch processing results</div></div></div>
-  <div class="col-6 col-lg-3"><div class="panel p-3 h-100"><div class="eyebrow">Latest batch time</div><div class="metric-value fs-6 mt-2" id="batch-time">—</div><div class="small muted" id="request-id">Request ID pending</div></div></div>
-</div>
 
-<section class="panel p-3 p-lg-4 mb-3">
-  <div class="d-flex justify-content-between align-items-center gap-2 mb-3">
-    <div><div class="section-title">Batch metadata</div><div class="small muted">Underlying range and processing window</div></div>
-    <span class="badge badge-soft rounded-pill" id="batch-state">Awaiting data</span>
-  </div>
-  <div class="detail-grid" id="metadata-grid"><div class="muted small">No batch received yet.</div></div>
-</section>
-
-<section class="panel p-3 p-lg-4">
-  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-    <div><div class="section-title">Option contracts & latest signals</div><div class="small muted">Expand any contract for signal, indicator and option-chain details.</div></div>
-    <div class="d-flex flex-wrap gap-2">
-      <input class="form-control form-control-sm" style="max-width:210px" id="search-input" placeholder="Search symbol / key">
-      <select class="form-select form-select-sm" style="width:auto" id="result-filter">
-        <option value="all">All contracts</option><option value="signal">With latest signal</option><option value="none">No signal</option><option value="failed">Failed</option>
-      </select>
-      <select class="form-select form-select-sm" style="width:auto" id="type-filter">
-        <option value="all">CE + PE</option><option value="CE">CE only</option><option value="PE">PE only</option>
-      </select>
+<!-- ===================================================================== -->
+<!-- 1. MAIN INDEX & BATCH METADATA TABLE                                  -->
+<!-- ===================================================================== -->
+<section class="card shadow-sm border-0 mb-4">
+  <div class="card-header bg-dark text-white d-flex flex-wrap justify-content-between align-items-center py-2 px-3">
+    <div class="d-flex align-items-center gap-2">
+      <i class="bi bi-graph-up-arrow text-info"></i>
+      <span class="fw-bold">1. Underlying Index & Batch Metadata</span>
+      <span class="badge bg-secondary" id="meta-indicator-badge">—</span>
     </div>
+    <div class="small text-light opacity-75 mono" id="meta-request-id">Request ID: —</div>
   </div>
-  <div class="d-flex flex-wrap gap-3 small muted mb-2" id="result-summary">No results loaded.</div>
   <div class="table-responsive">
-    <table class="table table-hover align-middle mb-0">
-      <thead><tr><th>Contract</th><th>Type</th><th class="text-end">Strike</th><th class="text-end">LTP</th><th>Latest signal</th><th>Signal time</th><th class="text-end">OI</th><th class="text-end">Volume</th><th>Status</th></tr></thead>
-      <tbody id="results-body"><tr><td colspan="9" class="text-center muted py-5">Waiting for the first batch response…</td></tr></tbody>
+    <table class="table table-bordered table-sm align-middle mb-0 table-xs">
+      <thead class="table-light">
+        <tr>
+          <th>Index / Symbol</th>
+          <th>Instrument Key</th>
+          <th class="text-end">Spot LTP</th>
+          <th>Spot Source</th>
+          <th>Spot Candle Time</th>
+          <th>Expiry</th>
+          <th class="text-end">Strike Range (±Pts)</th>
+          <th>Session Window (Start → End)</th>
+          <th class="text-center">Instruments (Gen / Add)</th>
+          <th class="text-center">Counts (Req / Uniq / Dup)</th>
+          <th class="text-center">Status (OK / Fail)</th>
+          <th>Scope & Flags</th>
+          <th>Generated At (Meta / Batch)</th>
+        </tr>
+      </thead>
+      <tbody id="index-table-body">
+        <tr>
+          <td colspan="13" class="text-center text-muted py-4">Waiting for batch metadata…</td>
+        </tr>
+      </tbody>
     </table>
   </div>
 </section>
+
+<!-- ===================================================================== -->
+<!-- 2. CALLS (CE) & PUTS (PE) SEPARATE TABLES                             -->
+<!-- ===================================================================== -->
+<div class="row g-4">
+  <!-- CALL SIDE (CE) TABLE -->
+  <div class="col-12">
+    <section class="card shadow-sm border-0">
+      <div class="card-header bg-success bg-opacity-10 border-bottom border-success border-opacity-25 d-flex flex-wrap justify-content-between align-items-center py-2 px-3">
+        <div class="d-flex align-items-center gap-2">
+          <span class="badge bg-success">CALLS (CE)</span>
+          <span class="fw-bold text-dark">2. Call Option Chain & TradeEdgePro Signals</span>
+        </div>
+        <div class="small text-muted fw-semibold" id="ce-summary">0 contracts</div>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-hover table-bordered align-middle mb-0 table-xs">
+          <thead class="table-light">
+            <tr>
+              <th class="sticky-col">Strike & Symbol</th>
+              <th class="text-end">LTP / Prev</th>
+              <th class="text-end">OI / Vol</th>
+              <th>Signal / Side</th>
+              <th>Trade ID & #</th>
+              <th>Signal Time</th>
+              <th class="text-end">Price / Entry</th>
+              <th class="text-end">SL / TP1 / TP2 / TP3</th>
+              <th class="text-end">RSI / ADX / Trend</th>
+              <th class="text-end">EMA150 / EMA250 / HMA55</th>
+              <th class="text-end">MACD Hist</th>
+              <th class="text-end">Greeks (Δ / Γ / Θ / ν / IV)</th>
+              <th class="text-center">Counts (Today/Tot)</th>
+              <th>Candle / Updated</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="ce-table-body">
+            <tr>
+              <td colspan="15" class="text-center text-muted py-4">Waiting for Call (CE) contracts…</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- PUT SIDE (PE) TABLE -->
+  <div class="col-12">
+    <section class="card shadow-sm border-0">
+      <div class="card-header bg-danger bg-opacity-10 border-bottom border-danger border-opacity-25 d-flex flex-wrap justify-content-between align-items-center py-2 px-3">
+        <div class="d-flex align-items-center gap-2">
+          <span class="badge bg-danger">PUTS (PE)</span>
+          <span class="fw-bold text-dark">3. Put Option Chain & TradeEdgePro Signals</span>
+        </div>
+        <div class="small text-muted fw-semibold" id="pe-summary">0 contracts</div>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-hover table-bordered align-middle mb-0 table-xs">
+          <thead class="table-light">
+            <tr>
+              <th class="sticky-col">Strike & Symbol</th>
+              <th class="text-end">LTP / Prev</th>
+              <th class="text-end">OI / Vol</th>
+              <th>Signal / Side</th>
+              <th>Trade ID & #</th>
+              <th>Signal Time</th>
+              <th class="text-end">Price / Entry</th>
+              <th class="text-end">SL / TP1 / TP2 / TP3</th>
+              <th class="text-end">RSI / ADX / Trend</th>
+              <th class="text-end">EMA150 / EMA250 / HMA55</th>
+              <th class="text-end">MACD Hist</th>
+              <th class="text-end">Greeks (Δ / Γ / Θ / ν / IV)</th>
+              <th class="text-center">Counts (Today/Tot)</th>
+              <th>Candle / Updated</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="pe-table-body">
+            <tr>
+              <td colspan="15" class="text-center text-muted py-4">Waiting for Put (PE) contracts…</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -95,170 +246,420 @@
   "use strict";
   const API_URL = "/api/v1/xm-tradeedgepro/latest/batch";
   const $ = function(id){ return document.getElementById(id); };
-  const indexSelect=$("index-select"), expiryInput=$("expiry-input"), intervalSelect=$("interval-select");
-  const refreshButton=$("refresh-now"), autoButton=$("toggle-auto");
-  let timer=null, countdownTimer=null, nextAt=0, inFlight=false, autoEnabled=true, latestData=null;
+  const indexSelect = $("index-select"), expiryInput = $("expiry-input"), intervalSelect = $("interval-select");
+  const refreshButton = $("refresh-now"), autoButton = $("toggle-auto");
+  let timer = null, countdownTimer = null, nextAt = 0, inFlight = false, autoEnabled = true, latestData = null;
 
   function escapeHtml(value){
-    return String(value===null||value===undefined?"":value).replace(/[&<>"']/g,function(ch){
-      return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];
+    return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, function(ch){
+      return {"&":"&","<":"<",">":">",'"':""","'":"'"}[ch];
     });
   }
-  function number(value,digits){
-    if(value===null||value===undefined||value===""||!Number.isFinite(Number(value))) return "—";
-    return Number(value).toLocaleString("en-IN",{minimumFractionDigits:digits===undefined?2:digits,maximumFractionDigits:digits===undefined?2:digits});
+
+  function num(value, digits){
+    if(value === null || value === undefined || value === "" || !Number.isFinite(Number(value))) return "—";
+    const d = digits === undefined ? 2 : digits;
+    return Number(value).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d });
   }
+
   function dateTime(value){
     if(!value) return "—";
-    const d=new Date(value);
-    return Number.isNaN(d.getTime())?String(value):d.toLocaleString("en-IN",{timeZone:"Asia/Kolkata",dateStyle:"medium",timeStyle:"medium"});
+    const d = new Date(value);
+    return Number.isNaN(d.getTime())
+      ? String(value)
+      : d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
+
   function getSignal(item){
     return (item && (item.latest_signal || (item.tradeedgepro && item.tradeedgepro.latest_signal))) || null;
   }
+
   function getStatus(item){
-    return String(item && item.status || (item.tradeedgepro && item.tradeedgepro.status) || "unknown").toLowerCase();
+    return String((item && item.status) || (item && item.tradeedgepro && item.tradeedgepro.status) || "unknown").toLowerCase();
   }
+
   function setError(message){
-    const box=$("error-banner");
-    if(!message){box.classList.add("d-none");box.textContent="";return;}
-    box.textContent=message;box.classList.remove("d-none");
+    const box = $("error-banner");
+    if(!message){ box.classList.add("d-none"); box.textContent = ""; return; }
+    box.textContent = message;
+    box.classList.remove("d-none");
   }
-  function detailCell(label,value){
-    return '<div class="detail-cell"><div class="eyebrow">'+escapeHtml(label)+'</div><strong>'+escapeHtml(value===undefined||value===null||value===""?"—":value)+'</strong></div>';
+
+  function detailCell(label, value){
+    const display = (value === undefined || value === null || value === "") ? "—" : value;
+    return '<div class="detail-cell"><div class="text-muted text-uppercase" style="font-size:0.68rem;">' + escapeHtml(label) + '</div><div class="fw-semibold small mono text-break">' + escapeHtml(display) + '</div></div>';
   }
-  function renderMetadata(meta,summary){
-    const items=[
-      ["Index",meta.index],["Underlying",meta.underlying_trading_symbol],["Instrument key",meta.underlying_instrument_key],
-      ["Expiry",meta.expiry],["Spot source",meta.spot_source],["Spot candle",dateTime(meta.spot_candle_timestamp)],
-      ["Strike range",number(meta.lower_strike,2)+" – "+number(meta.upper_strike,2)],
-      ["Range points",number(meta.range_points,0)],["Start time",dateTime(meta.start_time)],["End time",dateTime(meta.end_time)],
-      ["Metadata generated",dateTime(meta.generated_at)],["Option contracts",summary.generated_option_count],
-      ["Additional instruments",summary.additional_instrument_count],["Requested / unique",String(summary.requested_count)+" / "+String(summary.unique_count)],
-      ["Duplicates",summary.duplicate_count],["Data scope",latestData.data_scope]
-    ];
-    $("metadata-grid").innerHTML=items.map(function(x){return detailCell(x[0],x[1]);}).join("");
+
+  /* -------------------------------------------------------------------------
+     1. Render Main Index & Batch Metadata Table
+  ------------------------------------------------------------------------- */
+  function renderIndexTable(data){
+    const meta = data.metadata || {};
+    const sum = data.summary || {};
+
+    $("meta-indicator-badge").textContent = (data.indicator || "xm_tradeedgepro") + (data.advanced ? " · ADV" : "");
+    $("meta-request-id").textContent = "Request ID: " + (data.request_id || "—");
+
+    const okCount = data.success_count !== undefined ? data.success_count : sum.success_count;
+    const failCount = data.failed_count !== undefined ? data.failed_count : sum.failed_count;
+    const reqCount = data.requested_count !== undefined ? data.requested_count : sum.requested_count;
+    const uniqCount = data.unique_count !== undefined ? data.unique_count : sum.unique_count;
+    const dupCount = data.duplicate_count !== undefined ? data.duplicate_count : sum.duplicate_count;
+
+    $("index-table-body").innerHTML = `
+      <tr>
+        <td>
+          <div class="fw-bold text-primary">${escapeHtml(meta.index || "—")}</div>
+          <div class="small text-muted">${escapeHtml(meta.underlying_trading_symbol || "—")}</div>
+        </td>
+        <td class="mono small">${escapeHtml(meta.underlying_instrument_key || "—")}</td>
+        <td class="text-end mono fw-bold fs-6 text-dark">${num(meta.spot_ltp, 2)}</td>
+        <td class="small mono">${escapeHtml(meta.spot_source || "—")}</td>
+        <td class="small mono">${escapeHtml(dateTime(meta.spot_candle_timestamp))}</td>
+        <td class="fw-semibold mono">${escapeHtml(meta.expiry || sum.expiry || "—")}</td>
+        <td class="text-end mono">
+          <div>${num(meta.lower_strike, 1)} – ${num(meta.upper_strike, 1)}</div>
+          <div class="small text-muted">±${num(meta.range_points, 0)} pts</div>
+        </td>
+        <td class="small mono">
+          <div>Start: ${escapeHtml(dateTime(meta.start_time))}</div>
+          <div>End: ${escapeHtml(dateTime(meta.end_time))}</div>
+        </td>
+        <td class="text-center mono">
+          <div class="fw-semibold">Total: ${escapeHtml(meta.total_instruments ?? "—")}</div>
+          <div class="small text-muted">Gen: ${escapeHtml(sum.generated_option_count ?? "—")} · Add: ${escapeHtml(sum.additional_instrument_count ?? "—")}</div>
+        </td>
+        <td class="text-center mono">
+          <div>Req: <strong>${escapeHtml(reqCount ?? "—")}</strong> · Uniq: <strong>${escapeHtml(uniqCount ?? "—")}</strong></div>
+          <div class="small text-muted">Dup: ${escapeHtml(dupCount ?? "—")}</div>
+        </td>
+        <td class="text-center mono">
+          <span class="badge bg-success">${escapeHtml(okCount ?? 0)} OK</span>
+          <span class="badge ${Number(failCount) > 0 ? 'bg-danger' : 'bg-secondary'}">${escapeHtml(failCount ?? 0)} Fail</span>
+        </td>
+        <td class="small">
+          <div>Scope: <span class="badge text-bg-light border">${escapeHtml(data.data_scope || "—")}</span></div>
+          <div class="text-muted mt-1">Success: <strong>${escapeHtml(String(data.success))}</strong> · Adv: <strong>${escapeHtml(String(data.advanced))}</strong></div>
+        </td>
+        <td class="small mono">
+          <div>Meta: ${escapeHtml(dateTime(meta.generated_at))}</div>
+          <div>Batch: ${escapeHtml(dateTime(data.generated_at))}</div>
+        </td>
+      </tr>
+    `;
   }
-  function signalDetails(signal){
-    if(!signal) return '<div class="small muted py-2">No latest signal is available for this contract.</div>';
-    const signalName=String(signal.signal||"").toUpperCase();
-    const signalClass=signalName==="BUY"?"signal-buy":(signalName==="SELL"?"signal-sell":"badge-soft");
-    let html='<div class="d-flex flex-wrap align-items-center gap-2 mb-3"><span class="badge '+signalClass+' px-3 py-2">'+escapeHtml(signalName||"SIGNAL")+' · '+escapeHtml(signal.side||"—")+'</span><span class="small muted">Trade ID: <code>'+escapeHtml(signal.trade_id||"—")+'</code></span><span class="small muted">Signal #'+escapeHtml(signal.signal_no===undefined?"—":signal.signal_no)+'</span></div>';
-    html+='<div class="eyebrow mb-2">Trade plan</div><div class="detail-grid mb-3">';
-    [["Signal time",signal.time||dateTime(signal.timestamp_iso)],["Price",number(signal.price)],["Entry",number(signal.entry)],["Initial stop loss",number(signal.initial_sl)],["Target 1",number(signal.tp1)],["Target 2",number(signal.tp2)],["Target 3",number(signal.tp3)]].forEach(function(x){html+=detailCell(x[0],x[1]);});
-    html+='</div><div class="eyebrow mb-2">Indicator values</div><div class="detail-grid">';
-    [["RSI",number(signal.rsi,2)],["EMA 150",number(signal.ema150)],["EMA 250",number(signal.ema250)],["HMA 55",number(signal.hma55)],["MACD histogram",number(signal.macd_histogram,4)],["ADX",number(signal.adx,2)],["Trend",signal.trend]].forEach(function(x){html+=detailCell(x[0],x[1]);});
-    html+='</div>';
-    return html;
+
+  /* -------------------------------------------------------------------------
+     2. Build Expandable Full-Field Drawer for Any Contract
+  ------------------------------------------------------------------------- */
+  function buildExpandableDetails(item, sig, tepSig, opt, greeks){
+    const s = sig || {};
+    const t = item.tradeedgepro || {};
+    const ts = tepSig || {};
+
+    return `
+      <div class="p-3 bg-light border-top">
+        <div class="row g-3">
+          <!-- Root Latest Signal -->
+          <div class="col-12 col-xl-6">
+            <div class="fw-bold small text-uppercase text-primary mb-2">
+              <i class="bi bi-broadcast me-1"></i>Latest Signal & Technicals (All Fields)
+            </div>
+            <div class="detail-grid">
+              ${detailCell("Instrument", s.instrument || item.instrument_key)}
+              ${detailCell("Contract", s.contract)}
+              ${detailCell("Expiry", s.expiry)}
+              ${detailCell("Signal / Side", (s.signal || "—") + " / " + (s.side || "—"))}
+              ${detailCell("Trade ID", s.trade_id)}
+              ${detailCell("Signal No", s.signal_no)}
+              ${detailCell("Time (Formatted)", s.time)}
+              ${detailCell("Timestamp ISO", s.timestamp_iso)}
+              ${detailCell("Price", num(s.price, 2))}
+              ${detailCell("Entry", num(s.entry, 2))}
+              ${detailCell("Initial SL", num(s.initial_sl, 2))}
+              ${detailCell("TP1 / TP2 / TP3", `${num(s.tp1,2)} / ${num(s.tp2,2)} / ${num(s.tp3,2)}`)}
+              ${detailCell("RSI", num(s.rsi, 6))}
+              ${detailCell("EMA 150", num(s.ema150, 6))}
+              ${detailCell("EMA 250", num(s.ema250, 6))}
+              ${detailCell("HMA 55", num(s.hma55, 6))}
+              ${detailCell("MACD Histogram", num(s.macd_histogram, 6))}
+              ${detailCell("ADX", num(s.adx, 6))}
+              ${detailCell("Trend", s.trend)}
+            </div>
+          </div>
+
+          <!-- Option Chain, Greeks & Metadata -->
+          <div class="col-12 col-xl-6">
+            <div class="fw-bold small text-uppercase text-dark mb-2">
+              <i class="bi bi-layers me-1"></i>Option Chain, Greeks & Execution Metadata
+            </div>
+            <div class="detail-grid mb-2">
+              ${detailCell("Instrument Type", opt.instrument_type)}
+              ${detailCell("Strike Price", num(opt.strike_price, 2))}
+              ${detailCell("Option Expiry", opt.expiry)}
+              ${detailCell("LTP", num(opt.ltp, 2))}
+              ${detailCell("Previous Close", num(opt.previous_close, 2))}
+              ${detailCell("Open Interest (OI)", num(opt.oi, 0))}
+              ${detailCell("Volume", num(opt.volume, 0))}
+              ${detailCell("Delta (Δ)", num(greeks.delta, 6))}
+              ${detailCell("Gamma (Γ)", num(greeks.gamma, 6))}
+              ${detailCell("Theta (Θ)", num(greeks.theta, 6))}
+              ${detailCell("Vega (ν)", num(greeks.vega, 6))}
+              ${detailCell("IV", num(greeks.iv, 6))}
+            </div>
+            <div class="detail-grid">
+              ${detailCell("Status (Root / TEP)", `${item.status || "—"} / ${t.status || "—"}`)}
+              ${detailCell("Signal Position", `${item.signal_position || "—"} (${t.signal_position || "—"})`)}
+              ${detailCell("Today Signal Count", `${item.today_signal_count ?? "—"} (TEP: ${t.today_signal_count ?? "—"})`)}
+              ${detailCell("Total Signal Count", `${item.signal_count ?? "—"} (TEP: ${t.signal_count ?? "—"})`)}
+              ${detailCell("Signal Date", item.signal_date)}
+              ${detailCell("Last Completed Candle", dateTime(item.last_completed_candle_at))}
+              ${detailCell("Updated At", dateTime(item.updated_at))}
+              ${detailCell("TEP Trade ID", ts.trade_id)}
+              ${detailCell("Message", item.message || t.message || "null")}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
   }
-  function optionDetails(option){
-    if(!option) return '<div class="small muted">Option-chain quote not supplied for this item.</div>';
-    const greeks=option.greeks||{};
-    let html='<div class="eyebrow mb-2">Option-chain snapshot</div><div class="detail-grid mb-3">';
-    [["Instrument type",option.instrument_type],["Strike price",number(option.strike_price)],["Expiry",option.expiry],["LTP",number(option.ltp)],["Open interest",number(option.oi,0)],["Volume",number(option.volume,0)],["Previous close",number(option.previous_close)]].forEach(function(x){html+=detailCell(x[0],x[1]);});
-    html+='</div><div class="eyebrow mb-2">Greeks & implied volatility</div><div class="detail-grid">';
-    [["Delta",number(greeks.delta,4)],["Gamma",number(greeks.gamma,5)],["Theta",number(greeks.theta,4)],["Vega",number(greeks.vega,4)],["IV",number(greeks.iv,4)]].forEach(function(x){html+=detailCell(x[0],x[1]);});
-    html+='</div>';
-    return html;
-  }
-  function renderResults(){
-    if(!latestData) return;
-    const all=latestData.results||[];
-    const q=$("search-input").value.trim().toLowerCase(), filter=$("result-filter").value, type=$("type-filter").value;
-    const items=all.filter(function(item){
-      const option=item.option_chain||{}, signal=getSignal(item), status=getStatus(item);
-      const kind=String(option.instrument_type||"").toUpperCase();
-      if(q && !(String(item.trading_symbol||"").toLowerCase().includes(q)||String(item.instrument_key||"").toLowerCase().includes(q))) return false;
-      if(type!=="all" && kind!==type) return false;
-      if(filter==="signal" && !signal) return false;
-      if(filter==="none" && signal) return false;
-      if(filter==="failed" && status==="success") return false;
-      return true;
-    });
-    $("result-summary").textContent="Showing "+items.length+" of "+all.length+" · "+(latestData.success_count||0)+" successful · "+(latestData.failed_count||0)+" failed";
-    if(!items.length){$("results-body").innerHTML='<tr><td colspan="9" class="text-center muted py-5">No contracts match the current filters.</td></tr>';return;}
-    $("results-body").innerHTML=items.map(function(item,index){
-      const option=item.option_chain||{}, signal=getSignal(item), status=getStatus(item);
-      const name=item.trading_symbol||item.instrument_key||"Unknown contract";
-      const kind=String(option.instrument_type||"—").toUpperCase();
-      const sig=signal?String(signal.signal||"—").toUpperCase():"—";
-      const signalBadge=signal?'<span class="badge '+(sig==="BUY"?"signal-buy":(sig==="SELL"?"signal-sell":"badge-soft"))+'">'+escapeHtml(sig)+' / '+escapeHtml(signal.side||"—")+'</span>':'<span class="muted">No signal</span>';
-      const statusHtml='<span class="small"><span class="status-dot '+(status==="success"?"status-ok":"status-bad")+'"></span>'+escapeHtml(status)+'</span>';
-      const signalTime=signal?(signal.time||dateTime(signal.timestamp_iso)):"—";
-      const detailId="contract-detail-"+index;
-      const countText="Signals "+(item.today_signal_count===undefined?"—":item.today_signal_count)+" today · "+(item.signal_count===undefined?"—":item.signal_count)+" total";
-      const details='<div class="bg-light"><div class="p-2 p-md-3"><div class="d-flex flex-wrap justify-content-between gap-2 mb-3"><div class="fw-bold">'+escapeHtml(name)+'</div><div class="small muted">'+escapeHtml(item.instrument_key||"")+' · '+escapeHtml(countText)+'</div></div><div class="row g-3"><div class="col-12 col-xl-7">'+signalDetails(signal)+'</div><div class="col-12 col-xl-5">'+optionDetails(option)+'</div></div><div class="small muted mt-3">Signal date: '+escapeHtml(item.signal_date||"—")+' · Last completed candle: '+escapeHtml(dateTime(item.last_completed_candle_at))+' · Updated: '+escapeHtml(dateTime(item.updated_at))+'</div>'+(item.message?'<div class="text-danger small mt-2">'+escapeHtml(item.message)+'</div>':'')+'</div></div>';
-      return '<tr class="result-row"><td><button class="btn btn-link p-0 text-start text-decoration-none fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#'+detailId+'">'+escapeHtml(name)+'</button><div class="small muted mono">'+escapeHtml(item.instrument_key||"")+'</div></td><td><span class="badge badge-soft">'+escapeHtml(kind)+'</span></td><td class="text-end mono">'+number(option.strike_price)+'</td><td class="text-end mono fw-semibold">'+number(option.ltp)+'</td><td>'+signalBadge+'</td><td class="small">'+escapeHtml(signalTime)+'</td><td class="text-end mono">'+number(option.oi,0)+'</td><td class="text-end mono">'+number(option.volume,0)+'</td><td>'+statusHtml+'</td></tr><tr><td colspan="9" class="p-0"><div class="collapse" id="'+detailId+'">'+details+'</div></td></tr>';
+
+  /* -------------------------------------------------------------------------
+     3. Render Option Rows for Either CE or PE Table
+  ------------------------------------------------------------------------- */
+  function renderOptionTable(tbodyId, summaryId, items, prefix){
+    const tbody = $(tbodyId);
+    const summaryEl = $(summaryId);
+    const withSig = items.filter(x => Boolean(getSignal(x))).length;
+    summaryEl.textContent = `${items.length} contracts · ${withSig} active signals`;
+
+    if(!items.length){
+      tbody.innerHTML = `<tr><td colspan="15" class="text-center text-muted py-4">No ${prefix} contracts match the current filter.</td></tr>`;
+      return;
+    }
+
+    const spotLtp = Number(latestData?.metadata?.spot_ltp || 0);
+
+    tbody.innerHTML = items.map(function(item, idx){
+      const opt = item.option_chain || {};
+      const greeks = opt.greeks || {};
+      const sig = item.latest_signal || null;
+      const tepSig = (item.tradeedgepro && item.tradeedgepro.latest_signal) || null;
+      const activeSig = sig || tepSig;
+      const status = getStatus(item);
+      const strike = Number(opt.strike_price || 0);
+
+      // Highlight ITM rows subtly
+      const isItm = spotLtp > 0 && ((prefix === "CE" && strike < spotLtp) || (prefix === "PE" && strike > spotLtp));
+      const rowBg = isItm ? "table-warning bg-opacity-25" : "";
+
+      const sigType = activeSig ? String(activeSig.signal || "").toUpperCase() : "";
+      const sigBadge = activeSig
+        ? `<span class="badge ${sigType === "BUY" ? "signal-buy" : (sigType === "SELL" ? "signal-sell" : "text-bg-secondary")}">${escapeHtml(sigType)} · ${escapeHtml(activeSig.side || "—")}</span>`
+        : `<span class="text-muted small">No signal</span>`;
+
+      const chg = (opt.ltp !== undefined && opt.previous_close !== undefined)
+        ? (Number(opt.ltp) - Number(opt.previous_close))
+        : null;
+      const chgHtml = chg !== null
+        ? `<span class="${chg >= 0 ? 'text-success' : 'text-danger'}">(${chg >= 0 ? '+' : ''}${num(chg, 2)})</span>`
+        : "";
+
+      const collapseId = `${prefix.toLowerCase()}-detail-${idx}`;
+
+      return `
+        <tr class="${rowBg}">
+          <td class="sticky-col">
+            <button class="btn btn-link btn-sm p-0 text-start text-decoration-none fw-bold mono" type="button" data-bs-toggle="collapse" data-bs-target="#${collapseId}">
+              ${num(opt.strike_price, 0)} ${prefix} <i class="bi bi-chevron-expand small text-muted"></i>
+            </button>
+            <div class="small text-muted">${escapeHtml(item.trading_symbol || "—")}</div>
+            <div class="small text-muted mono" style="font-size:0.7rem;">${escapeHtml(item.instrument_key || "—")}</div>
+          </td>
+          <td class="text-end mono">
+            <div class="fw-bold">${num(opt.ltp, 2)} ${chgHtml}</div>
+            <div class="small text-muted">Prev: ${num(opt.previous_close, 2)}</div>
+          </td>
+          <td class="text-end mono">
+            <div>OI: <strong>${num(opt.oi, 0)}</strong></div>
+            <div class="small text-muted">Vol: ${num(opt.volume, 0)}</div>
+          </td>
+          <td>
+            <div>${sigBadge}</div>
+            <div class="small text-muted mt-1">${escapeHtml(item.signal_position || "—")}</div>
+          </td>
+          <td class="mono small">
+            <div class="fw-semibold">${escapeHtml(activeSig?.trade_id || "—")}</div>
+            <div class="text-muted">Sig #${escapeHtml(activeSig?.signal_no ?? "—")}</div>
+          </td>
+          <td class="small mono">
+            <div>${escapeHtml(activeSig?.time || dateTime(activeSig?.timestamp_iso))}</div>
+            <div class="text-muted">Date: ${escapeHtml(item.signal_date || "—")}</div>
+          </td>
+          <td class="text-end mono">
+            <div>P: <strong>${num(activeSig?.price, 2)}</strong></div>
+            <div class="small text-muted">E: ${num(activeSig?.entry, 2)}</div>
+          </td>
+          <td class="text-end mono small">
+            <div class="text-danger">SL: ${num(activeSig?.initial_sl, 2)}</div>
+            <div class="text-success">TP: ${num(activeSig?.tp1, 2)} / ${num(activeSig?.tp2, 2)} / ${num(activeSig?.tp3, 2)}</div>
+          </td>
+          <td class="text-end mono small">
+            <div>RSI: <strong>${num(activeSig?.rsi, 2)}</strong></div>
+            <div class="text-muted">ADX: ${num(activeSig?.adx, 2)} · Tr: ${escapeHtml(activeSig?.trend ?? "—")}</div>
+          </td>
+          <td class="text-end mono small">
+            <div>150: ${num(activeSig?.ema150, 2)} · 250: ${num(activeSig?.ema250, 2)}</div>
+            <div class="text-muted">HMA55: ${num(activeSig?.hma55, 2)}</div>
+          </td>
+          <td class="text-end mono small">
+            <span class="${Number(activeSig?.macd_histogram) >= 0 ? 'text-success' : 'text-danger'} fw-semibold">
+              ${num(activeSig?.macd_histogram, 4)}
+            </span>
+          </td>
+          <td class="text-end mono small">
+            <div>Δ ${num(greeks.delta, 3)} · Γ ${num(greeks.gamma, 4)} · Θ ${num(greeks.theta, 2)}</div>
+            <div class="text-muted">ν ${num(greeks.vega, 2)} · IV ${num(greeks.iv, 2)}</div>
+          </td>
+          <td class="text-center mono small">
+            <div>Today: <strong>${escapeHtml(item.today_signal_count ?? "—")}</strong></div>
+            <div class="text-muted">Total: ${escapeHtml(item.signal_count ?? "—")}</div>
+          </td>
+          <td class="small mono">
+            <div>Cndl: ${escapeHtml(dateTime(item.last_completed_candle_at))}</div>
+            <div class="text-muted">Upd: ${escapeHtml(dateTime(item.updated_at))}</div>
+          </td>
+          <td>
+            <span class="badge ${status === "success" ? "text-bg-success" : "text-bg-danger"}">${escapeHtml(status)}</span>
+            ${item.message ? `<div class="small text-danger mt-1">${escapeHtml(item.message)}</div>` : ""}
+          </td>
+        </tr>
+        <tr>
+          <td colspan="15" class="p-0 border-0">
+            <div class="collapse" id="${collapseId}">
+              ${buildExpandableDetails(item, sig, tepSig, opt, greeks)}
+            </div>
+          </td>
+        </tr>
+      `;
     }).join("");
   }
+
+  /* -------------------------------------------------------------------------
+     4. Filter & Partition Results into Separate CE and PE Lists
+  ------------------------------------------------------------------------- */
+  function renderResults(){
+    if(!latestData) return;
+    const all = latestData.results || [];
+    const q = $("search-input").value.trim().toLowerCase();
+    const filter = $("result-filter").value;
+
+    const filtered = all.filter(function(item){
+      const sig = getSignal(item);
+      const status = getStatus(item);
+      const sigName = sig ? String(sig.signal || "").toUpperCase() : "";
+
+      if(q){
+        const haystack = [
+          item.trading_symbol,
+          item.instrument_key,
+          item.option_chain?.strike_price,
+          sig?.trade_id
+        ].join(" ").toLowerCase();
+        if(!haystack.includes(q)) return false;
+      }
+
+      if(filter === "signal" && !sig) return false;
+      if(filter === "buy" && sigName !== "BUY") return false;
+      if(filter === "sell" && sigName !== "SELL") return false;
+      if(filter === "none" && sig) return false;
+      if(filter === "failed" && status === "success") return false;
+      return true;
+    });
+
+    // Separate CE and PE and sort ascending by strike price
+    const sortByStrike = (a, b) => Number(a.option_chain?.strike_price || 0) - Number(b.option_chain?.strike_price || 0);
+    const ceItems = filtered.filter(x => String(x.option_chain?.instrument_type || "").toUpperCase() === "CE").sort(sortByStrike);
+    const peItems = filtered.filter(x => String(x.option_chain?.instrument_type || "").toUpperCase() === "PE").sort(sortByStrike);
+
+    renderOptionTable("ce-table-body", "ce-summary", ceItems, "CE");
+    renderOptionTable("pe-table-body", "pe-summary", peItems, "PE");
+  }
+
   function render(data){
-    latestData=data;
-    const meta=data.metadata||{}, summary=data.summary||{};
-    $("spot-ltp").textContent=number(meta.spot_ltp);
-    $("spot-source").textContent=meta.spot_source||"Underlying quote";
-    $("contracts-count").textContent=String(data.unique_count===undefined?"—":data.unique_count);
-    $("contracts-hint").textContent=String(summary.generated_option_count||0)+" generated · "+String(summary.duplicate_count||0)+" duplicates";
-    $("success-count").textContent=String(data.success_count||0)+" / "+String(data.failed_count||0);
-    $("success-hint").textContent="Successful / failed";
-    $("batch-time").textContent=dateTime(data.generated_at);
-    $("request-id").textContent=data.request_id||"";
-    $("request-id").title=data.request_id||"";
-    $("last-updated").textContent="Updated "+new Date().toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"});
-    $("connection-label").textContent="Live · "+(meta.index||indexSelect.value);
-    $("batch-state").textContent=data.success===true?"Batch completed":"Batch response";
-    $("batch-state").className="badge badge-soft rounded-pill";
-    renderMetadata(meta,summary);
+    latestData = data;
+    const meta = data.metadata || {};
+    $("last-updated").textContent = "Updated " + new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" });
+    $("connection-label").textContent = "Live · " + (meta.index || indexSelect.value);
+    renderIndexTable(data);
     renderResults();
   }
+
   async function fetchBatch(){
     if(inFlight) return;
-    inFlight=true;refreshButton.disabled=true;
-    $("connection-label").textContent="Fetching";
+    inFlight = true;
+    refreshButton.disabled = true;
+    $("connection-label").textContent = "Fetching…";
     setError("");
     try{
-      const payload={adv:true,index:indexSelect.value};
-      if(expiryInput.value) payload.expiry=expiryInput.value;
-      const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),cache:"no-store"});
-      let data=null;
-      try{data=await response.json();}catch(_e){throw new Error("Server returned a non-JSON response (HTTP "+response.status+")");}
+      const payload = { adv: true, index: indexSelect.value };
+      if(expiryInput.value) payload.expiry = expiryInput.value;
+      const response = await fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        cache: "no-store"
+      });
+      let data = null;
+      try { data = await response.json(); }
+      catch(_e){ throw new Error("Server returned a non-JSON response (HTTP " + response.status + ")"); }
+
       if(!response.ok){
-        const detail=data&&data.detail;
-        const message=typeof detail==="string"?detail:(detail&&detail.message)||JSON.stringify(detail||data);
-        throw new Error("HTTP "+response.status+": "+message);
+        const detail = data && data.detail;
+        const message = typeof detail === "string" ? detail : (detail && detail.message) || JSON.stringify(detail || data);
+        throw new Error("HTTP " + response.status + ": " + message);
       }
-      if(!data||data.success!==true) throw new Error("Batch response did not report success.");
+      if(!data || data.success !== true) throw new Error("Batch response did not report success.");
       render(data);
-    }catch(error){
-      $("connection-label").textContent="API error";
-      setError((error&&error.message)||"Unable to fetch latest batch.");
-    }finally{
-      inFlight=false;refreshButton.disabled=false;
+    } catch(error){
+      $("connection-label").textContent = "API Error";
+      setError((error && error.message) || "Unable to fetch latest batch.");
+    } finally {
+      inFlight = false;
+      refreshButton.disabled = false;
       scheduleNext();
     }
   }
-  function clearTimers(){if(timer){clearTimeout(timer);timer=null;}if(countdownTimer){clearInterval(countdownTimer);countdownTimer=null;}}
+
+  function clearTimers(){
+    if(timer){ clearTimeout(timer); timer = null; }
+    if(countdownTimer){ clearInterval(countdownTimer); countdownTimer = null; }
+  }
+
   function scheduleNext(){
     clearTimers();
     if(!autoEnabled) return;
-    const seconds=Math.max(5,Number(intervalSelect.value)||30);
-    nextAt=Date.now()+seconds*1000;
-    countdownTimer=setInterval(function(){
-      const remaining=Math.max(0,Math.ceil((nextAt-Date.now())/1000));
-      $("countdown").textContent=remaining+"s";
-    },250);
-    timer=setTimeout(fetchBatch,seconds*1000);
+    const seconds = Math.max(5, Number(intervalSelect.value) || 30);
+    nextAt = Date.now() + seconds * 1000;
+    countdownTimer = setInterval(function(){
+      const remaining = Math.max(0, Math.ceil((nextAt - Date.now()) / 1000));
+      $("countdown").textContent = remaining + "s";
+    }, 250);
+    timer = setTimeout(fetchBatch, seconds * 1000);
   }
-  function startAuto(){autoEnabled=true;autoButton.innerHTML='<i class="bi bi-pause-fill me-1"></i>Pause';scheduleNext();}
-  function pauseAuto(){autoEnabled=false;clearTimers();$("countdown").textContent="Paused";autoButton.innerHTML='<i class="bi bi-play-fill me-1"></i>Resume';}
-  refreshButton.addEventListener("click",fetchBatch);
-  autoButton.addEventListener("click",function(){if(autoEnabled)pauseAuto();else{startAuto();fetchBatch();}});
-  intervalSelect.addEventListener("change",function(){if(autoEnabled)scheduleNext();});
-  indexSelect.addEventListener("change",function(){fetchBatch();});
-  expiryInput.addEventListener("change",function(){fetchBatch();});
-  $("search-input").addEventListener("input",renderResults);
-  $("result-filter").addEventListener("change",renderResults);
-  $("type-filter").addEventListener("change",renderResults);
-  document.addEventListener("visibilitychange",function(){if(!document.hidden&&autoEnabled&&!inFlight){clearTimers();fetchBatch();}});
+
+  function startAuto(){ autoEnabled = true; autoButton.innerHTML = '<i class="bi bi-pause-fill me-1"></i>Pause'; scheduleNext(); }
+  function pauseAuto(){ autoEnabled = false; clearTimers(); $("countdown").textContent = "Paused"; autoButton.innerHTML = '<i class="bi bi-play-fill me-1"></i>Resume'; }
+
+  refreshButton.addEventListener("click", fetchBatch);
+  autoButton.addEventListener("click", function(){ if(autoEnabled) pauseAuto(); else { startAuto(); fetchBatch(); } });
+  intervalSelect.addEventListener("change", function(){ if(autoEnabled) scheduleNext(); });
+  indexSelect.addEventListener("change", fetchBatch);
+  expiryInput.addEventListener("change", fetchBatch);
+  $("search-input").addEventListener("input", renderResults);
+  $("result-filter").addEventListener("change", renderResults);
+  document.addEventListener("visibilitychange", function(){ if(!document.hidden && autoEnabled && !inFlight){ clearTimers(); fetchBatch(); } });
+
   fetchBatch();
 })();
 </script>
