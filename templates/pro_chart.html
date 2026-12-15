@@ -636,8 +636,8 @@ body {
       <div class="note">
         Candles are fetched directly from Upstox v3 (historical + intraday). All indicators &amp; signals are
         calculated locally in your browser — no backend candle or indicator API is used. Live feed connects
-        only after calculations complete. Overlay lines (pivots / trade levels) start at their own bar time
-        and are not drawn across the whole history.
+        only after calculations complete. Overlay lines (pivots / trade levels) are drawn as solid lines that
+        start at their own bar time and carry IST 12-hour timestamps in their labels.
       </div>
     </section>
 
@@ -804,6 +804,40 @@ body {
     return d.toLocaleString("en-IN", Object.assign({ timeZone: IST }, opts || {}));
   }
 
+  // Short IST label used on chart markers and line titles:
+  // "15 Dec, 03:30 pm IST"
+  function formatIstShort(tsSec) {
+    if (!Number.isFinite(Number(tsSec))) return "";
+    try {
+      return new Date(Number(tsSec) * 1000).toLocaleString("en-IN", {
+        timeZone: IST,
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      }) + " IST";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  // Time-only IST label (for compact line titles):
+  // "03:30 pm IST"
+  function formatIstTimeOnly(tsSec) {
+    if (!Number.isFinite(Number(tsSec))) return "";
+    try {
+      return new Date(Number(tsSec) * 1000).toLocaleString("en-IN", {
+        timeZone: IST,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      }) + " IST";
+    } catch (_) {
+      return "";
+    }
+  }
+
   function istDateParts(tsSec) {
     const d = new Date(tsSec * 1000);
     const parts = new Intl.DateTimeFormat("en-GB", {
@@ -926,7 +960,7 @@ body {
   }
 
   // =========================================================================
-  //  Time-limited overlay lines
+  //  Time-limited overlay lines — solid, wide, starting at their own bar time.
   //  Lightweight-Charts price lines always span the full chart width, so any
   //  level that must "start at its own time" is drawn as a dedicated line
   //  series whose data begins at the required timestamp and ends at the last
@@ -954,7 +988,8 @@ body {
     }
   }
 
-  function upsertHLine(groupName, key, price, color, title, startTime, endTime, dashed) {
+  // Solid line with configurable width (default 2). No dashed/dotted styles.
+  function upsertHLine(groupName, key, price, color, title, startTime, endTime, width) {
     const g = lineGroups[groupName];
     if (!g || !chart) return;
     const p = Number(price);
@@ -962,8 +997,8 @@ body {
 
     const opts = {
       color,
-      lineWidth: 1,
-      lineStyle: dashed ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Solid,
+      lineWidth: Number.isFinite(Number(width)) ? Number(width) : 2,
+      lineStyle: LightweightCharts.LineStyle.Solid,
       priceLineVisible: false,
       crosshairMarkerVisible: false,
       lastValueVisible: true,
@@ -1494,7 +1529,7 @@ body {
     }
   }
 
-  // ---------- Time-limited trade levels ----------
+  // ---------- Time-limited trade levels (solid, wide, timestamped labels) ----------
   function drawTradeLevels(signal) {
     if (!signal || !candles.length) {
       removeLineGroup("trade");
@@ -1506,6 +1541,8 @@ body {
     if (!Number.isFinite(startTime)) startTime = lastTime;
     // Never start in the future / beyond the data
     if (startTime > lastTime) startTime = lastTime;
+
+    const tsLabel = formatIstShort(startTime);
 
     const defs = [
       ["entry_price", "entry", "Entry", "#2962ff"],
@@ -1524,13 +1561,14 @@ body {
       keep.add(key);
       upsertHLine(
         "trade", key, price, color,
-        `${title} ${fmt(price)}`,
-        startTime, lastTime, true
+        `${title} ${fmt(price)} · ${tsLabel}`,
+        startTime, lastTime, 2
       );
     }
     pruneLineGroup("trade", keep);
   }
 
+  // ---------- Signal markers with rich labels ----------
   function setSignalMarkers(signals) {
     if (!candleSeries) return;
     const items = (signals || [])
@@ -1540,12 +1578,24 @@ body {
         const side = String(s.side || "").toUpperCase();
         const sig = String(s.signal || "").toUpperCase();
         const isBuy = side === "LONG" || sig.includes("BUY");
+
+        // Signal label: "STRONG BUY" / "BUY" / "SELL" / "STRONG SELL"
+        const sigLabel = String(s.signal || (isBuy ? "BUY" : "SELL")).replace(/_/g, " ");
+        // IST 12-hour timestamp: "15 Dec, 03:30 pm IST"
+        const tsLabel = formatIstShort(t);
+        // Price: entry price (fallback to signal price)
+        const entryRaw = s.entry_price !== undefined ? s.entry_price : (s.entry !== undefined ? s.entry : s.price);
+        const priceNum = Number(entryRaw);
+        const priceLabel = Number.isFinite(priceNum) ? priceNum.toFixed(2) : "";
+
+        const text = `${sigLabel} · ${tsLabel}${priceLabel ? " · " + priceLabel : ""}`;
+
         return {
           time: t,
           position: isBuy ? "belowBar" : "aboveBar",
           color: isBuy ? "#089981" : "#f23645",
           shape: isBuy ? "arrowUp" : "arrowDown",
-          text: s.signal || (isBuy ? "BUY" : "SELL"),
+          text: text,
         };
       })
       .filter(Boolean)
@@ -1553,7 +1603,7 @@ body {
     try { candleSeries.setMarkers(items); } catch (e) { console.warn("setMarkers:", e); }
   }
 
-  // ---------- Pivot panel + time-limited pivot lines ----------
+  // ---------- Pivot panel + time-limited pivot lines (solid, wide) ----------
   function drawPivots(p) {
     const panel = $("pivots");
     if (!p || !p.values) {
@@ -1584,7 +1634,7 @@ body {
       if (!Number.isFinite(Number(v))) continue;
       keep.add(k);
       const color = k.startsWith("R") ? "#f23645" : k.startsWith("S") ? "#089981" : "#f5c451";
-      upsertHLine("pivot", k, v, color, k, startTime, endTime, false);
+      upsertHLine("pivot", k, v, color, k, startTime, endTime, 2);
     }
     pruneLineGroup("pivot", keep);
   }
@@ -1608,7 +1658,7 @@ body {
         const sl = s.initial_sl !== undefined ? s.initial_sl : s.sl;
         return (
           `<div class="signal ${isBuy ? "buy" : "sell"}">` +
-          `<strong>${s.signal} · ${s.side || ""}</strong>` +
+          `<strong>${String(s.signal || "").replace(/_/g, " ")} · ${s.side || ""}</strong>` +
           `<div class="text-secondary small">${s.trading_symbol || s.instrument || ""} · ${s.time || s.timestamp_iso || s.timestamp || ""}${s.trade_id ? " · " + s.trade_id : ""}</div>` +
           `<div class="levels">` +
           `<span>Entry ${fmt(entry)}</span>` +
