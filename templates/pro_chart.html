@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pro Chart · NG7</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#111c2e;--line:#24344b;--muted:#91a3ba;--text:#e8eef7;--green:#20c997;--red:#ff647c;--blue:#66a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px Inter,system-ui,Segoe UI,sans-serif}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--line);background:#0e1828;position:sticky;top:0;z-index:5}
+.brand{font-size:18px;font-weight:750;letter-spacing:.3px;margin-right:8px}.brand span{color:var(--blue)}
+input,button,select{background:#17253a;color:var(--text);border:1px solid #30435d;border-radius:8px;padding:9px 11px;font:inherit}
+input{min-width:240px;flex:1;max-width:520px}button{cursor:pointer}button:hover{border-color:var(--blue)}
+#searchResults{position:absolute;top:54px;left:190px;max-width:520px;width:min(70vw,520px);background:#17253a;border:1px solid #38506d;border-radius:8px;z-index:9;max-height:300px;overflow:auto;display:none}
+.result{padding:10px 12px;border-bottom:1px solid #2a3b53;cursor:pointer}.result:hover{background:#20334d}.muted{color:var(--muted)}.status{font-size:12px;padding:7px 10px;border-radius:20px;background:#26364d}
+main{padding:14px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:14px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.chart-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);gap:10px;flex-wrap:wrap}
+#chart{height:590px;width:100%}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.toolbar select{padding:6px}
+.side{display:flex;flex-direction:column;gap:14px}.section{padding:13px 14px}.section h3{margin:0 0 11px;font-size:14px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.metric{background:#17253a;padding:9px;border-radius:8px}.metric small{display:block;color:var(--muted);font-size:11px}.metric b{display:block;margin-top:4px;font-variant-numeric:tabular-nums}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:8px}.toggle{display:flex;align-items:center;gap:7px;background:#17253a;padding:8px;border-radius:8px;font-size:12px}.toggle input{min-width:auto;flex:0;accent-color:var(--blue)}
+.pivots{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.pivot{background:#17253a;border-radius:7px;padding:7px}.pivot small{display:block;color:var(--muted)}.pivot b{font-size:12px}
+.signal{padding:10px;border-radius:8px;background:#17253a;margin-bottom:8px;border-left:3px solid var(--blue)}.signal.sell{border-color:var(--red)}.signal.buy{border-color:var(--green)}.signal strong{font-size:13px}.signal .levels{display:grid;grid-template-columns:repeat(2,1fr);gap:4px;margin-top:8px;font-size:12px;color:#c3d0e1}
+.history{max-height:250px;overflow:auto}.note{padding:10px 14px;color:var(--muted);font-size:11px;border-top:1px solid var(--line)}
+@media(max-width:1000px){main{grid-template-columns:1fr}.side{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.side .wide{grid-column:1/-1}}
+@media(max-width:620px){header{padding:10px}.brand{width:100%}input{min-width:0;max-width:none;width:100%}#searchResults{left:10px;top:88px;width:calc(100vw - 20px)}main{padding:8px}.side{display:flex}#chart{height:430px}.pivots{grid-template-columns:repeat(3,1fr)}}
+</style></head>
+<body>
+<header><div class="brand">NG7 <span>PRO CHART</span></div>
+<input id="search" placeholder="Search index, option symbol, strike…" autocomplete="off">
+<button id="searchBtn">Search</button><div id="searchResults"></div>
+<span class="status" id="connection">● Disconnected</span><span class="muted" id="selected">{{ instrument.trading_symbol }}</span>
+</header>
+<main>
+<section class="panel">
+<div class="chart-head"><div><b id="chartTitle">{{ instrument.trading_symbol }}</b><div class="muted" id="chartSub">1-minute · Selected instrument's own OHLC</div></div>
+<div class="toolbar"><select id="timeframe"><option value="1minute">1 minute</option></select><button id="refresh">Refresh history</button></div></div>
+<div id="chart"></div><div class="note">Signals are confirmed on completed candles only. This dashboard is analysis-only; no broker orders are placed.</div>
+</section>
+<aside class="side">
+<section class="panel"><div class="section"><h3>Latest indicator analysis</h3><div class="grid" id="metrics"></div></div></section>
+<section class="panel"><div class="section"><h3>Indicator visibility</h3><div class="controls" id="indicatorControls"></div><div class="note">These switches control the analysis panel only. The Pine strategy's required Supertrend trigger remains active.</div></div></section>
+<section class="panel"><div class="section"><h3>Daily pivots · previous session</h3><div class="pivots" id="pivots"><span class="muted">Waiting for history…</span></div></div></section>
+<section class="panel wide"><div class="section"><h3>Signal history</h3><div class="history" id="signals"><span class="muted">No confirmed signals yet.</span></div></div></section>
+</aside></main>
+<script>
+(() => {
+const initialKey={{ instrument.instrument_key|tojson }};
+let instrumentKey=initialKey||"", candles=[], chart, candleSeries, socket, currentMinute=null, currentLive=null, reconnectTimer=null;
+const $=id=>document.getElementById(id), fmt=n=>Number.isFinite(Number(n))?Number(n).toFixed(2):"—";
+const indicatorNames=[["rsi","RSI 14"],["ema150","EMA 150"],["ema250","EMA 250"],["hma55","HMA 55"],["macd_hist","MACD histogram"],["adx","ADX 14"],["supertrend","Supertrend"],["maintrend","Donchian trend"],["trend_state","EMA/ATR trend"]];
+const visible=new Set(indicatorNames.map(x=>x[0]));
+function initChart(){
+ chart=LightweightCharts.createChart($("chart"),{layout:{background:{color:"#111c2e"},textColor:"#aebed2"},grid:{vertLines:{color:"#1c2b40"},horzLines:{color:"#1c2b40"}},rightPriceScale:{borderColor:"#30435d"},timeScale:{borderColor:"#30435d",timeVisible:true,secondsVisible:false},crosshair:{mode:1}});
+ candleSeries=chart.addCandlestickSeries({upColor:"#20c997",downColor:"#ff647c",borderUpColor:"#20c997",borderDownColor:"#ff647c",wickUpColor:"#20c997",wickDownColor:"#ff647c"});
+ new ResizeObserver(()=>chart.applyOptions({width:$("chart").clientWidth})).observe($("chart"));
+}
+function timestampSec(v){if(typeof v==="number")return v>1e12?Math.floor(v/1000):Math.floor(v);let d=new Date(v);return Math.floor(d.getTime()/1000)}
+function normalize(raw){if(Array.isArray(raw)){return {time:timestampSec(raw[0]),open:+raw[1],high:+raw[2],low:+raw[3],close:+raw[4],volume:+(raw[5]||0)}}let t=timestampSec(raw.timestamp||raw.time);return {time:t,open:+raw.open,high:+raw.high,low:+raw.low,close:+raw.close,volume:+(raw.volume||0)}}
+function toApi(){return candles.map(c=>({timestamp:new Date(c.time*1000).toISOString(),open:c.open,high:c.high,low:c.low,close:c.close,volume:c.volume||0}))}
+function setStatus(s){$("connection").textContent="● "+s}
+function drawTradeLevels(signal){
+ for(const line of window.tradeLines||[])candleSeries.removePriceLine(line);
+ window.tradeLines=[];
+ if(!signal)return;
+ const stamp=signal.time||signal.timestamp;
+ for(const [key,title,color] of [["entry_price","Entry","#66a6ff"],["initial_sl","Initial SL","#ff647c"],["tp1","TP1","#20c997"],["tp2","TP2","#20c997"],["tp3","TP3","#20c997"]]){
+ const price=Number(signal[key]);if(!Number.isFinite(price))continue;
+ window.tradeLines.push(candleSeries.createPriceLine({price,color,lineWidth:1,lineStyle:2,axisLabelVisible:true,title:title+" "+fmt(price)+" · "+stamp}));
+ }
+}
+function drawPivots(p){
+ if(!p)return;
+ for(const line of window.pivotLines||[])candleSeries.removePriceLine(line);
+ window.pivotLines=[];
+ for(const [k,v] of Object.entries(p)){if(!Number.isFinite(Number(v)))continue;window.pivotLines.push(candleSeries.createPriceLine({price:Number(v),color:k.startsWith("R")?"#a78bfa":k.startsWith("S")?"#f0b35a":"#64748b",lineWidth:1,lineStyle:1,axisLabelVisible:true,title:k+" "+fmt(v)}))}
+ $("pivots").innerHTML=Object.entries(p).map(([k,v])=>'<div class="pivot"><small>'+k+'</small><b>'+fmt(v)+'</b></div>').join("");
+}
+function renderAnalysis(data){
+ const metrics=data.indicators||{};
+ $("metrics").innerHTML=indicatorNames.filter(([k])=>visible.has(k)).map(([k,label])=>'<div class="metric"><small>'+label+'</small><b>'+fmt(metrics[k])+'</b></div>').join("")||'<span class="muted">All metrics hidden.</span>';
+ drawPivots(data.pivots);
+ const items=(data.signals||[]).filter(x=>x.event_type==="ENTRY");
+ $("signals").innerHTML=items.slice().reverse().map(s=>'<div class="signal '+(s.side==="LONG"?"buy":"sell")+'"><strong>'+s.signal+' · '+s.side+'</strong><div class="muted">'+(s.time||s.timestamp)+' · '+s.trade_id+'</div><div class="levels"><span>Entry '+fmt(s.entry_price)+'</span><span>SL '+fmt(s.initial_sl)+'</span><span>TP1 '+fmt(s.tp1)+'</span><span>TP2 '+fmt(s.tp2)+'</span><span>TP3 '+fmt(s.tp3)+'</span><span>RSI '+fmt(s.rsi)+' · ADX '+fmt(s.adx)+'</span></div></div>').join("")||'<span class="muted">No confirmed signals in loaded history.</span>';
+ drawTradeLevels(items.length?items[items.length-1]:null);
+}
+async function analyze(){
+ if(!instrumentKey||candles.length<35)return;
+ try{const r=await fetch("/api/pro-chart/analyze",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({instrument_key:instrumentKey,candles:toApi()})});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Analysis failed");renderAnalysis(d)}
+ catch(e){console.warn("Pro Chart analysis:",e.message)}
+}
+async function loadHistory(){
+ if(!instrumentKey)return;
+ setStatus("Loading history");
+ try{
+ const r=await fetch("/api/chart2/candles?instrument_key="+encodeURIComponent(instrumentKey)+"&interval=1minute");
+ const d=await r.json();if(!r.ok||!Array.isArray(d.candles))throw new Error(d.error||d.detail||"History unavailable");
+ let rows=d.candles.map(normalize).filter(x=>Number.isFinite(x.time)&&Number.isFinite(x.close)).sort((a,b)=>a.time-b.time);
+ const now=Math.floor(Date.now()/60000)*60;rows=rows.filter(x=>x.time<now);
+ candles=rows.slice(-2500);currentMinute=null;currentLive=null;
+ candleSeries.setData(candles.map(({volume,...c})=>c));if(candles.length)chart.timeScale().fitContent();
+ $("chartTitle").textContent=d.meta?.trading_symbol||$("selected").textContent||instrumentKey;
+ $("selected").textContent=$("chartTitle").textContent;await analyze();connectSocket();
+ }catch(e){setStatus("History error");console.error(e)}
+}
+function payloadKey(p){return p.instrument_key||p.instrumentKey||p.key||p.info?.instrument_key||""}
+function tickPrice(p){return Number(p.ltp??p.feed?.ltpc?.ltp??p.feed?.ltp??p.data?.ltp??p.data?.feed?.ltpc?.ltp)}
+function tickTime(p){return timestampSec(p.timestamp??p.currentTs??p.feed?.ltpc?.ltt??p.feed?.timestamp??Date.now())}
+function onTick(p){
+ if(payloadKey(p)!==instrumentKey)return;
+ const price=tickPrice(p);if(!Number.isFinite(price)||price<=0)return;
+ const t=tickTime(p),minute=Math.floor(t/60)*60;
+ if(currentMinute===null){currentMinute=minute;currentLive={time:minute,open:price,high:price,low:price,close:price};candleSeries.update(currentLive);return}
+ if(minute<currentMinute)return;
+ if(minute>currentMinute){
+ if(currentLive){candles.push({...currentLive,volume:0});candles=candles.slice(-2500);analyze()}
+ currentMinute=minute;currentLive={time:minute,open:price,high:price,low:price,close:price};
+ }else{currentLive.high=Math.max(currentLive.high,price);currentLive.low=Math.min(currentLive.low,price);currentLive.close=price}
+ candleSeries.update(currentLive);
+}
+function connectSocket(){
+ if(socket)try{socket.close()}catch{}
+ const protocol=location.protocol==="https:"?"wss:":"ws:";
+ socket=new WebSocket(protocol+"//"+location.host+"/all-feeds?instrument_key="+encodeURIComponent(instrumentKey));
+ socket.onopen=()=>{setStatus("Connected");socket.send(JSON.stringify({action:"subscribe",instrument_key:instrumentKey}))};
+ socket.onmessage=e=>{try{const p=JSON.parse(e.data);if(p.type==="connected"||p.type==="subscribed")return;onTick(p)}catch(err){}};
+ socket.onclose=()=>{setStatus("Disconnected · retrying");if(reconnectTimer)clearTimeout(reconnectTimer);reconnectTimer=setTimeout(connectSocket,4000)};
+ socket.onerror=()=>setStatus("Connection error");
+}
+async function search(){
+ const q=$("search").value.trim();if(q.length<2)return;
+ try{const r=await fetch("/api/chart2/search?query="+encodeURIComponent(q)+"&records=20");const d=await r.json();
+ $("searchResults").innerHTML=(d.results||[]).map(x=>'<div class="result" data-key="'+x.instrument_key.replace(/"/g,"&quot;")+'"><b>'+x.trading_symbol+'</b><div class="muted">'+x.instrument_key+' · '+(x.expiry||x.instrument_type||"")+'</div></div>').join("")||'<div class="result">No matches</div>';
+ $("searchResults").style.display="block";
+ }catch(e){setStatus("Search failed")}
+}
+$("searchBtn").onclick=search;$("search").addEventListener("keydown",e=>{if(e.key==="Enter")search()});
+$("searchResults").onclick=e=>{const row=e.target.closest(".result");if(!row?.dataset.key)return;instrumentKey=row.dataset.key;$("searchResults").style.display="none";history.replaceState(null,"","/pro-chart/"+encodeURIComponent(instrumentKey));$("chartTitle").textContent=row.querySelector("b").textContent;loadHistory()};
+$("refresh").onclick=loadHistory;
+$("indicatorControls").innerHTML=indicatorNames.map(([k,label])=>'<label class="toggle"><input type="checkbox" checked data-indicator="'+k+'">'+label+'</label>').join("");
+$("indicatorControls").onchange=e=>{const k=e.target.dataset.indicator;if(!k)return;e.target.checked?visible.add(k):visible.delete(k);if(candles.length)analyze()};
+initChart();if(instrumentKey)loadHistory();else setStatus("Select an instrument");
+})();
+</script></body></html>
