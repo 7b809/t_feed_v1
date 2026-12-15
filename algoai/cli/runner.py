@@ -255,8 +255,67 @@ def _run_index_option_expiries(skill: SkillMeta, context: str, args) -> int:
     )
 
 
+
+def _run_hedge_order_booking(skill: SkillMeta, context: str, args) -> int:
+    """Run the write-capable hedge order handler with explicit execution gates."""
+    if skill.access != "write-capable":
+        print("[BLOCKED] hedge-order-booking must be write-capable.", file=sys.stderr)
+        return 2
+    if skill.execution != "direct-python" or not skill.script or not skill.result_schema:
+        print("[ERROR] hedge-order-booking is missing its direct-Python handler metadata.", file=sys.stderr)
+        return 2
+    if context.strip() or getattr(args, "script_args_json", None):
+        print("[ERROR] hedge-order-booking accepts only its explicit CLI flags.", file=sys.stderr)
+        return 2
+    if not getattr(args, "operation", None):
+        print("[ERROR] --operation ENTRY or EXIT is required.", file=sys.stderr)
+        return 2
+    if args.execute and not args.allow_write:
+        print("[BLOCKED] Live orders require both --execute and --allow-write.", file=sys.stderr)
+        return 2
+    if args.force_order and not args.execute:
+        print("[BLOCKED] --force-order requires --execute --allow-write.", file=sys.stderr)
+        return 2
+    if any(getattr(args, field, None) is not None for field in ("window", "strike_range")) or getattr(args, "final_decision", False):
+        print("[ERROR] --window, --range and --final-decision are not supported.", file=sys.stderr)
+        return 2
+    try:
+        script = _safe_skill_file(skill, skill.script)
+        schema = json.loads(_safe_skill_file(skill, skill.result_schema).read_text(encoding="utf-8"))
+        script_args = ["--operation", args.operation]
+        fields = [
+            ("index", "--index"), ("expiry", "--expiry"),
+            ("short_instrument_key", "--short-instrument-key"),
+            ("hedge_instrument_key", "--hedge-instrument-key"),
+            ("quantity", "--quantity"), ("position_id", "--position-id"),
+            ("product", "--product"), ("order_type", "--order-type"),
+            ("short_price", "--short-price"), ("hedge_price", "--hedge-price"),
+            ("poll_seconds", "--poll-seconds"),
+        ]
+        for attr, flag in fields:
+            value = getattr(args, attr, None)
+            if value is not None:
+                script_args.extend([flag, str(value)])
+        if args.execute:
+            script_args.append("--execute")
+        if args.allow_write:
+            script_args.append("--allow-write")
+        if args.force_order:
+            script_args.append("--force-order")
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    return run_python_json(
+        script, schema, env_path=args.env_file, skill_name=skill.name,
+        access_level=skill.access, script_args=script_args,
+        write_authorized=bool(args.allow_write),
+    )
+
+
 def run_skill(skill: SkillMeta, context: str, args) -> int:
     requested_name = getattr(args, "skill_name", "").strip().casefold()
+    if skill.name.casefold() == "hedge-order-booking" or requested_name == "hedge-order-booking":
+        return _run_hedge_order_booking(skill, context, args)
     if skill.name.casefold() == "index-option-instruments" or requested_name == "index-option-instruments":
         return _run_index_option_instruments(skill, context, args)
     if skill.name.casefold() == "index-option-expiries" or requested_name == "index-option-expiries":

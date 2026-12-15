@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["status", "operation", "dry_run", "force_order"],
+  "properties": {
+    "status": {"type": "string", "enum": ["preview", "success", "partial", "blocked", "error"]},
+    "operation": {"type": "string", "enum": ["ENTRY", "EXIT"]},
+    "dry_run": {"type": "boolean"},
+    "force_order": {"type": "boolean"},
+    "position_id": {"type": "string"},
+    "quantity": {"type": "integer"},
+    "matched_quantity": {"type": "integer"},
+    "remaining_quantity": {"type": "integer"},
+    "hedge_order": {"type": "object"},
+    "short_order": {"type": "object"},
+    "short_exit": {"type": ["object", "null"]},
+    "hedge_exit": {"type": ["object", "null"]},
+    "unwound_excess_hedge": {"type": ["object", "null"]},
+    "risk_metrics": {"type": ["object", "null"]},
+    "realized_pnl_before_charges": {"type": ["object", "null"]},
+    "sequence": {"type": "array"},
+    "message": {"type": "string"},
+    "error": {"type": "string"},
+    "action_taken": {"type": "boolean"}
+  },
+  "additionalProperties": true
+}
