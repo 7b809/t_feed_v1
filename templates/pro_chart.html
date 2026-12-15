@@ -634,10 +634,10 @@ body {
       </div>
       <div id="chart"></div>
       <div class="note">
-        Candles are fetched directly from Upstox v3 (historical + intraday). All indicators &amp; signals are
+        Candles are fetched directly from Upstox v3 (historical + intraday). All indicators & signals are
         calculated locally in your browser — no backend candle or indicator API is used. Live feed connects
-        only after calculations complete. Overlay lines (pivots / trade levels) are drawn as solid lines that
-        start at their own bar time and carry IST 12-hour timestamps in their labels.
+        only after calculations complete. Overlay lines (pivots / trade levels) are drawn as full solid lines
+        starting at their own bar time with IST 12-hour timestamps and prices in their labels.
       </div>
     </section>
 
@@ -692,7 +692,7 @@ body {
     <div class="loading-stage" id="loadingStage">Initializing</div>
     <div class="loading-bar"><div class="loading-fill" id="loadingFill"></div></div>
     <div class="loading-hint">
-      Fetching candles from Upstox v3 → combining → calculating indicators &amp; signals in browser → plotting → connecting live feed
+      Fetching candles from Upstox v3 → combining → calculating indicators & signals in browser → plotting → connecting live feed
     </div>
   </div>
 </div>
@@ -804,8 +804,8 @@ body {
     return d.toLocaleString("en-IN", Object.assign({ timeZone: IST }, opts || {}));
   }
 
-  // Short IST label used on chart markers and line titles:
-  // "15 Dec, 03:30 pm IST"
+  // IST 12-hour timestamp used on chart markers and line labels:
+  // e.g. "15 Dec, 03:30 pm IST"
   function formatIstShort(tsSec) {
     if (!Number.isFinite(Number(tsSec))) return "";
     try {
@@ -813,22 +813,6 @@ body {
         timeZone: IST,
         day: "2-digit",
         month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: true,
-      }) + " IST";
-    } catch (_) {
-      return "";
-    }
-  }
-
-  // Time-only IST label (for compact line titles):
-  // "03:30 pm IST"
-  function formatIstTimeOnly(tsSec) {
-    if (!Number.isFinite(Number(tsSec))) return "";
-    try {
-      return new Date(Number(tsSec) * 1000).toLocaleString("en-IN", {
-        timeZone: IST,
         hour: "2-digit",
         minute: "2-digit",
         hour12: true,
@@ -920,7 +904,7 @@ body {
             if (tickMarkType === 0) return d.toLocaleString("en-IN", { timeZone: IST, year: "numeric" });
             if (tickMarkType === 1) return d.toLocaleString("en-IN", { timeZone: IST, month: "short" });
             if (tickMarkType === 2) return d.toLocaleString("en-IN", { timeZone: IST, day: "2-digit", month: "short" });
-            return d.toLocaleString("en-IN", { timeZone: IST, hour: "2-digit", minute: "2-digit", hour12: false });
+            return d.toLocaleString("en-IN", { timeZone: IST, hour: "2-digit", minute: "2-digit", hour12: true });
           } catch (_) { return String(time); }
         },
       },
@@ -960,11 +944,8 @@ body {
   }
 
   // =========================================================================
-  //  Time-limited overlay lines — solid, wide, starting at their own bar time.
-  //  Lightweight-Charts price lines always span the full chart width, so any
-  //  level that must "start at its own time" is drawn as a dedicated line
-  //  series whose data begins at the required timestamp and ends at the last
-  //  candle. Series are cached per key and updated in place (no flicker).
+  //  Time-limited overlay lines — full solid lines with strong lineWidth,
+  //  starting at their own bar time and ending at the latest candle.
   // =========================================================================
   const lineGroups = { pivot: new Map(), trade: new Map() };
 
@@ -988,7 +969,7 @@ body {
     }
   }
 
-  // Solid line with configurable width (default 2). No dashed/dotted styles.
+  // Full solid line (LineStyle.Solid) with customizable lineWidth (default 3)
   function upsertHLine(groupName, key, price, color, title, startTime, endTime, width) {
     const g = lineGroups[groupName];
     if (!g || !chart) return;
@@ -997,7 +978,7 @@ body {
 
     const opts = {
       color,
-      lineWidth: Number.isFinite(Number(width)) ? Number(width) : 2,
+      lineWidth: Number.isFinite(Number(width)) ? Number(width) : 3,
       lineStyle: LightweightCharts.LineStyle.Solid,
       priceLineVisible: false,
       crosshairMarkerVisible: false,
@@ -1020,20 +1001,19 @@ body {
     if (!Number.isFinite(st) || !Number.isFinite(et)) return;
     if (st > et) { const tmp = st; st = et; et = tmp; }
 
-    const data = [{ time: st, value: p }];
-    // A line series needs at least two points to render
-    data.push({ time: et > st ? et : st + 60, value: p });
+    const data = [
+      { time: st, value: p },
+      { time: et > st ? et : st + 60, value: p },
+    ];
     rec.series.setData(data);
   }
 
   // ---------- Direct Upstox fetch (no backend) ----------
-  // Response shape: { status, data: { candles: [[ts, o, h, l, c, v, oi], ...] } }
   async function fetchHistorical() {
     const endDate = new Date();
     const startDate = new Date(endDate.getTime());
     startDate.setDate(startDate.getDate() - HISTORY_DAYS);
 
-    // 7-day batches (matching Python fetch_historical_candles)
     const batches = [];
     let cur = new Date(startDate.getTime());
     while (cur <= endDate) {
@@ -1060,7 +1040,6 @@ body {
         const d = await r.json();
         const list = (d && d.data && d.data.candles) || [];
         if (list.length) allCandles.push(...list);
-        // brief pause to be gentle on rate limits
         await new Promise(res => setTimeout(res, 120));
       } catch (e) {
         console.warn(`History batch ${i+1} failed:`, e);
@@ -1081,7 +1060,7 @@ body {
     }
   }
 
-  // ---------- Normalization (accepts Upstox array or object shapes) ----------
+  // ---------- Normalization ----------
   function normalize(raw) {
     if (Array.isArray(raw)) {
       return {
@@ -1110,10 +1089,9 @@ body {
   }
 
   // =========================================================================
-  //  Python-faithful indicator implementations (browser-side)
+  //  Indicator implementations (browser-side)
   // =========================================================================
 
-  // EMA: pandas ewm(span=n, adjust=False, min_periods=1)
   function ema(v, n) {
     const alpha = 2 / (n + 1);
     const out = Array(v.length).fill(null);
@@ -1127,7 +1105,6 @@ body {
     return out;
   }
 
-  // RMA (Wilder): pandas ewm(alpha=1/n, adjust=False, min_periods=1) — starts from first non-null
   function rma(v, n) {
     const alpha = 1 / n;
     const out = Array(v.length).fill(null);
@@ -1141,7 +1118,6 @@ body {
     return out;
   }
 
-  // WMA: rolling weighted mean, first valid at index n-1 (matches pandas rolling(length).apply)
   function wma(v, n) {
     const out = Array(v.length).fill(null);
     if (n <= 0) return out;
@@ -1158,7 +1134,6 @@ body {
     return out;
   }
 
-  // HMA: 2*WMA(n/2) - WMA(n), then WMA(sqrt(n)) — matches Python hma()
   function hma(v, n) {
     const half = Math.floor(n / 2);
     const sqrtLen = Math.round(Math.sqrt(n));
@@ -1168,7 +1143,6 @@ body {
     return wma(raw, sqrtLen);
   }
 
-  // True range — matches Python atr_wilder TR calculation
   function trueRange(b) {
     const out = Array(b.length).fill(null);
     let prevClose = null;
@@ -1185,7 +1159,6 @@ body {
     return rma(trueRange(b), n);
   }
 
-  // RSI Wilder — matches Python rsi_wilder (with fillna(100) for no-loss edge)
   function rsi(close, n = 14) {
     const d = close.map((_, i) => i === 0 ? null : (+close[i]) - (+close[i - 1]));
     const g = d.map(x => x == null ? null : Math.max(x, 0));
@@ -1194,26 +1167,23 @@ body {
     const al = rma(l, n);
     return close.map((_, i) => {
       if (ag[i] == null || al[i] == null) return null;
-      if (al[i] === 0) return 100;          // no losses → 100 (Python fillna(100))
-      if (ag[i] === 0) return 0;            // no gains → 0
+      if (al[i] === 0) return 100;
+      if (ag[i] === 0) return 0;
       const rs = ag[i] / al[i];
       return 100 - 100 / (1 + rs);
     });
   }
 
-  // MACD (12,26,9) — returns { macd, signal, hist }
   function macdCalc(close, fast = 12, slow = 26, sig = 9) {
     const mf = ema(close, fast);
     const ms = ema(close, slow);
     const macd = close.map((_, i) => (mf[i] != null && ms[i] != null) ? mf[i] - ms[i] : null);
-    // Signal line is EMA on the MACD series (only over its valid values)
     const validMacd = macd.map(x => x == null ? null : x);
     const sigLine = ema(validMacd, sig);
     const hist = close.map((_, i) => (macd[i] != null && sigLine[i] != null) ? macd[i] - sigLine[i] : null);
     return { macd, signal: sigLine, hist };
   }
 
-  // ADX + DI (Wilder), matching Python dmi_adx
   function dmiAdx(b, diLen = 14, adxLen = 14) {
     const n = b.length;
     const pdm = Array(n).fill(null);
@@ -1225,7 +1195,7 @@ body {
       mdm[i] = (down > up && down > 0) ? down : 0;
     }
     const tr = trueRange(b);
-    const tr_1 = tr.map((x, i) => i === 0 ? null : x); // align with pdm/mdm (no diff at 0)
+    const tr_1 = tr.map((x, i) => i === 0 ? null : x);
     const atrW = rma(tr_1, diLen);
     const pdiA = rma(pdm, diLen);
     const mdiA = rma(mdm, diLen);
@@ -1247,10 +1217,7 @@ body {
     return { pdi, mdi, adx };
   }
 
-  // Supertrend — faithful port of Python calc_supertrend(high, low, close, src, factor, length)
   function calcSupertrend(b, factor, length) {
-    const high = b.map(x => +x.high);
-    const low = b.map(x => +x.low);
     const close = b.map(x => +x.close);
     const src = b.map(x => (+x.open + +x.high + +x.low + +x.close) / 4);
     const atrA = atr(b, length);
@@ -1271,7 +1238,6 @@ body {
 
       let d;
       if (prevSt != null && Math.abs(prevSt - prevUb) < 1e-9) {
-        // previous st was upper band → currently in downtrend
         d = close[i] > newUb ? 1 : -1;
       } else {
         d = close[i] < newLb ? -1 : 1;
@@ -1284,7 +1250,6 @@ body {
     return st;
   }
 
-  // EMA+ATR trend state — faithful port of Python compute_trend_state
   function computeTrendState(b, emaLen, atrLen, atrMult) {
     const c = b.map(x => +x.close);
     const e = ema(c, emaLen);
@@ -1309,7 +1274,6 @@ body {
     return { trend, band };
   }
 
-  // Donchian main trend (display only — not used for signal triggering)
   function computeMainTrend(b) {
     const n = b.length;
     const out = Array(n).fill(0);
@@ -1324,7 +1288,6 @@ body {
     return out;
   }
 
-  // Full series calculation returning per-bar enriched objects
   function calculateSeries(b, cloudFactor) {
     if (!b.length) return [];
     const c = b.map(x => +x.close);
@@ -1340,8 +1303,8 @@ body {
     const a10 = atr(b, 10);
     const a14 = atr(b, 14);
     const a200 = atr(b, 200);
-    const st = calcSupertrend(b, 5, 10);       // Supertrend(5,10)
-    const tc = calcSupertrend(b, cloudFactor, 10); // Trend cloud — alternate factor
+    const st = calcSupertrend(b, 5, 10);
+    const tc = calcSupertrend(b, cloudFactor, 10);
     const dmi = dmiAdx(b, 14, 14);
     const ve25 = ema(v, 25);
     const ve26 = ema(v, 26);
@@ -1370,10 +1333,6 @@ body {
     }));
   }
 
-  // Daily pivots from previous completed session (IST days).
-  // Returns values + the time window (current session start → last bar) so the
-  // chart lines can begin exactly at the session start instead of the whole
-  // historical range.
   function pivots(b) {
     if (!b.length) return null;
     const groups = new Map();
@@ -1406,12 +1365,11 @@ body {
         R2: P + d, S2: P - d,
         R3: h + 2 * (P - l), S3: l - 2 * (h - P),
       },
-      startTime: cur[0].time,                  // first bar of the applicable session
-      endTime: b[b.length - 1].time,           // last candle (extend right to here)
+      startTime: cur[0].time,
+      endTime: b[b.length - 1].time,
     };
   }
 
-  // Signal generator — matches Python crossover/crossunder on close vs supertrend
   function localSignal(c, p) {
     if (c.supertrend == null || p.supertrend == null) return null;
     const x = +c.close, y = +p.close;
@@ -1419,7 +1377,6 @@ body {
     const bear = y > +p.supertrend && x < +c.supertrend;
     if (!bull && !bear) return null;
 
-    // Optional filters
     if (filters.strong_signals_only && (c.ema200 == null || (bull && x <= c.ema200) || (bear && x >= c.ema200))) return null;
     if (filters.consolidation_filter && (c.adx == null || c.adx <= 20)) return null;
     if (filters.high_volume_filter && (
@@ -1443,7 +1400,7 @@ body {
       signal: signalStr,
       side: isBull ? "LONG" : "SHORT",
       price: x,
-      time_sec: c.time,                                  // <-- bar time of the signal
+      time_sec: c.time,
       timestamp: new Date(c.time * 1000).toISOString(),
       trend_state: trend_v === 1 ? "BULLISH" : trend_v === -1 ? "BEARISH" : "NEUTRAL",
       trend: trend_v,
@@ -1506,7 +1463,6 @@ body {
     return out.slice(-500);
   }
 
-  // analyze — runs on optional preview bar during live updates
   function analyze(previewBar) {
     if (!instrumentKey || candles.length < 35) return;
     try {
@@ -1529,7 +1485,7 @@ body {
     }
   }
 
-  // ---------- Time-limited trade levels (solid, wide, timestamped labels) ----------
+  // ---------- Full solid trade lines with IST 12h timestamp + price labels ----------
   function drawTradeLevels(signal) {
     if (!signal || !candles.length) {
       removeLineGroup("trade");
@@ -1539,7 +1495,6 @@ body {
     const lastTime = candles[candles.length - 1].time;
     let startTime = signalTimeSec(signal);
     if (!Number.isFinite(startTime)) startTime = lastTime;
-    // Never start in the future / beyond the data
     if (startTime > lastTime) startTime = lastTime;
 
     const tsLabel = formatIstShort(startTime);
@@ -1559,16 +1514,17 @@ body {
       if (!Number.isFinite(price)) continue;
       const key = primary;
       keep.add(key);
+      // Full solid line with width 3; label includes name, price, and IST 12h timestamp
       upsertHLine(
         "trade", key, price, color,
         `${title} ${fmt(price)} · ${tsLabel}`,
-        startTime, lastTime, 2
+        startTime, lastTime, 3
       );
     }
     pruneLineGroup("trade", keep);
   }
 
-  // ---------- Signal markers with rich labels ----------
+  // ---------- Signal markers: SIGNAL · IST 12-hour timestamp · PRICE ----------
   function setSignalMarkers(signals) {
     if (!candleSeries) return;
     const items = (signals || [])
@@ -1579,11 +1535,11 @@ body {
         const sig = String(s.signal || "").toUpperCase();
         const isBuy = side === "LONG" || sig.includes("BUY");
 
-        // Signal label: "STRONG BUY" / "BUY" / "SELL" / "STRONG SELL"
+        // Signal label: "BUY" / "STRONG BUY" / "SELL" / "STRONG SELL"
         const sigLabel = String(s.signal || (isBuy ? "BUY" : "SELL")).replace(/_/g, " ");
-        // IST 12-hour timestamp: "15 Dec, 03:30 pm IST"
+        // IST 12-hour timestamp: e.g. "15 Dec, 03:30 pm IST"
         const tsLabel = formatIstShort(t);
-        // Price: entry price (fallback to signal price)
+        // Entry / signal price
         const entryRaw = s.entry_price !== undefined ? s.entry_price : (s.entry !== undefined ? s.entry : s.price);
         const priceNum = Number(entryRaw);
         const priceLabel = Number.isFinite(priceNum) ? priceNum.toFixed(2) : "";
@@ -1603,7 +1559,7 @@ body {
     try { candleSeries.setMarkers(items); } catch (e) { console.warn("setMarkers:", e); }
   }
 
-  // ---------- Pivot panel + time-limited pivot lines (solid, wide) ----------
+  // ---------- Pivot panel + full solid pivot lines (width 2) ----------
   function drawPivots(p) {
     const panel = $("pivots");
     if (!p || !p.values) {
@@ -1612,14 +1568,12 @@ body {
       return;
     }
 
-    // Numeric panel is always shown
     if (panel) {
       panel.innerHTML = Object.entries(p.values)
         .map(([k, v]) => `<div class="pivot"><small>${k}</small><b>${fmt(v)}</b></div>`)
         .join("") || '<span class="text-secondary small">No pivot levels.</span>';
     }
 
-    // Chart lines only when the toggle is enabled
     if (!pivotsEnabled) {
       removeLineGroup("pivot");
       return;
@@ -1628,13 +1582,18 @@ body {
     let startTime = Number.isFinite(p.startTime) ? p.startTime : null;
     const endTime = Number.isFinite(p.endTime) ? p.endTime : null;
     if (!Number.isFinite(startTime)) startTime = endTime;
+    const tsLabel = formatIstShort(startTime);
 
     const keep = new Set();
     for (const [k, v] of Object.entries(p.values)) {
       if (!Number.isFinite(Number(v))) continue;
       keep.add(k);
       const color = k.startsWith("R") ? "#f23645" : k.startsWith("S") ? "#089981" : "#f5c451";
-      upsertHLine("pivot", k, v, color, k, startTime, endTime, 2);
+      upsertHLine(
+        "pivot", k, v, color,
+        `${k} ${fmt(v)}${tsLabel ? " · " + tsLabel : ""}`,
+        startTime, endTime, 2
+      );
     }
     pruneLineGroup("pivot", keep);
   }
@@ -1773,11 +1732,9 @@ body {
     if (!instrumentKey) { setStatus("disconnected", "Select an instrument"); return; }
     initializing = true;
 
-    // Close any existing live socket — live feed only starts AFTER calculations finish
     if (socket) { try { socket.close(); } catch (_) {} socket = null; }
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
 
-    // Drop overlay lines from the previous instrument/series
     removeLineGroup("pivot");
     removeLineGroup("trade");
 
@@ -1788,11 +1745,9 @@ body {
     if ($("chartSub")) $("chartSub").textContent = "1-minute · fetching Upstox history…";
 
     try {
-      // 1) Historical candles directly from Upstox
       const hist = await fetchHistorical();
       showLoading("Fetching intraday candles from Upstox…", 42);
 
-      // 2) Intraday candles directly from Upstox
       const intra = await fetchIntraday();
 
       if (!(hist.candles?.length) && !(intra.candles?.length)) {
@@ -1802,7 +1757,6 @@ body {
         );
       }
 
-      // 3) Combine + normalize + dedupe + sort (matches Python list(hist) + list(intra))
       showLoading("Building combined candle series…", 56);
       const nowMinute = Math.floor(Date.now() / 60000) * 60;
       const rows = dedupeAndSort(
@@ -1816,7 +1770,6 @@ body {
       currentLive = null;
       discardFirstMinute = true;
 
-      // 4) Plot candles
       showLoading("Plotting candles…", 70);
       candleSeries.setData(candles.map(({ volume, ...c }) => c));
       if (candles.length) {
@@ -1830,13 +1783,10 @@ body {
       if ($("chartTitle")) $("chartTitle").textContent = resolvedName;
       if ($("topSymbolName")) $("topSymbolName").textContent = resolvedName;
 
-      // 5) Calculate indicators & signals locally (browser) — WAIT for completion
       showLoading("Calculating indicators & signals in browser…", 86);
-      // Defer one frame so the loader renders before the heavy loop
       await new Promise(res => requestAnimationFrame(() => setTimeout(res, 0)));
       analyze();
 
-      // 6) Connect live WebSocket only after calculations complete
       showLoading("Connecting live feed…", 96);
       connectSocket();
       if ($("chartSub")) {
@@ -1844,7 +1794,6 @@ body {
           `1-minute · ${candles.length} bars · history + intraday · live feed connecting`;
       }
 
-      // 7) Done
       showLoading("Ready", 100);
       setTimeout(hideLoading, 180);
     } catch (e) {
