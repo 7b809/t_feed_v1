@@ -772,7 +772,8 @@ body {
   // Access token for direct Upstox API calls (expose via template context: upstox_access_token)
   const UPSTOX_TOKEN = {{ (upstox_access_token or '') | tojson }};
   const UPSTOX_API_BASE = "https://api.upstox.com/v3/historical-candle";
-  const HISTORY_DAYS = 30; // fetches ~30 days for warmup (EMA250 / ATR200 settle)
+  const HISTORY_DAYS = 30; // fetch the full historical window for charting and indicator warmup
+  const INITIAL_VISIBLE_CANDLES = 250; // start at the latest candles; older loaded candles remain scrollable
 
   const filters = {
     strong_signals_only: false,
@@ -1920,8 +1921,8 @@ body {
     if (minute < currentMinute) return;
     if (minute > currentMinute) {
       if (currentLive && !discardFirstMinute) {
+        // Keep the complete loaded history when appending each completed live candle.
         candles.push({ ...currentLive });
-        candles = candles.slice(-2500);
         analyze();
       }
       discardFirstMinute = false;
@@ -2108,7 +2109,9 @@ body {
           .filter(x => Number.isFinite(x.time) && Number.isFinite(x.close))
       ).filter(x => x.time < nowMinute);
 
-      candles = rows.slice(-2500);
+      // Retain every valid completed candle from the requested 30-calendar-day window.
+      // Do not truncate here: the user must be able to scroll left through the full history.
+      candles = rows;
       currentMinute = null;
       currentLive = null;
       discardFirstMinute = true;
@@ -2117,7 +2120,11 @@ body {
       showLoading("Plotting candles…", 70);
       candleSeries.setData(candles.map(({ volume, ...c }) => c));
       if (candles.length) {
-        chart.timeScale().fitContent();
+        // Keep the initial view focused on recent candles while preserving all older
+        // candles in the series so they are available when the user scrolls backwards.
+        const to = candles.length - 1;
+        const from = Math.max(0, to - INITIAL_VISIBLE_CANDLES + 1);
+        chart.timeScale().setVisibleLogicalRange({ from, to });
         updateHeaderLtp(candles[candles.length - 1].close);
       }
 
