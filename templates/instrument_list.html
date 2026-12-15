@@ -296,42 +296,147 @@ body { background-color: var(--bg-body); color: var(--text-primary); font-family
     // Keep this list independent from the regular search flow. Instrument keys
     // are deliberately resolved from the existing Upstox search API at runtime.
     const POPULAR_INDEX_GROUPS = [
-        {
-            title: "Extended-hours market",
-            items: [
-                { name: "GIFT NIFTY", description: "Extended-hours India market reference", queries: ["GIFT NIFTY", "SGX NIFTY"], aliases: ["GIFT NIFTY", "SGX NIFTY"] },
-            ],
-        },
-        {
-            title: "India · Core benchmarks",
-            items: [
-                { name: "NIFTY 50", description: "Primary NSE benchmark", queries: ["NIFTY 50", "NIFTY"], aliases: ["NIFTY 50"] },
-                { name: "BANK NIFTY", description: "Banking-sector benchmark", queries: ["BANK NIFTY", "NIFTY BANK"], aliases: ["BANK NIFTY", "NIFTY BANK"] },
-                { name: "SENSEX", description: "Primary BSE benchmark", queries: ["SENSEX"], aliases: ["SENSEX"] },
-                { name: "INDIA VIX", description: "India volatility index", queries: ["INDIA VIX"], aliases: ["INDIA VIX", "IND VIX"] },
-                { name: "NIFTY FINANCIAL SERVICES", description: "Financial-services sector benchmark", queries: ["NIFTY FINANCIAL SERVICES", "FINNIFTY"], aliases: ["NIFTY FINANCIAL SERVICES", "NIFTY FIN SERVICE", "FINNIFTY"] },
-                { name: "NIFTY MIDCAP SELECT", description: "Midcap F&O benchmark", queries: ["NIFTY MIDCAP SELECT", "MIDCPNIFTY"], aliases: ["NIFTY MIDCAP SELECT", "NIFTY MID SELECT", "MIDCPNIFTY"] },
-            ],
-        },
-        {
-            title: "India · Sector indices",
-            items: [
-                { name: "NIFTY IT", description: "Information technology sector", queries: ["NIFTY IT"], aliases: ["NIFTY IT"] },
-                { name: "NIFTY AUTO", description: "Automobile sector", queries: ["NIFTY AUTO"], aliases: ["NIFTY AUTO"] },
-                { name: "NIFTY PHARMA", description: "Pharmaceutical sector", queries: ["NIFTY PHARMA"], aliases: ["NIFTY PHARMA"] },
-                { name: "NIFTY FMCG", description: "Consumer staples sector", queries: ["NIFTY FMCG"], aliases: ["NIFTY FMCG"] },
-                { name: "NIFTY 100", description: "Large-cap broad-market benchmark", queries: ["NIFTY 100"], aliases: ["NIFTY 100"] },
-            ],
-        },
-        {
-            title: "Global market references",
-            items: [
-                { name: "NIKKEI 225", description: "Japan equity-market benchmark", queries: ["NIKKEI 225", "NIKKEI"], aliases: ["NIKKEI 225", "NIKKEI"] },
-                { name: "HANG SENG", description: "Hong Kong equity-market benchmark", queries: ["HANG SENG"], aliases: ["HANG SENG"] },
-            ],
-        },
-    ];
-
+    {
+        title: "Extended-hours market",
+        items: [
+            {
+                name: "GIFT NIFTY",
+                description: "Extended-hours India market reference",
+                queries: ["GIFT NIFTY", "SGX NIFTY"],
+                aliases: ["GIFT NIFTY", "SGX NIFTY"],
+            },
+        ],
+    },
+    {
+        title: "India · Core benchmarks",
+        items: [
+            {
+                name: "NIFTY 50",
+                description: "Primary NSE benchmark",
+                queries: ["NIFTY 50", "NIFTY"],
+                aliases: ["NIFTY 50"],
+            },
+            {
+                name: "BANK NIFTY",
+                description: "Banking-sector benchmark",
+                queries: ["BANK NIFTY", "NIFTY BANK"],
+                aliases: ["BANK NIFTY", "NIFTY BANK"],
+            },
+            {
+                name: "SENSEX",
+                description: "Primary BSE benchmark",
+                queries: ["SENSEX"],
+                aliases: ["SENSEX"],
+            },
+            {
+                name: "INDIA VIX",
+                description: "India volatility index",
+                queries: ["INDIA VIX"],
+                aliases: ["INDIA VIX", "IND VIX"],
+            },
+            {
+                name: "NIFTY FINANCIAL SERVICES",
+                description: "Financial-services sector benchmark",
+                queries: ["NIFTY FINANCIAL SERVICES", "FINNIFTY"],
+                aliases: ["NIFTY FINANCIAL SERVICES", "NIFTY FIN SERVICE", "FINNIFTY"],
+            },
+            {
+                name: "NIFTY MIDCAP SELECT",
+                description: "Midcap F&O benchmark",
+                queries: ["NIFTY MIDCAP SELECT", "MIDCPNIFTY"],
+                aliases: ["NIFTY MIDCAP SELECT", "NIFTY MID SELECT", "MIDCPNIFTY"],
+            },
+        ],
+    },
+    {
+        title: "India · Sector indices",
+        items: [
+            {
+                name: "NIFTY IT",
+                description: "Information technology sector",
+                queries: ["NIFTY IT"],
+                aliases: ["NIFTY IT"],
+            },
+            {
+                name: "NIFTY AUTO",
+                description: "Automobile sector",
+                queries: ["NIFTY AUTO"],
+                aliases: ["NIFTY AUTO"],
+            },
+            {
+                name: "NIFTY PHARMA",
+                description: "Pharmaceutical sector",
+                queries: ["NIFTY PHARMA"],
+                aliases: ["NIFTY PHARMA"],
+            },
+            {
+                name: "NIFTY FMCG",
+                description: "Consumer staples sector",
+                queries: ["NIFTY FMCG"],
+                aliases: ["NIFTY FMCG"],
+            },
+            {
+                name: "NIFTY 100",
+                description: "Large-cap broad-market benchmark",
+                queries: ["NIFTY 100"],
+                aliases: ["NIFTY 100"],
+            },
+        ],
+    },
+    {
+        title: "Global market references",
+        items: [
+            {
+                name: "NASDAQ (US Tech 100)",
+                description: "US technology-heavy equity benchmark",
+                queries: ["US Tech 100", "NASDAQ", "NDX"],
+                aliases: ["US Tech 100", "NASDAQ", "NASDAQ 100", "US TECH 100"],
+            },
+            {
+                name: "S&P 500",
+                description: "US large-cap equity benchmark",
+                queries: ["S&P", "S&P 500", "^GSPC"],
+                aliases: ["S&P", "S&P 500", "^GSPC"],
+            },
+            {
+                name: "DOW JONES",
+                description: "US 30 blue-chip industrial benchmark",
+                queries: ["DOW JONES", "US 30", "^DJI"],
+                aliases: ["DOW JONES", "US 30", "DJIA", "^DJI"],
+            },
+            {
+                name: "NIKKEI 225",
+                description: "Japan equity-market benchmark",
+                queries: ["NIKKEI 225", "NIKKEI"],
+                aliases: ["NIKKEI 225", "NIKKEI"],
+            },
+            {
+                name: "HANG SENG",
+                description: "Hong Kong equity-market benchmark",
+                queries: ["HANG SENG", "HSI"],
+                aliases: ["HANG SENG", "HSI"],
+            },
+            {
+                name: "FTSE 100",
+                description: "UK London Stock Exchange benchmark",
+                queries: ["FTSE 100", "FTSE"],
+                aliases: ["FTSE 100", "FTSE"],
+            },
+            {
+                name: "DAX",
+                description: "Germany Frankfurt blue-chip benchmark",
+                queries: ["DAX", "DAX 40"],
+                aliases: ["DAX", "DAX 40"],
+            },
+            {
+                name: "CAC 40",
+                description: "France Euronext Paris benchmark",
+                queries: ["CAC 40", "CAC"],
+                aliases: ["CAC 40", "CAC"],
+            },
+        ],
+    },
+];
     // ---------- state ----------
     let currentPage            = 1;
     let totalPages             = 1;
