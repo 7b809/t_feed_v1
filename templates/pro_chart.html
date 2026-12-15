@@ -45,7 +45,7 @@ main{padding:14px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:14p
 </aside></main>
 <script>
 (() => {
-const initialKey={{ instrument.instrument_key|tojson }};
+const initialKey={{ instrument.instrument_key|tojson }};\nconst initialMeta={{ instrument|tojson }};\nlet selectedMeta=initialMeta||{};
 let instrumentKey=initialKey||"", candles=[], chart, candleSeries, socket, currentMinute=null, currentLive=null, discardFirstMinute=true, reconnectTimer=null;
 const filters={strong_signals_only:false,consolidation_filter:false,high_volume_filter:false,trend_cloud_filter:false,trend_cloud_period:"New"};
 const $=id=>document.getElementById(id), fmt=n=>Number.isFinite(Number(n))?Number(n).toFixed(2):"—";
@@ -87,7 +87,7 @@ function renderAnalysis(data){
 }
 async function analyze(){
  if(!instrumentKey||candles.length<35)return;
- try{const r=await fetch("/api/pro-chart/analyze",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({instrument_key:instrumentKey,candles:toApi(),filters})});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Analysis failed");renderAnalysis(d)}
+ try{const r=await fetch("/api/pro-chart/analyze",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({instrument_key:instrumentKey,candles:toApi(),filters,instrument_meta:selectedMeta})});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Analysis failed");renderAnalysis(d)}
  catch(e){console.warn("Pro Chart analysis:",e.message)}
 }
 async function loadHistory(){
@@ -134,13 +134,13 @@ function connectSocket(){
 }
 async function search(){
  const q=$("search").value.trim();if(q.length<2)return;
- try{const r=await fetch("/api/chart2/search?query="+encodeURIComponent(q)+"&records=20");const d=await r.json();
+ try{const r=await fetch("/api/chart2/search?query="+encodeURIComponent(q)+"&records=20");const d=await r.json();window.proChartSearchResults=d.results||[];
  $("searchResults").innerHTML=(d.results||[]).map(x=>'<div class="result" data-key="'+x.instrument_key.replace(/"/g,"&quot;")+'"><b>'+x.trading_symbol+'</b><div class="muted">'+x.instrument_key+' · '+(x.expiry||x.instrument_type||"")+'</div></div>').join("")||'<div class="result">No matches</div>';
  $("searchResults").style.display="block";
  }catch(e){setStatus("Search failed")}
 }
 $("searchBtn").onclick=search;$("search").addEventListener("keydown",e=>{if(e.key==="Enter")search()});
-$("searchResults").onclick=e=>{const row=e.target.closest(".result");if(!row?.dataset.key)return;instrumentKey=row.dataset.key;$("searchResults").style.display="none";history.replaceState(null,"","/pro-chart/"+encodeURIComponent(instrumentKey));$("chartTitle").textContent=row.querySelector("b").textContent;loadHistory()};
+$("searchResults").onclick=e=>{const row=e.target.closest(".result");if(!row?.dataset.key)return;instrumentKey=row.dataset.key;selectedMeta=(window.proChartSearchResults||[]).find(x=>x.instrument_key===instrumentKey)||{};$("searchResults").style.display="none";history.replaceState(null,"","/pro-chart/"+encodeURIComponent(instrumentKey));$("chartTitle").textContent=row.querySelector("b").textContent;loadHistory()};
 $("refresh").onclick=loadHistory;
 $("indicatorControls").innerHTML=indicatorNames.map(([k,label])=>'<label class="toggle"><input type="checkbox" checked data-indicator="'+k+'">'+label+'</label>').join("");
 $("indicatorControls").onchange=e=>{const k=e.target.dataset.indicator;if(!k)return;e.target.checked?visible.add(k):visible.delete(k);if(candles.length)analyze()};
