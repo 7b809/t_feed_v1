@@ -154,8 +154,10 @@ def spread_metrics(short_price, hedge_price, width, quantity):
 def _pnl(state, short_exit, hedge_exit):
     if not hedge_exit:
         return None
-    s0 = float(state["short_entry"].get("average_price") or 0)
-    h0 = float(state["hedge_entry"].get("average_price") or 0)
+    short_entry = state.get("short_entry") or {}
+    hedge_entry = state.get("hedge_entry") or {}
+    s0 = float(short_entry.get("average_price") or 0)
+    h0 = float(hedge_entry.get("average_price") or 0)
     s1 = float(short_exit.get("average_price") or 0)
     h1 = float(hedge_exit.get("average_price") or 0)
     qty = min(int(short_exit.get("filled_quantity") or 0),
