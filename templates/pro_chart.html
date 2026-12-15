@@ -39,14 +39,14 @@ main{padding:14px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:14p
 </section>
 <aside class="side">
 <section class="panel"><div class="section"><h3>Latest indicator analysis</h3><div class="grid" id="metrics"></div></div></section>
-<section class="panel"><div class="section"><h3>Indicator visibility</h3><div class="controls" id="indicatorControls"></div><div class="note">These switches control the analysis panel only. The Pine strategy's required Supertrend trigger remains active.</div></div></section>
+<section class="panel"><div class="section"><h3>Indicator visibility</h3><div class="controls" id="indicatorControls"></div><h3 style="margin-top:14px">Optional signal filters</h3><div class="controls" id="filterControls"></div><div class="note">Metric switches control panel visibility. Optional filters change signal qualification. Supertrend remains the required trigger.</div></div></section>
 <section class="panel"><div class="section"><h3>Daily pivots · previous session</h3><div class="pivots" id="pivots"><span class="muted">Waiting for history…</span></div></div></section>
 <section class="panel wide"><div class="section"><h3>Signal history</h3><div class="history" id="signals"><span class="muted">No confirmed signals yet.</span></div></div></section>
 </aside></main>
 <script>
 (() => {
 const initialKey={{ instrument.instrument_key|tojson }};
-let instrumentKey=initialKey||"", candles=[], chart, candleSeries, socket, currentMinute=null, currentLive=null, reconnectTimer=null;
+let instrumentKey=initialKey||"", candles=[], chart, candleSeries, socket, currentMinute=null, currentLive=null, discardFirstMinute=true, reconnectTimer=null;\nconst filters={strong_signals_only:false,consolidation_filter:false,high_volume_filter:false,trend_cloud_filter:false,trend_cloud_period:"New"};
 const $=id=>document.getElementById(id), fmt=n=>Number.isFinite(Number(n))?Number(n).toFixed(2):"—";
 const indicatorNames=[["rsi","RSI 14"],["ema150","EMA 150"],["ema250","EMA 250"],["hma55","HMA 55"],["macd_hist","MACD histogram"],["adx","ADX 14"],["supertrend","Supertrend"],["maintrend","Donchian trend"],["trend_state","EMA/ATR trend"]];
 const visible=new Set(indicatorNames.map(x=>x[0]));
@@ -86,7 +86,7 @@ function renderAnalysis(data){
 }
 async function analyze(){
  if(!instrumentKey||candles.length<35)return;
- try{const r=await fetch("/api/pro-chart/analyze",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({instrument_key:instrumentKey,candles:toApi()})});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Analysis failed");renderAnalysis(d)}
+ try{const r=await fetch("/api/pro-chart/analyze",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({instrument_key:instrumentKey,candles:toApi(),filters})});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Analysis failed");renderAnalysis(d)}
  catch(e){console.warn("Pro Chart analysis:",e.message)}
 }
 async function loadHistory(){
@@ -97,7 +97,7 @@ async function loadHistory(){
  const d=await r.json();if(!r.ok||!Array.isArray(d.candles))throw new Error(d.error||d.detail||"History unavailable");
  let rows=d.candles.map(normalize).filter(x=>Number.isFinite(x.time)&&Number.isFinite(x.close)).sort((a,b)=>a.time-b.time);
  const now=Math.floor(Date.now()/60000)*60;rows=rows.filter(x=>x.time<now);
- candles=rows.slice(-2500);currentMinute=null;currentLive=null;
+ candles=rows.slice(-2500);currentMinute=null;currentLive=null;discardFirstMinute=true;
  candleSeries.setData(candles.map(({volume,...c})=>c));if(candles.length)chart.timeScale().fitContent();
  $("chartTitle").textContent=d.meta?.trading_symbol||$("selected").textContent||instrumentKey;
  $("selected").textContent=$("chartTitle").textContent;await analyze();connectSocket();
@@ -109,13 +109,17 @@ function tickTime(p){return timestampSec(p.timestamp??p.currentTs??p.feed?.ltpc?
 function onTick(p){
  if(payloadKey(p)!==instrumentKey)return;
  const price=tickPrice(p);if(!Number.isFinite(price)||price<=0)return;
- const t=tickTime(p),minute=Math.floor(t/60)*60;
- if(currentMinute===null){currentMinute=minute;currentLive={time:minute,open:price,high:price,low:price,close:price};candleSeries.update(currentLive);return}
+ const snap=p.candle_1m||p.feed?.candle_1m||p.data?.candle_1m||{};
+ const t=tickTime(p),snapTime=snap.timestamp||snap.start_time||snap.time;
+ const minute=Math.floor((snapTime?timestampSec(snapTime):t)/60)*60;
+ const fromSnap=()=>({time:minute,open:Number(snap.open??price),high:Number(snap.high??price),low:Number(snap.low??price),close:Number(snap.close??price),volume:Number(snap.volume||p.volume||0)});
+ if(currentMinute===null){currentMinute=minute;currentLive=Object.keys(snap).length?fromSnap():{time:minute,open:price,high:price,low:price,close:price,volume:0};candleSeries.update(currentLive);return}
  if(minute<currentMinute)return;
  if(minute>currentMinute){
- if(currentLive){candles.push({...currentLive,volume:0});candles=candles.slice(-2500);analyze()}
- currentMinute=minute;currentLive={time:minute,open:price,high:price,low:price,close:price};
- }else{currentLive.high=Math.max(currentLive.high,price);currentLive.low=Math.min(currentLive.low,price);currentLive.close=price}
+  if(currentLive&&!discardFirstMinute){candles.push({...currentLive});candles=candles.slice(-2500);analyze()}
+  discardFirstMinute=false;currentMinute=minute;currentLive=Object.keys(snap).length?fromSnap():{time:minute,open:price,high:price,low:price,close:price,volume:0};
+ }else if(Object.keys(snap).length){currentLive=fromSnap()}
+ else{currentLive.high=Math.max(currentLive.high,price);currentLive.low=Math.min(currentLive.low,price);currentLive.close=price}
  candleSeries.update(currentLive);
 }
 function connectSocket(){
@@ -139,6 +143,9 @@ $("searchResults").onclick=e=>{const row=e.target.closest(".result");if(!row?.da
 $("refresh").onclick=loadHistory;
 $("indicatorControls").innerHTML=indicatorNames.map(([k,label])=>'<label class="toggle"><input type="checkbox" checked data-indicator="'+k+'">'+label+'</label>').join("");
 $("indicatorControls").onchange=e=>{const k=e.target.dataset.indicator;if(!k)return;e.target.checked?visible.add(k):visible.delete(k);if(candles.length)analyze()};
+const filterNames=[["strong_signals_only","Strong signals only"],["consolidation_filter","ADX > 20"],["high_volume_filter","High volume"],["trend_cloud_filter","Trend cloud"]];
+$("filterControls").innerHTML=filterNames.map(([k,label])=>'<label class="toggle"><input type="checkbox" data-filter="'+k+'">'+label+'</label>').join("");
+$("filterControls").onchange=e=>{const k=e.target.dataset.filter;if(!k)return;filters[k]=!!e.target.checked;if(candles.length)analyze()};
 initChart();if(instrumentKey)loadHistory();else setStatus("Select an instrument");
 })();
 </script></body></html>
