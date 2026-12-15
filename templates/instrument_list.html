@@ -46,8 +46,13 @@ body { background-color: var(--bg-body); color: var(--text-primary); font-family
 .popular-index-group { margin-top: 14px; }
 .popular-index-group-title { margin:0 0 8px; color:var(--text-secondary); font-size:10px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; }
 .popular-index-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-.popular-index-card { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; padding:11px 12px; border:1px solid var(--border-color); border-radius:12px; background:#fff; color:var(--text-primary); text-decoration:none; transition:all .16s ease; }
-.popular-index-card:hover { transform:translateY(-1px); border-color:rgba(67,24,255,.35); background:#f8f7ff; color:var(--text-primary); box-shadow:0 5px 14px rgba(67,24,255,.08); }
+.popular-index-card { display:flex; flex-direction:column; align-items:stretch; gap:10px; min-width:0; padding:11px 12px; border:1px solid var(--border-color); border-radius:12px; background:#fff; color:var(--text-primary); transition:all .16s ease; }
+.popular-index-card:hover { border-color:rgba(67,24,255,.35); background:#f8f7ff; box-shadow:0 5px 14px rgba(67,24,255,.08); }
+.chart-link-group { display:flex; flex-wrap:wrap; gap:7px; }
+.chart-link { display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:6px 10px; border:1px solid rgba(67,24,255,.2); border-radius:8px; background:#f5f3ff; color:var(--accent-blue); font-size:10px; font-weight:800; line-height:1.2; text-decoration:none; transition:all .15s ease; }
+.chart-link:hover { border-color:var(--accent-blue); background:var(--accent-blue); color:#fff; }
+.chart-link.pro { border-color:rgba(5,205,153,.3); background:rgba(5,205,153,.09); color:#008b68; }
+.chart-link.pro:hover { border-color:#008b68; background:#008b68; color:#fff; }
 .popular-index-card-main { min-width:0; }
 .popular-index-card-name { display:block; overflow:hidden; color:var(--text-primary); font-size:12px; font-weight:800; text-overflow:ellipsis; white-space:nowrap; }
 .popular-index-card-desc { display:block; margin-top:3px; overflow:hidden; color:var(--text-secondary); font-size:10px; text-overflow:ellipsis; white-space:nowrap; }
@@ -121,8 +126,13 @@ body { background-color: var(--bg-body); color: var(--text-primary); font-family
     font-weight: 800;
 }
 
-.instrument-card { display: block; background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 18px 22px; margin-bottom: 12px; text-decoration: none; color: #f8fafc; transition: all 0.2s; box-shadow: 0px 4px 12px rgba(0, 0, 0, 0.15); }
-.instrument-card:hover { background: #273449; border-color: #475569; color: #ffffff; transform: translateY(-2px); box-shadow: 0px 8px 20px rgba(0, 0, 0, 0.22); }
+.instrument-card { display:block; background:#1e293b; border:1px solid #334155; border-radius:14px; padding:18px 22px; margin-bottom:12px; color:#f8fafc; transition:all .2s; box-shadow:0 4px 12px rgba(0,0,0,.15); }
+.instrument-card:hover { background:#273449; border-color:#475569; box-shadow:0 8px 20px rgba(0,0,0,.22); }
+.instrument-card .chart-link-group { margin-top:14px; }
+.instrument-card .chart-link { border-color:#475569; background:#334155; color:#e2e8f0; }
+.instrument-card .chart-link:hover { border-color:var(--accent-blue); background:var(--accent-blue); color:#fff; }
+.instrument-card .chart-link.pro { border-color:rgba(5,205,153,.4); background:rgba(5,205,153,.12); color:#6ee7c2; }
+.instrument-card .chart-link.pro:hover { border-color:#008b68; background:#008b68; color:#fff; }
 .instrument-card .instrument-symbol { color: #ffffff; font-weight: 700; font-size: 14px; }
 .instrument-card .instrument-details { color: #cbd5e1; font-size: 12px; margin-top: 4px; }
 
@@ -401,13 +411,16 @@ body { background-color: var(--bg-body); color: var(--text-primary); font-family
                 <h3 class="popular-index-group-title">${escapeHTML(group.title)}</h3>
                 <div class="popular-index-grid">
                     ${group.items.map(({ definition, instrument }) => `
-                        <a class="popular-index-card" href="/chart/${encodeURIComponent(instrument.instrument_key)}" target="_blank" rel="noopener noreferrer">
+                        <div class="popular-index-card">
                             <span class="popular-index-card-main">
                                 <span class="popular-index-card-name">${escapeHTML(definition.name)}</span>
                                 <span class="popular-index-card-desc">${escapeHTML(definition.description)}</span>
                             </span>
-                            <i class="bi bi-arrow-up-right popular-index-card-arrow" aria-hidden="true"></i>
-                        </a>
+                            <div class="chart-link-group" aria-label="Choose chart type for ${escapeHTML(definition.name)}">
+                                <a class="chart-link" href="/chart/${encodeURIComponent(instrument.instrument_key)}" target="_blank" rel="noopener noreferrer">Standard Chart <i class="bi bi-arrow-up-right" aria-hidden="true"></i></a>
+                                <a class="chart-link pro" href="/pro-chart/${encodeURIComponent(instrument.instrument_key)}" target="_blank" rel="noopener noreferrer">Pro Chart <i class="bi bi-arrow-up-right" aria-hidden="true"></i></a>
+                            </div>
+                        </div>
                     `).join("")}
                 </div>
             </section>
@@ -490,7 +503,7 @@ body { background-color: var(--bg-body); color: var(--text-primary); font-family
             if (item.lot_size) bits.push(`Lot: ${fmt(item.lot_size)}`);
 
             return `
-                <a href="/chart/${encodeURIComponent(key)}" target="_blank" rel="noopener noreferrer" class="instrument-card">
+                <div class="instrument-card">
                     <div class="d-flex align-items-center justify-content-between">
                         <div style="min-width:0;">
                             <div class="instrument-symbol text-truncate">${symbol}</div>
@@ -498,7 +511,11 @@ body { background-color: var(--bg-body); color: var(--text-primary); font-family
                         </div>
                         <span class="type-pill ${pill}">${typeLabel}</span>
                     </div>
-                </a>
+                    <div class="chart-link-group" aria-label="Choose chart type for ${escapeHTML(symbol)}">
+                        <a class="chart-link" href="/chart/${encodeURIComponent(key)}" target="_blank" rel="noopener noreferrer">Standard Chart <i class="bi bi-arrow-up-right" aria-hidden="true"></i></a>
+                        <a class="chart-link pro" href="/pro-chart/${encodeURIComponent(key)}" target="_blank" rel="noopener noreferrer">Pro Chart <i class="bi bi-arrow-up-right" aria-hidden="true"></i></a>
+                    </div>
+                </div>
             `;
         }).join("");
 
