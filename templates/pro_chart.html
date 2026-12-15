@@ -659,8 +659,8 @@ body {
       </div>
       <div id="chart"></div>
       <div class="note">
-        Signals are confirmed on completed candles only. Historical + intraday candles are fetched, signals are
-        computed, and only then is the live feed connected. This dashboard is analysis-only; no broker orders are placed.
+        Indicators and signals are calculated in this browser from historical, intraday and completed live candles.
+        The forming live minute updates indicators; signals confirm only after candle close. No broker orders are placed.
       </div>
     </section>
 
@@ -715,7 +715,7 @@ body {
     <div class="loading-stage" id="loadingStage">Initializing</div>
     <div class="loading-bar"><div class="loading-fill" id="loadingFill"></div></div>
     <div class="loading-hint">
-      Fetching historical + intraday candles → calculating signals &amp; indicators → plotting → connecting live feed
+      Loading OHLCV data → calculating indicators and signals locally in this browser → starting live updates
     </div>
   </div>
 </div>
@@ -752,7 +752,7 @@ body {
   };
 
   const $ = (id) => document.getElementById(id);
-  const fmt = (n) => (Number.isFinite(Number(n)) ? Number(n).toFixed(2) : "—");
+  const fmt = (n) => (n !== null && n !== undefined && n !== "" && Number.isFinite(Number(n)) ? Number(n).toFixed(2) : "—");
 
   const indicatorNames = [
     ["rsi", "RSI 14"],
@@ -976,16 +976,23 @@ body {
     return Array.from(map.values()).sort((a, b) => a.time - b.time);
   }
 
-  function toApi() {
-    return candles.map((c) => ({
-      timestamp: new Date(c.time * 1000).toISOString(),
-      open: c.open,
-      high: c.high,
-      low: c.low,
-      close: c.close,
-      volume: c.volume || 0,
-    }));
-  }
+  // ---------- Browser-side TradeEdge calculations ----------
+  // Pro Chart indicators and signals are calculated locally from the selected instrument's OHLCV bars.
+  function ema(v,n){const o=Array(v.length).fill(null),a=2/(n+1);let c=null;for(let i=0;i<v.length;i++){const x=+v[i];if(!Number.isFinite(x))continue;c=c===null?x:a*x+(1-a)*c;o[i]=c;}return o;}
+  function rma(v,n){const o=Array(v.length).fill(null),seed=[];let si=-1;for(let i=0;i<v.length;i++){const x=v[i];if(x==null||!Number.isFinite(+x))continue;seed.push(+x);if(seed.length===n){o[i]=seed.reduce((a,b)=>a+b,0)/n;si=i;break;}}if(si<0)return o;for(let i=si+1;i<v.length;i++)o[i]=v[i]==null||!Number.isFinite(+v[i])?o[i-1]:(o[i-1]*(n-1)+ +v[i])/n;return o;}
+  function wma(v,n){const o=Array(v.length).fill(null),d=n*(n+1)/2;for(let i=n-1;i<v.length;i++){let s=0;for(let j=0;j<n;j++)s+= +v[i-n+1+j]*(j+1);o[i]=s/d;}return o;}
+  function hma(v,n){const f=wma(v,Math.max(1,Math.floor(n/2))),s=wma(v,n),d=v.map((_,i)=>f[i]!=null&&s[i]!=null?2*f[i]-s[i]:null),o=Array(v.length).fill(null),k=d.findIndex(x=>x!=null);if(k<0)return o;wma(d.slice(k).filter(x=>x!=null),Math.max(1,Math.floor(Math.sqrt(n)))).forEach((x,i)=>{if(x!=null)o[k+i]=x;});return o;}
+  function tr(b){let p=null;return b.map(x=>{const h=+x.high,l=+x.low,c=+x.close,r=p==null?h-l:Math.max(h-l,Math.abs(h-p),Math.abs(l-p));p=c;return r;});}
+  function atr(b,n){return rma(tr(b),n);}
+  function rsi(v,n=14){const g=[null],l=[null];for(let i=1;i<v.length;i++){const x=v[i]-v[i-1];g.push(Math.max(x,0));l.push(Math.max(-x,0));}const a=rma(g,n),b=rma(l,n);return v.map((_,i)=>a[i]==null||b[i]==null?null:b[i]===0?(a[i]>0?100:50):a[i]===0?0:100-100/(1+a[i]/b[i]));}
+  function adxCalc(b){const p=[null],m=[null];for(let i=1;i<b.length;i++){const u=+b[i].high- +b[i-1].high,d=+b[i-1].low- +b[i].low;p.push(u>d&&u>0?u:0);m.push(d>u&&d>0?d:0);}const t=tr(b),st=rma(t,14),sp=rma(p,14),sm=rma(m,14),dx=Array(b.length).fill(null);for(let i=0;i<b.length;i++){if(st[i]==null||st[i]===0||sp[i]==null||sm[i]==null)continue;const a=100*sp[i]/st[i],z=100*sm[i]/st[i],d=a+z;dx[i]=d?100*Math.abs(a-z)/d:0;}return rma(dx,14);}
+  function supertrend(b,f,n){const a=atr(b,n),o=Array(b.length).fill(null);let lp=0,up=0,dir=null;for(let i=0;i<b.length;i++){if(a[i]==null)continue;const x=b[i],s=(+x.open + +x.high + +x.low + +x.close)/4,c=+x.close,pc=i?+b[i-1].close:0;let lo=s-f*a[i],hi=s+f*a[i];lo=lo>lp||pc<lp?lo:lp;hi=hi<up||pc>up?hi:up;const nd=dir==null?(c<lo?-1:1):dir===-1?(c>hi?1:-1):(c<lo?-1:1);o[i]=nd===1?lo:hi;lp=lo;up=hi;dir=nd;}return o;}
+  function calculateSeries(b,cloudFactor){if(!b.length)return[];const c=b.map(x=>+x.close),v=b.map(x=>+(x.volume||0)),e150=ema(c,150),e250=ema(c,250),e200=ema(c,200),h55=hma(c,55),mf=ema(c,12),ms=ema(c,26),ml=c.map((_,i)=>mf[i]!=null&&ms[i]!=null?mf[i]-ms[i]:null),vm=ml.filter(x=>x!=null),vs=ema(vm,9),mSig=Array(b.length).fill(null);let q=0;ml.forEach((x,i)=>{if(x!=null)mSig[i]=vs[q++];});const mh=c.map((_,i)=>ml[i]!=null&&mSig[i]!=null?ml[i]-mSig[i]:null),r=rsi(c),a10=atr(b,10),a14=atr(b,14),a200=atr(b,200),st=supertrend(b,5,10),tc=supertrend(b,cloudFactor,10),adx=adxCalc(b),ve25=ema(v,25),ve26=ema(v,26),mt=Array(b.length).fill(0);for(let i=0;i<b.length;i++){if(i>=30){let hh=-Infinity,ll=Infinity;for(let j=i-30;j<i;j++){hh=Math.max(hh,+b[j].high);ll=Math.min(ll,+b[j].low);}mt[i]=c[i]>hh?1:c[i]<ll?-1:mt[i-1];}else if(i)mt[i]=mt[i-1];}const ts=Array(b.length).fill(0);let band=null,state=0;for(let i=0;i<b.length;i++){if(e200[i]==null||a200[i]==null)continue;const x=2*a200[i];if(band==null){state=c[i]>e200[i]?1:-1;band=state===1?e200[i]-x:e200[i]+x;}if(state===1){band=e200[i]-x;if(c[i]<band)state=-1;}else{band=e200[i]+x;if(c[i]>band)state=1;}ts[i]=state;}return b.map((x,i)=>({...x,rsi:r[i],ema150:e150[i],ema250:e250[i],ema200:e200[i],hma55:h55[i],macd_hist:mh[i],adx:adx[i],atr10:a10[i],atr14:a14[i],atr200:a200[i],supertrend:st[i],trend_cloud:tc[i],maintrend:mt[i],trend_state:ts[i],volume_ema25:ve25[i],volume_ema26:ve26[i]}));}
+  function pivots(b){if(!b.length)return null;const g=new Map();b.forEach(x=>{const p=new Intl.DateTimeFormat("en-CA",{timeZone:IST,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date(x.time*1000)),k=p.find(y=>y.type==="year").value+"-"+p.find(y=>y.type==="month").value+"-"+p.find(y=>y.type==="day").value;if(!g.has(k))g.set(k,[]);g.get(k).push(x);});const ss=[...g.values()];if(ss.length<2)return null;const z=ss[ss.length-2],h=Math.max(...z.map(x=>+x.high)),l=Math.min(...z.map(x=>+x.low)),c=+z[z.length-1].close,p=(h+l+c)/3,d=h-l;return{H:h,L:l,AVG:(h+l)/2,P:p,R1:2*p-l,S1:2*p-h,R2:p+d,S2:p-d,R3:h+2*(p-l),S3:l-2*(h-p)};}
+  function localSignal(c,p){if(c.supertrend==null||p.supertrend==null)return null;const x=+c.close,y=+p.close,bull=y<=+p.supertrend&&x>+c.supertrend,bear=y>=+p.supertrend&&x<+c.supertrend;if(!bull&&!bear)return null;if(filters.strong_signals_only&&(c.ema200==null||(bull&&x<=c.ema200)||(bear&&x>=c.ema200)))return null;if(filters.consolidation_filter&&(c.adx==null||c.adx<=20))return null;if(filters.high_volume_filter&&(c.volume_ema25==null||c.volume_ema26==null||c.volume_ema26===0||(c.volume_ema25-c.volume_ema26)/c.volume_ema26<=0))return null;if(filters.trend_cloud_filter){if(filters.trend_cloud_period==="New"){if(c.ema150==null||c.ema250==null||(bull&&c.ema150<=c.ema250)||(bear&&c.ema150>=c.ema250))return null;}else if(c.trend_cloud==null||(bull&&x<=c.trend_cloud)||(bear&&x>=c.trend_cloud))return null;}const t=+(c.trend_state||0);return{signal:bull?(t===1?"STRONG_BUY":"BUY"):(t===-1?"STRONG_SELL":"SELL"),side:bull?"LONG":"SHORT",price:x,timestamp:new Date(c.time*1000).toISOString(),trend_state:t===1?"BULLISH":t===-1?"BEARISH":"NEUTRAL"};}
+  function localSignals(b,count){const out=[];let seq=0;for(let i=1;i<Math.min(count,b.length);i++){const c=b[i],s=localSignal(c,b[i-1]);if(!s||c.atr14==null)continue;seq++;const e=s.price,band=2.2*c.atr14,sl=s.side==="LONG"?+c.low-band:+c.high+band,r=Math.abs(e-sl),time=istString(c.time,{day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:true})+" IST",stamp=new Date(c.time*1000).toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z"),tag=String(instrumentKey.split("|").pop()||"INSTRUMENT").replace(/[^a-zA-Z0-9]/g,"_").slice(0,48);out.push({...s,event_type:"ENTRY",instrument:instrumentKey,contract:selectedMeta.underlying||selectedMeta.underlying_symbol||selectedMeta.trading_symbol||instrumentKey,trading_symbol:selectedMeta.trading_symbol||instrumentKey,signal_no:seq,signal_seq:seq,trade_id:tag+"_"+s.side+"_"+stamp+"_IST_"+String(seq).padStart(4,"0"),time,timestamp_iso:s.timestamp,entry_price:e,entry:e,initial_sl:sl,sl,tp1:s.side==="LONG"?e+r:e-r,tp2:s.side==="LONG"?e+2*r:e-2*r,tp3:s.side==="LONG"?e+3*r:e-3*r,rsi:c.rsi,ema150:c.ema150,ema250:c.ema250,ema200:c.ema200,hma55:c.hma55,macd_histogram:c.macd_hist,adx:c.adx,trend:c.trend_state,supertrend:c.supertrend,atr14:c.atr14,maintrend:c.maintrend,trend_cloud:c.trend_cloud});}return out.slice(-500);}
+  function analyze(previewBar){if(!instrumentKey||candles.length<35)return;try{const src=previewBar?dedupeAndSort(candles.concat([previewBar])):candles,b=calculateSeries(src,filters.trend_cloud_period==="Long term"?7:4);if(!b.length)return;const x=b[b.length-1];renderAnalysis({indicators:{rsi:x.rsi,ema150:x.ema150,ema250:x.ema250,ema200:x.ema200,hma55:x.hma55,macd_hist:x.macd_hist,adx:x.adx,atr14:x.atr14,supertrend:x.supertrend,maintrend:x.maintrend,trend_cloud:x.trend_cloud,trend_state:x.trend_state},pivots:pivots(candles),signals:localSignals(b,candles.length)});}catch(e){console.error("Local Pro Chart calculation failed:",e);}}
+
 
   // ---------- Trade levels & markers ----------
   function clearLines(arr) {
@@ -1121,28 +1128,7 @@ body {
     setSignalMarkers(items);
   }
 
-  // ---------- API calls ----------
-  async function analyze() {
-    if (!instrumentKey || candles.length < 35) return;
-    try {
-      const r = await fetch("/api/pro-chart/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          instrument_key: instrumentKey,
-          candles: toApi(),
-          filters,
-          instrument_meta: selectedMeta,
-        }),
-      });
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.detail || "Analysis failed");
-      renderAnalysis(d);
-    } catch (e) {
-      console.warn("Pro Chart analysis:", e.message);
-    }
-  }
-
+  // ---------- History APIs (raw OHLCV candles only) ----------
   async function fetchHistorical() {
     const r = await fetch(
       `/api/chart2/candles?instrument_key=${encodeURIComponent(instrumentKey)}&interval=1minute`
@@ -1179,6 +1165,14 @@ body {
     return timestampSec(p.timestamp ?? p.currentTs ?? p.feed?.ltpc?.ltt ?? p.feed?.timestamp ?? Date.now());
   }
 
+  let lastLiveAnalysisAt = 0;
+  function refreshLiveAnalysis() {
+    const now = Date.now();
+    if (!currentLive || now - lastLiveAnalysisAt < 750) return;
+    lastLiveAnalysisAt = now;
+    analyze(currentLive);
+  }
+
   function onTick(p) {
     if (payloadKey(p) !== instrumentKey) return;
     const price = tickPrice(p);
@@ -1205,6 +1199,7 @@ body {
         ? fromSnap()
         : { time: minute, open: price, high: price, low: price, close: price, volume: 0 };
       candleSeries.update(currentLive);
+      refreshLiveAnalysis();
       return;
     }
     if (minute < currentMinute) return;
@@ -1227,6 +1222,7 @@ body {
       currentLive.close = price;
     }
     candleSeries.update(currentLive);
+    refreshLiveAnalysis();
   }
 
   function connectSocket() {
@@ -1321,9 +1317,9 @@ body {
       if ($("chartTitle")) $("chartTitle").textContent = resolvedName;
       if ($("topSymbolName")) $("topSymbolName").textContent = resolvedName;
 
-      // 5) Calculate signals (analysis) — WAIT for this before connecting live
-      showLoading("Calculating signals & indicators…", 78);
-      await analyze();
+      // 5) Calculate indicators and confirmed signals locally in this browser.
+      showLoading("Calculating indicators & signals in browser…", 78);
+      analyze();
 
       // 6) Connect live WebSocket — only after calculations complete
       showLoading("Connecting live feed…", 94);
