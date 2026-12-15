@@ -66,7 +66,10 @@ def normalize_candles(raw: Any) -> list[dict[str, Any]]:
             by_time[bar["timestamp"]] = bar
         except (TypeError, ValueError, OverflowError):
             continue
-    return [by_time[key] for key in sorted(by_time)][-MAX_BARS:]
+    # Reject the currently-forming minute even if a client accidentally sends it.
+    current_minute = datetime.now(IST).replace(second=0, microsecond=0)
+    completed = [bar for key, bar in sorted(by_time.items()) if parse_time(key) < current_minute]
+    return completed[-MAX_BARS:]
 
 
 def calculate_pivots(candles: list[dict[str, Any]]) -> dict[str, float] | None:
@@ -140,6 +143,11 @@ class ProChartEngine:
             trend_cloud_factor=7.0 if active_filters["trend_cloud_period"] == "Long term" else 4.0,
         )
         lifecycle = TradeLifecycle(instrument_tag=self._instrument_tag(key))
+        try:
+            from services.instrument_registry import instrument_registry
+            instrument_meta = instrument_registry.get(key) or {}
+        except Exception:
+            instrument_meta = {}
         signals: list[dict[str, Any]] = []
         for index in range(1, len(enriched)):
             current, previous = enriched[index], enriched[index - 1]
@@ -149,8 +157,9 @@ class ProChartEngine:
                 if event.get("event_type") == "ENTRY":
                     event.update({
                         "instrument": key,
-                        "contract": self._contract_name(key),
-                        "expiry": self._expiry_from_key(key),
+                        "contract": instrument_meta.get("underlying") or self._contract_name(key),
+                        "expiry": instrument_meta.get("expiry") or self._expiry_from_key(key),
+                        "trading_symbol": instrument_meta.get("trading_symbol") or key,
                         "signal_no": event.get("signal_seq"),
                         "time": self._format_ist(event.get("timestamp")),
                         "timestamp_iso": event.get("timestamp"),
