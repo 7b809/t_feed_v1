@@ -150,6 +150,35 @@
       </tbody>
     </table>
   </div>
+  <div class="border-top p-3">
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-2">
+      <div class="fw-bold"><i class="bi bi-activity text-primary me-1"></i>Underlying Index Latest Signal</div>
+      <span class="small text-muted" id="index-signal-status">Waiting for index instrument…</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-bordered table-sm align-middle mb-0 table-xs">
+        <thead class="table-light">
+          <tr>
+            <th>Instrument / Symbol</th>
+            <th class="text-end">LTP / OHLC</th>
+            <th>Signal / Side</th>
+            <th>Trade ID / #</th>
+            <th>Signal Time</th>
+            <th class="text-end">Price / Entry</th>
+            <th class="text-end">SL / TP1 / TP2 / TP3</th>
+            <th class="text-end">RSI / ADX / Trend</th>
+            <th class="text-end">EMA150 / EMA250 / HMA55</th>
+            <th class="text-end">MACD Hist</th>
+            <th>Counts / Position</th>
+            <th>Status / Candle / Updated</th>
+          </tr>
+        </thead>
+        <tbody id="index-signal-body">
+          <tr><td colspan="12" class="text-center text-muted py-3">Waiting for index signal…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
 </section>
 
 <!-- ===================================================================== -->
@@ -344,6 +373,90 @@
         <td class="small mono">
           <div>Meta: ${escapeHtml(dateTime(meta.generated_at))}</div>
           <div>Batch: ${escapeHtml(dateTime(data.generated_at))}</div>
+        </td>
+      </tr>
+    `;
+  }
+
+  function renderIndexSignal(data){
+    const results = Array.isArray(data.results) ? data.results : [];
+    const item = results.find(function(row){
+      const option = row.option_chain || {};
+      const key = String(row.instrument_key || "").toUpperCase();
+      return String(option.instrument_type || "").toUpperCase() === "INDEX"
+        || String((row.latest_signal || {}).contract || "").toUpperCase() === "INDEX"
+        || key.startsWith("NSE_INDEX|") || key.startsWith("BSE_INDEX|");
+    });
+    const body = $("index-signal-body");
+    const statusLabel = $("index-signal-status");
+    if(!item){
+      statusLabel.textContent = "Index instrument not present in batch results";
+      body.innerHTML = '<tr><td colspan="12" class="text-center text-muted py-3">No underlying index instrument was returned in results.</td></tr>';
+      return;
+    }
+
+    const option = item.option_chain || {};
+    const ohlc = option.ohlc || {};
+    const signal = item.latest_signal || (item.tradeedgepro && item.tradeedgepro.latest_signal) || null;
+    const tep = item.tradeedgepro || {};
+    const status = getStatus(item);
+    const signalType = String(signal && signal.signal || "").toUpperCase();
+    const signalClass = signalType === "BUY" ? "signal-buy" : (signalType === "SELL" ? "signal-sell" : "text-bg-secondary");
+    const signalBadge = signal
+      ? '<span class="badge ' + signalClass + '">' + escapeHtml(signalType || "—") + ' · ' + escapeHtml(signal.side || "—") + '</span>'
+      : '<span class="badge text-bg-secondary">No signal</span>';
+
+    statusLabel.textContent = (item.trading_symbol || item.instrument_key || "Underlying index")
+      + " · " + (signal ? "Latest signal available" : "No latest signal");
+    body.innerHTML = `
+      <tr>
+        <td>
+          <div class="fw-bold text-primary">${escapeHtml(item.trading_symbol || "—")}</div>
+          <div class="small text-muted mono">${escapeHtml(item.instrument_key || "—")}</div>
+          <div class="small text-muted">${escapeHtml(signal && signal.contract || option.instrument_type || "INDEX")}</div>
+        </td>
+        <td class="text-end mono">
+          <div class="fw-bold">${num(option.ltp, 2)}</div>
+          <div class="small text-muted">O: ${num(ohlc.open, 2)} · H: ${num(ohlc.high, 2)}</div>
+          <div class="small text-muted">L: ${num(ohlc.low, 2)} · C: ${num(ohlc.close, 2)}</div>
+        </td>
+        <td>${signalBadge}<div class="small text-muted mt-1">${escapeHtml(item.signal_position || tep.signal_position || "—")}</div></td>
+        <td class="mono small">
+          <div class="fw-semibold">${escapeHtml(signal && signal.trade_id || "—")}</div>
+          <div class="text-muted">Signal #${escapeHtml(signal && signal.signal_no != null ? signal.signal_no : "—")}</div>
+        </td>
+        <td class="small mono">
+          <div>${escapeHtml(signal && (signal.time || dateTime(signal.timestamp_iso)) || "—")}</div>
+          <div class="text-muted">Date: ${escapeHtml(item.signal_date || tep.signal_date || "—")}</div>
+        </td>
+        <td class="text-end mono">
+          <div>Price: <strong>${num(signal && signal.price, 2)}</strong></div>
+          <div class="small text-muted">Entry: ${num(signal && signal.entry, 2)}</div>
+        </td>
+        <td class="text-end mono small">
+          <div class="text-danger">SL: ${num(signal && signal.initial_sl, 2)}</div>
+          <div class="text-success">TP: ${num(signal && signal.tp1, 2)} / ${num(signal && signal.tp2, 2)} / ${num(signal && signal.tp3, 2)}</div>
+        </td>
+        <td class="text-end mono small">
+          <div>RSI: <strong>${num(signal && signal.rsi, 2)}</strong></div>
+          <div class="text-muted">ADX: ${num(signal && signal.adx, 2)} · Trend: ${escapeHtml(signal && signal.trend != null ? signal.trend : "—")}</div>
+        </td>
+        <td class="text-end mono small">
+          <div>EMA150: ${num(signal && signal.ema150, 2)}</div>
+          <div>EMA250: ${num(signal && signal.ema250, 2)}</div>
+          <div class="text-muted">HMA55: ${num(signal && signal.hma55, 2)}</div>
+        </td>
+        <td class="text-end mono small">${num(signal && signal.macd_histogram, 4)}</td>
+        <td class="small mono">
+          <div>Today: <strong>${escapeHtml(item.today_signal_count ?? tep.today_signal_count ?? "—")}</strong></div>
+          <div>Total: ${escapeHtml(item.signal_count ?? tep.signal_count ?? "—")}</div>
+          <div class="text-muted">${escapeHtml(item.signal_position || tep.signal_position || "—")}</div>
+        </td>
+        <td class="small mono">
+          <span class="badge ${status === "success" ? "text-bg-success" : "text-bg-danger"}">${escapeHtml(status)}</span>
+          <div class="mt-1">Candle: ${escapeHtml(dateTime(item.last_completed_candle_at || tep.last_completed_candle_at))}</div>
+          <div class="text-muted">Updated: ${escapeHtml(dateTime(item.updated_at || tep.updated_at))}</div>
+          ${item.message ? '<div class="text-danger">' + escapeHtml(item.message) + '</div>' : ""}
         </td>
       </tr>
     `;
@@ -592,6 +705,7 @@
     $("last-updated").textContent = "Updated " + new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" });
     $("connection-label").textContent = "Live · " + (meta.index || indexSelect.value);
     renderIndexTable(data);
+    renderIndexSignal(data);
     renderResults();
   }
 
