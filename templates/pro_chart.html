@@ -46,7 +46,8 @@ main{padding:14px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:14p
 <script>
 (() => {
 const initialKey={{ instrument.instrument_key|tojson }};
-const initialMeta={{ instrument|tojson }};\nlet selectedMeta=initialMeta||{};
+const initialMeta={{ instrument|tojson }};
+let selectedMeta=initialMeta||{};
 let instrumentKey=initialKey||"", candles=[], chart, candleSeries, socket, currentMinute=null, currentLive=null, discardFirstMinute=true, reconnectTimer=null;
 const filters={strong_signals_only:false,consolidation_filter:false,high_volume_filter:false,trend_cloud_filter:false,trend_cloud_period:"New"};
 const $=id=>document.getElementById(id), fmt=n=>Number.isFinite(Number(n))?Number(n).toFixed(2):"—";
