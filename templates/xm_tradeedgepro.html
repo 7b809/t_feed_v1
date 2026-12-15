@@ -252,7 +252,7 @@
 
   function escapeHtml(value){
     return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, function(ch){
-      return {"&":"&","<":"<",">":">",'"':""","'":"'"}[ch];
+      return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];
     });
   }
 
