@@ -48,7 +48,7 @@ main{padding:14px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:14p
 const initialKey={{ instrument.instrument_key|tojson }};
 let instrumentKey=initialKey||"", candles=[], chart, candleSeries, socket, currentMinute=null, currentLive=null, discardFirstMinute=true, reconnectTimer=null;\nconst filters={strong_signals_only:false,consolidation_filter:false,high_volume_filter:false,trend_cloud_filter:false,trend_cloud_period:"New"};
 const $=id=>document.getElementById(id), fmt=n=>Number.isFinite(Number(n))?Number(n).toFixed(2):"—";
-const indicatorNames=[["rsi","RSI 14"],["ema150","EMA 150"],["ema250","EMA 250"],["hma55","HMA 55"],["macd_hist","MACD histogram"],["adx","ADX 14"],["supertrend","Supertrend"],["maintrend","Donchian trend"],["trend_state","EMA/ATR trend"]];
+const indicatorNames=[["rsi","RSI 14"],["ema150","EMA 150"],["ema250","EMA 250"],["hma55","HMA 55"],["macd_hist","MACD histogram"],["adx","ADX 14"],["ema200","EMA 200"],["atr14","ATR 14"],["supertrend","Supertrend"],["maintrend","Donchian trend"],["trend_cloud","Trend cloud"],["trend_state","EMA/ATR trend"]];
 const visible=new Set(indicatorNames.map(x=>x[0]));
 function initChart(){
  chart=LightweightCharts.createChart($("chart"),{layout:{background:{color:"#111c2e"},textColor:"#aebed2"},grid:{vertLines:{color:"#1c2b40"},horzLines:{color:"#1c2b40"}},rightPriceScale:{borderColor:"#30435d"},timeScale:{borderColor:"#30435d",timeVisible:true,secondsVisible:false},crosshair:{mode:1}});
@@ -81,7 +81,7 @@ function renderAnalysis(data){
  $("metrics").innerHTML=indicatorNames.filter(([k])=>visible.has(k)).map(([k,label])=>'<div class="metric"><small>'+label+'</small><b>'+fmt(metrics[k])+'</b></div>').join("")||'<span class="muted">All metrics hidden.</span>';
  drawPivots(data.pivots);
  const items=(data.signals||[]).filter(x=>x.event_type==="ENTRY");
- $("signals").innerHTML=items.slice().reverse().map(s=>'<div class="signal '+(s.side==="LONG"?"buy":"sell")+'"><strong>'+s.signal+' · '+s.side+'</strong><div class="muted">'+(s.time||s.timestamp)+' · '+s.trade_id+'</div><div class="levels"><span>Entry '+fmt(s.entry_price)+'</span><span>SL '+fmt(s.initial_sl)+'</span><span>TP1 '+fmt(s.tp1)+'</span><span>TP2 '+fmt(s.tp2)+'</span><span>TP3 '+fmt(s.tp3)+'</span><span>RSI '+fmt(s.rsi)+' · ADX '+fmt(s.adx)+'</span></div></div>').join("")||'<span class="muted">No confirmed signals in loaded history.</span>';
+ $("signals").innerHTML=items.slice().reverse().map(s=>'<div class="signal '+(s.side==="LONG"?"buy":"sell")+'"><strong>'+s.signal+' · '+s.side+'</strong><div class="muted">'+(s.trading_symbol||s.instrument)+' · '+(s.time||s.timestamp)+' · '+s.trade_id+'</div><div class="levels"><span>Entry '+fmt(s.entry_price)+'</span><span>SL '+fmt(s.initial_sl)+'</span><span>TP1 '+fmt(s.tp1)+'</span><span>TP2 '+fmt(s.tp2)+'</span><span>TP3 '+fmt(s.tp3)+'</span><span>RSI '+fmt(s.rsi)+'</span><span>EMA150 '+fmt(s.ema150)+'</span><span>EMA250 '+fmt(s.ema250)+'</span><span>HMA55 '+fmt(s.hma55)+'</span><span>MACD '+fmt(s.macd_histogram)+'</span><span>ADX '+fmt(s.adx)+'</span><span>Trend '+fmt(s.trend)+'</span></div></div>').join("")||'<span class="muted">No confirmed signals in loaded history.</span>';
  drawTradeLevels(items.length?items[items.length-1]:null);
 }
 async function analyze(){
