@@ -350,6 +350,7 @@ def info():
         "docs": "/docs",
         "health": "/health",
         "dashboard": "/",
+        "xm_tradeedgepro_dashboard": "/xm-tradeedgepro",
         "ema_status": "/api/v1/ema/status",
         "ema_channels": "/api/v1/ema/channels",
         "sr_status": "/api/v1/sr/status",
