@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shlex
+import subprocess
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
@@ -132,8 +134,13 @@ class XmTradeEdgeProAdvancedService:
             canonical, resolved_expiry, executable, cwd or "<inherit>", timeout,
         )
         try:
+            # Resolve globally installed commands (for example, algoai) using
+            # the user's login-shell PATH while keeping the AlgoAI project cwd.
+            # shlex.join safely quotes the command and its arguments.
             process = await asyncio.create_subprocess_exec(
-                *command,
+                "bash",
+                "-lc",
+                shlex.join(command),
                 cwd=cwd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -154,7 +161,7 @@ class XmTradeEdgeProAdvancedService:
                 canonical, resolved_expiry,
             )
             raise
-        except (OSError, asyncio.SubprocessError) as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             logger.exception(
                 "XM-TRADEEDGE-ADV command_start_failed index=%s expiry=%s",
                 canonical, resolved_expiry,
