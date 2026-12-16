@@ -128,29 +128,30 @@ async def lifespan(app: FastAPI):
             else:
                 logger.warning("MONGO_URL not configured; Pivot Levels DB persistence is disabled")
 
-        upstox = UpstoxService(settings)
-        levels_store = LevelsStateStore(settings)
-        levels_service = LevelsService(settings, upstox, levels_store,
-                                       notifier=notifier, project_info=project_info)
-        app.state.levels_service = levels_service
-        broadcaster = FeedBroadcaster()
-        app.state.feed_broadcaster = broadcaster
+        with startup_step(6, 10, "Construct feed, indicator, option-chain and state services"):
+            upstox = UpstoxService(settings)
+            levels_store = LevelsStateStore(settings)
+            levels_service = LevelsService(settings, upstox, levels_store,
+                                           notifier=notifier, project_info=project_info)
+            app.state.levels_service = levels_service
+            broadcaster = FeedBroadcaster()
+            app.state.feed_broadcaster = broadcaster
 
-        supertrend_store = SupertrendStateStore(settings)
-        supertrend_service = SupertrendFeedService(
-            settings, broadcaster, instruments, upstox, supertrend_store)
-        app.state.supertrend_feed_service = supertrend_service
-        xm_state_store = XmTradeEdgeProStateStore(settings)
-        xm_tradeedgepro_service = XmTradeEdgeProFeedService(
-            settings, broadcaster, instruments, upstox, xm_state_store)
-        app.state.xm_tradeedgepro_service = xm_tradeedgepro_service
-        app.state.xm_tradeedgepro_advanced_service = XmTradeEdgeProAdvancedService(
-            settings, instruments)
-        option_chain_service = NiftyOptionChainService(
-            settings, instruments, upstox, notifier=notifier)
-        app.state.nifty_option_chain_service = option_chain_service
+            supertrend_store = SupertrendStateStore(settings)
+            supertrend_service = SupertrendFeedService(
+                settings, broadcaster, instruments, upstox, supertrend_store)
+            app.state.supertrend_feed_service = supertrend_service
+            xm_state_store = XmTradeEdgeProStateStore(settings)
+            xm_tradeedgepro_service = XmTradeEdgeProFeedService(
+                settings, broadcaster, instruments, upstox, xm_state_store)
+            app.state.xm_tradeedgepro_service = xm_tradeedgepro_service
+            app.state.xm_tradeedgepro_advanced_service = XmTradeEdgeProAdvancedService(
+                settings, instruments)
+            option_chain_service = NiftyOptionChainService(
+                settings, instruments, upstox, notifier=notifier)
+            app.state.nifty_option_chain_service = option_chain_service
 
-        with startup_step(6, 9, "Bootstrap XM-TradeEdgePro indexes"):
+        with startup_step(7, 10, "Bootstrap XM-TradeEdgePro indexes"):
             try:
                 await xm_tradeedgepro_service.bootstrap_indexes()
             except Exception as exc:  # noqa: BLE001
@@ -158,7 +159,7 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(notifier.notify_exception,
                     where="lifespan.xm_tradeedgepro_bootstrap", exc=exc)
 
-        with startup_step(7, 9, "Bootstrap Supertrend state and feed"):
+        with startup_step(8, 10, "Bootstrap Supertrend state and feed"):
             try:
                 await supertrend_service.bootstrap()
             except Exception as exc:  # noqa: BLE001
@@ -166,7 +167,7 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(notifier.notify_exception,
                     where="lifespan.supertrend_bootstrap", exc=exc)
 
-        with startup_step(8, 9, "Bootstrap Pivot Levels state"):
+        with startup_step(9, 10, "Bootstrap Pivot Levels state"):
             try:
                 await levels_service.bootstrap()
             except Exception as exc:  # noqa: BLE001
@@ -174,7 +175,7 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(notifier.notify_exception,
                     where="lifespan.levels_bootstrap", exc=exc)
 
-        with startup_step(9, 9, "Start scheduler and complete application startup"):
+        with startup_step(10, 10, "Start scheduler and complete application startup"):
             scheduler = SchedulerService(settings, instrument_master_service, levels_service, option_chain_service)
             scheduler.set_event_loop(asyncio.get_running_loop())
             app.state.scheduler_service = scheduler
