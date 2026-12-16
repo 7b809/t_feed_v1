@@ -210,12 +210,16 @@ class DailyMegaBackupService:
         folder_id = self._find_folder(files, mega.root_id, self.mega_folder)
         if not folder_id:
             folder_id = mega.create_folder_at(self.mega_folder, mega.root_id)
+        # Only accept a newly-created remote node as proof of this upload;
+        # an older same-name/same-size archive must not mask an upload failure.
+        previous_handles = set(files)
         mega.upload(str(archive_path), dest=folder_id, dest_filename=filename)
         files = mega.get_files()
         expected_size = archive_path.stat().st_size
         matches = [
             (handle, node) for handle, node in files.items()
-            if node.get("p") == folder_id
+            if handle not in previous_handles
+            and node.get("p") == folder_id
             and (node.get("a") or {}).get("n") == filename
             and int(node.get("s", -1)) == expected_size
         ]
