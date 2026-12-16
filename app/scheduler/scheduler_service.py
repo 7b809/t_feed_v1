@@ -198,5 +198,5 @@ class SchedulerService:
     # ------------------------------------------------------------------ #
     def shutdown(self) -> None:
         if self.scheduler is not None:
-            self.scheduler.shutdown(wait=False)
+            self.scheduler.shutdown(wait=True)
             self.scheduler = None
