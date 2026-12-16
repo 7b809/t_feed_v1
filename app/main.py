@@ -33,6 +33,7 @@ from app.services.state_data_migration import migrate_legacy_state_data
 from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProFeedService
 from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
 from app.services.xm_tradeedgepro_advanced_service import XmTradeEdgeProAdvancedService
+from app.services.nifty_option_chain_service import NiftyOptionChainService
 from app.services.telegram_service import ProjectNotifier
 from app.services.upstox_client_service import UpstoxService
 
@@ -52,6 +53,7 @@ async def lifespan(app: FastAPI):
     levels_service = None
     supertrend_service = None
     xm_tradeedgepro_service = None
+    option_chain_service = None
     notifier = ProjectNotifier(settings)
     app.state.notifier = notifier
     try:
@@ -113,6 +115,9 @@ async def lifespan(app: FastAPI):
         app.state.xm_tradeedgepro_service = xm_tradeedgepro_service
         app.state.xm_tradeedgepro_advanced_service = XmTradeEdgeProAdvancedService(
             settings, instruments)
+        option_chain_service = NiftyOptionChainService(
+            settings, instruments, upstox, notifier=notifier)
+        app.state.nifty_option_chain_service = option_chain_service
 
         try:
             await xm_tradeedgepro_service.bootstrap_indexes()
@@ -133,7 +138,7 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(notifier.notify_exception,
                 where="lifespan.levels_bootstrap", exc=exc)
 
-        scheduler = SchedulerService(settings, instrument_master_service, levels_service)
+        scheduler = SchedulerService(settings, instrument_master_service, levels_service, option_chain_service)
         scheduler.set_event_loop(asyncio.get_running_loop())
         app.state.scheduler_service = scheduler
         scheduler.start()
@@ -220,7 +225,8 @@ def info():
             "Job 1: Upstox official gzip instrument master -> grouped JSON catalog | "
             "Pivot Levels: first-candle daily levels | "
             "Supertrend: multi-interval confirmed signals (today-only snapshots + live WebSockets) | "
-            "XM-TradeEdgePro: confirmed signals (today-only snapshots + direct-instrument WebSockets)"
+            "XM-TradeEdgePro: confirmed signals (today-only snapshots + direct-instrument WebSockets) | "
+            "NIFTY option chain: GIFT NIFTY anchored daily selection + today-only indicator snapshots"
         ),
         "docs": "/docs",
         "health": "/health",

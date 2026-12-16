@@ -11,6 +11,7 @@ import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from app.config import Settings
 from app.services.upstox_instrument_master_service import UpstoxInstrumentMasterService, RefreshConflict, InstrumentMasterRefreshError
@@ -24,10 +25,12 @@ class SchedulerService:
         config: Settings,
         job_service: UpstoxInstrumentMasterService,
         levels_service=None,
+        option_chain_service=None,
     ):
         self.config = config
         self.job_service = job_service
         self.levels_service = levels_service
+        self.option_chain_service = option_chain_service
         self.scheduler: BackgroundScheduler | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -57,6 +60,18 @@ class SchedulerService:
             coalesce=True,
             misfire_grace_time=3600,
         )
+
+        if self.option_chain_service is not None and self.config.option_chain_enabled:
+            self.scheduler.add_job(
+                self._refresh_option_chain,
+                trigger=IntervalTrigger(seconds=self.config.option_chain_poll_seconds,
+                                        timezone=self.config.schedule_timezone),
+                id="nifty-option-chain-intraday-refresh",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=30,
+            )
 
         # Pivot Levels at LEVELS_COMPUTE_HOUR:LEVELS_COMPUTE_MINUTE
         if self.levels_service is not None and self.config.levels_enabled:
@@ -95,9 +110,25 @@ class SchedulerService:
         except RefreshConflict:
             logger.warning("Scheduled instrument-master refresh skipped because another refresh is running")
         except InstrumentMasterRefreshError:
-            logger.exception("Scheduled Upstox instrument-master refresh failed")
+            logger.exception("Scheduled Upstox instrument-master refresh failed; using last known-good catalog")
         except Exception:
-            logger.exception("Scheduled refresh failed")
+            logger.exception("Scheduled instrument-master refresh failed; using last known-good catalog")
+
+        if self.option_chain_service is not None:
+            try:
+                self.option_chain_service.run_daily()
+            except Exception:
+                logger.exception("Scheduled GIFT NIFTY option-chain job failed")
+
+    def _refresh_option_chain(self) -> None:
+        if self.option_chain_service is None:
+            return
+        try:
+            result = self.option_chain_service.refresh_intraday()
+            if result.get("status") not in {"not_active", "outside_market_hours"}:
+                logger.debug("NIFTY option-chain intraday refresh result=%s", result)
+        except Exception:
+            logger.exception("NIFTY option-chain intraday refresh failed")
 
     def _compute_levels(self) -> None:
         if self.levels_service is None or self._loop is None:

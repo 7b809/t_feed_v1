@@ -129,6 +129,13 @@ class Settings:
     schedule_weekdays: str = os.getenv("SCHEDULE_WEEKDAYS", "mon-fri")
     refresh_on_startup: bool = _bool("REFRESH_ON_STARTUP", True)
 
+    # ---------- GIFT NIFTY anchored NIFTY option chain ----------
+    option_chain_enabled: bool = _bool("OPTION_CHAIN_ENABLED", True)
+    option_chain_reference_instrument_key: str = os.getenv("OPTION_CHAIN_REFERENCE_INSTRUMENT_KEY", "GLOBAL_INDEX|SGX NIFTY").strip()
+    option_chain_range_points: int = _int("OPTION_CHAIN_RANGE_POINTS", 1000)
+    option_chain_max_workers: int = _int("OPTION_CHAIN_MAX_WORKERS", 3)
+    option_chain_poll_seconds: int = _int("OPTION_CHAIN_POLL_SECONDS", 60)
+
     # ---------- Cleanup ----------
     cleanup_dirs: str = os.getenv("CLEANUP_DIRS", "")
 
@@ -245,6 +252,15 @@ class Settings:
                 "INSTRUMENT_SEARCH_ENABLED=true requires both "
                 "INSTRUMENT_SEARCH_API_URL and INSTRUMENT_SEARCH_API_KEY"
             )
+
+        if not self.option_chain_reference_instrument_key:
+            raise ValueError("OPTION_CHAIN_REFERENCE_INSTRUMENT_KEY must be non-empty")
+        if self.option_chain_range_points < 50:
+            raise ValueError("OPTION_CHAIN_RANGE_POINTS must be >= 50")
+        if self.option_chain_max_workers < 1:
+            raise ValueError("OPTION_CHAIN_MAX_WORKERS must be >= 1")
+        if self.option_chain_poll_seconds < 30:
+            raise ValueError("OPTION_CHAIN_POLL_SECONDS must be >= 30")
 
         # Job 5 (Supertrend)
         if self.supertrend_period < 1:

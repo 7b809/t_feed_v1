@@ -88,3 +88,31 @@ files under the former `storage/` tree are copied into their new locations.
 A destination file is replaced only when the legacy source has a strictly
 newer modification time. Legacy files are deliberately retained as a rollback
 backup; the application no longer writes new state there.
+
+
+## GIFT NIFTY anchored NIFTY option chain
+
+On weekdays, the scheduled 09:00 IST instrument-master refresh runs first,
+followed by NIFTY option selection. The job reads the latest completed
+one-minute candle for `GLOBAL_INDEX|SGX NIFTY`, selects the nearest unexpired
+NSE_FO NIFTY CE/PE expiry, and retains 50-point strikes within the configured
+range around the GIFT NIFTY close.
+
+Selected contracts are written beneath
+`data/xm_tradeedgepro/option_chain/nifty/YYYYMMDD/`. Each filename is derived
+from the instrument record's `trading_symbol` after filesystem-safe
+normalization (for example, `NIFTY 27350 CE 22 DEC 26` becomes
+`NIFTY_27350_CE_22_DEC_26.json`). The original instrument metadata remains
+inside the JSON. `meta_data.json` records the reference candle, strike range,
+nearest expiry, filtering counts, warm-up counts, processing results and errors.
+
+Historical 1-minute and 15-minute candles are calculation-only warm-up data.
+Only today's confirmed candles and today's Supertrend (1m/15m) and
+XM-TradeEdgePro (1m) signals are persisted in each daily contract file. The
+scheduler refreshes today's data during market hours; the 09:00 selection can
+therefore create files before NIFTY options begin trading, and subsequent
+refreshes populate today's candles as they become available.
+
+Configure with `OPTION_CHAIN_ENABLED`,
+`OPTION_CHAIN_REFERENCE_INSTRUMENT_KEY`, `OPTION_CHAIN_RANGE_POINTS`,
+`OPTION_CHAIN_MAX_WORKERS`, and `OPTION_CHAIN_POLL_SECONDS`.
