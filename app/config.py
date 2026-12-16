@@ -398,7 +398,12 @@ class Settings:
             item = item.strip()
             if not item:
                 continue
-            paths.append(self._resolve(Path(item)))
+            candidate = Path(item)
+            if not candidate.is_absolute():
+                candidate = PROJECT_ROOT / candidate
+            # Normalize "." and ".." without resolving symlinks; the cleanup
+            # service must be able to detect and refuse configured symlink paths.
+            paths.append(Path(os.path.abspath(candidate)))
         return paths
 
     @staticmethod
