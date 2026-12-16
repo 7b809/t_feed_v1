@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -25,6 +26,26 @@ if TYPE_CHECKING:
     from app.services.telegram_service import ProjectNotifier
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _refresh_step(number: int, total: int, title: str):
+    """Emit numbered instrument-master pipeline progress with duration and traceback."""
+    started = time.monotonic()
+    logger.info("INSTRUMENT MASTER STEP %02d/%02d STARTED | %s", number, total, title)
+    try:
+        yield
+    except Exception:
+        logger.exception(
+            "INSTRUMENT MASTER STEP %02d/%02d FAILED | %s | elapsed=%.2fs",
+            number, total, title, time.monotonic() - started,
+        )
+        raise
+    else:
+        logger.info(
+            "INSTRUMENT MASTER STEP %02d/%02d COMPLETED | %s | elapsed=%.2fs",
+            number, total, title, time.monotonic() - started,
+        )
 
 
 class RefreshConflict(RuntimeError):
@@ -81,26 +102,44 @@ class UpstoxInstrumentMasterService:
             stage = Path(tempfile.mkdtemp(prefix=f".{self.destination.name}.stage-",
                                           dir=self.destination.parent))
             gz_path, master_path = stage / "complete.json.gz", stage / "complete.json"
-            downloaded = self._download(gz_path)
-            expanded = self._decompress(gz_path, master_path)
-            gz_path.unlink(missing_ok=True)
-            try:
-                with master_path.open("r", encoding="utf-8") as handle:
-                    payload = json.load(handle)
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise InstrumentMasterRefreshError(f"Downloaded feed is not valid UTF-8 JSON: {exc}") from exc
-            if not isinstance(payload, list):
-                raise InstrumentMasterRefreshError("Upstox instrument master root must be a JSON array")
-            grouped, valid_count, skipped = self._group_records(payload)
-            minimum = self.config.instrument_master_min_records
-            if valid_count < minimum:
-                raise InstrumentMasterRefreshError(
-                    f"Only {valid_count} valid records found; minimum required is {minimum}")
-            file_count = self._write_grouped(stage, grouped)
-            master_path.unlink(missing_ok=True)
-            self._validate_staging(stage, valid_count, file_count)
-            self._publish_and_reload(stage, minimum)
-            stage = None
+            with _refresh_step(1, 6, "Download official Upstox compressed instrument master"):
+                downloaded = self._download(gz_path)
+
+            with _refresh_step(2, 6, "Decompress and verify downloaded gzip payload"):
+                expanded = self._decompress(gz_path, master_path)
+                gz_path.unlink(missing_ok=True)
+
+            with _refresh_step(3, 6, "Parse JSON and group valid instrument records"):
+                try:
+                    with master_path.open("r", encoding="utf-8") as handle:
+                        payload = json.load(handle)
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise InstrumentMasterRefreshError(f"Downloaded feed is not valid UTF-8 JSON: {exc}") from exc
+                if not isinstance(payload, list):
+                    raise InstrumentMasterRefreshError("Upstox instrument master root must be a JSON array")
+                logger.info("Instrument master source parsed records=%d", len(payload))
+                grouped, valid_count, skipped = self._group_records(payload)
+                minimum = self.config.instrument_master_min_records
+                if valid_count < minimum:
+                    raise InstrumentMasterRefreshError(
+                        f"Only {valid_count} valid records found; minimum required is {minimum}")
+                logger.info(
+                    "Instrument grouping completed valid_records=%d skipped_records=%d groups=%d minimum_required=%d",
+                    valid_count, skipped, len(grouped), minimum,
+                )
+
+            with _refresh_step(4, 6, "Write grouped instrument JSON files to staging directory"):
+                file_count = self._write_grouped(stage, grouped)
+                logger.info("Grouped instrument files written files=%d instruments=%d",
+                            file_count, valid_count)
+                master_path.unlink(missing_ok=True)
+
+            with _refresh_step(5, 6, "Validate staged catalog files and record counts"):
+                self._validate_staging(stage, valid_count, file_count)
+
+            with _refresh_step(6, 6, "Atomically publish catalog and reload InstrumentStore"):
+                self._publish_and_reload(stage, minimum)
+                stage = None
             duration = time.monotonic() - started
             count = self.store.count()
             result = {
