@@ -13,6 +13,7 @@ from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore, InstrumentStoreError
 from app.services.upstox_client_service import UpstoxError, UpstoxService
 from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, parse_ts
+from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
@@ -35,13 +36,16 @@ class XmTradeEdgeProFeedService:
     def __init__(
         self, config: Settings, broadcaster: FeedBroadcaster,
         instruments: InstrumentStore, upstox: UpstoxService,
+        state_store: XmTradeEdgeProStateStore,
     ) -> None:
         self.config = config
         self.broadcaster = broadcaster
         self.instruments = instruments
         self.upstox = upstox
+        self.state_store = state_store
         self._runtime: dict[str, dict[str, Any]] = {}
         self._subscribed: set[str] = set()
+        self._managed_index_keys: set[str] = set(INDEX_METADATA)
         # Number of connected WebSocket clients holding each instrument feed.
         self._subscriber_refs: dict[str, int] = defaultdict(int)
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -49,6 +53,34 @@ class XmTradeEdgeProFeedService:
         self._live_task: asyncio.Task | None = None
         self._cycle_number = 0
         self._last_cycle_at: datetime | None = None
+
+    def _persist_runtime(self, instrument_key: str, runtime: dict[str, Any]) -> None:
+        try:
+            self.state_store.save(instrument_key, runtime.get("meta") or {}, runtime)
+        except Exception:
+            logger.exception("XM-TradeEdgePro state persistence failed instrument=%s", instrument_key)
+
+    async def bootstrap_indexes(self) -> None:
+        """Warm and persist all four canonical indexes without requiring a browser client."""
+        if not self.config.xm_tradeedgepro_enabled:
+            logger.info("XM-TradeEdgePro disabled; canonical index bootstrap skipped")
+            return
+        self.state_store.ensure_index_directories()
+
+        async def warm_index(key: str, meta: dict[str, Any]) -> None:
+            try:
+                runtime = await self._build_runtime(key, dict(meta))
+                async with self._locks[key]:
+                    self._runtime[key] = runtime
+                    self._subscribed.add(key)
+                logger.info("XM-TradeEdgePro canonical index ready index=%s signals=%d",
+                            meta.get("canonical"), len(runtime.get("signals") or []))
+            except Exception:
+                logger.exception("XM-TradeEdgePro canonical index bootstrap failed instrument=%s; other indexes continue", key)
+
+        await asyncio.gather(*(warm_index(key, meta) for key, meta in INDEX_METADATA.items()), return_exceptions=True)
+        if self._subscribed and (self._live_task is None or self._live_task.done()):
+            self._live_task = asyncio.create_task(self._live_loop(), name="xm-tradeedgepro-live-loop")
 
     def _metadata(self, instrument_key: str) -> dict[str, Any]:
         """Resolve exact catalog keys and case-insensitive canonical index aliases."""
@@ -162,6 +194,7 @@ class XmTradeEdgeProFeedService:
             "today_ist_date": today.isoformat(),
             "updated_at": now.isoformat(),
         }
+        self._persist_runtime(instrument_key, runtime)
         logger.info(
             "XM-TradeEdgePro warmup complete instrument=%s history=%d confirmed=%d "
             "total_signals=%d today_signals=%d history_last_ts=%s intraday_last_ts=%s last_ts=%s",
@@ -218,9 +251,12 @@ class XmTradeEdgeProFeedService:
                 )
                 return True
             self._subscriber_refs.pop(key, None)
-            self._subscribed.discard(key)
-            self._runtime.pop(key, None)
-            logger.info("XM-TradeEdgePro instrument feed released instrument=%s", key)
+            if key not in self._managed_index_keys:
+                self._subscribed.discard(key)
+                self._runtime.pop(key, None)
+                logger.info("XM-TradeEdgePro instrument feed released instrument=%s", key)
+            else:
+                logger.info("XM-TradeEdgePro client released; canonical index feed remains active instrument=%s", key)
         return True
 
     async def _live_loop(self) -> None:
@@ -294,6 +330,7 @@ class XmTradeEdgeProFeedService:
                     instrument_key, meta, intraday=intraday
                 )
                 self._runtime[instrument_key] = refreshed
+                self._persist_runtime(instrument_key, refreshed)
                 # Existing sockets remain connected across midnight. Deliver
                 # today's already-confirmed signals as live events after the
                 # first completed candle establishes the new daily runtime.
@@ -331,6 +368,7 @@ class XmTradeEdgeProFeedService:
                 "state": state,
                 "updated_at": now.isoformat(),
             })
+            self._persist_runtime(instrument_key, runtime)
             return [
                 {
                     "event": "signal",
