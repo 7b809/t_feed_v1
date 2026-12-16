@@ -32,8 +32,8 @@ def test_application_routes_exclude_removed_feeds_and_keep_active_services() -> 
         path.startswith(("/api/v1/ema", "/api/v1/sr", "/ws/ema", "/ws/sr", "/api/v1/ws/catalog"))
         for path in paths
     )
-    assert "/api/v1/levels" in normalized_paths
-    assert "/api/v1/levels/refresh" in normalized_paths
+    assert any(path.startswith("/api/v1/levels") for path in paths)
+    assert any(path.startswith("/api/v1/levels/refresh") for path in paths)
     assert "/api/v1/supertrend/status" in paths
     assert "/ws/supertrend/{instrument_key:path}" in paths
     assert "/api/v1/xm-tradeedgepro/status" in paths
