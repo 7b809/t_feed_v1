@@ -1,14 +1,13 @@
 :: ============================================================
 :: File: run.bat
 :: Path: run.bat
-:: Purpose: Pure-Batch bootstrap & launcher for mega_archive_service.
+:: Purpose: Pure-Batch bootstrap & launcher for real_time_trading_signal.
 ::          - cls
 ::          - verify python
 ::          - create myenv ONLY if missing
 ::          - activate myenv
 ::          - upgrade pip
 ::          - pip install -r requirements.txt  (auto-repair drift)
-::          - verify 'mega_sdk' importable (install if missing)
 ::          - check .env present
 ::          - launch uvicorn on 0.0.0.0:8002
 :: Usage:   double-click this file, or run "run.bat" from cmd.
@@ -35,7 +34,7 @@ set "PORT=8002"
 :: Banner
 :: ------------------------------------------------------------
 echo ==================================================
-echo   mega_archive_service  ::  bootstrap ^& run
+echo   real_time_trading_signal  ::  bootstrap ^& run
 echo   Bind: http://%HOST%:%PORT%
 echo ==================================================
 echo.
@@ -105,22 +104,7 @@ if exist "%REQ_FILE%" (
 )
 
 :: ------------------------------------------------------------
-:: 6. Guarantee mega_sdk is importable (fixes previous bug)
-:: ------------------------------------------------------------
-python -c "import mega_sdk" >nul 2>&1
-if errorlevel 1 (
-    echo [!!] mega_sdk not importable - installing 'mega-sdk' ...
-    python -m pip install mega-sdk --quiet --disable-pip-version-check
-    python -c "import mega_sdk" >nul 2>&1
-    if errorlevel 1 (
-        echo [XX] mega_sdk STILL not importable after install. Aborting.
-        goto :fail
-    )
-)
-echo [OK] mega_sdk import OK.
-
-:: ------------------------------------------------------------
-:: 7. .env sanity check
+:: 6. .env sanity check
 :: ------------------------------------------------------------
 if not exist "%ENV_FILE%" (
     echo [!!] .env not found at %ENV_FILE% - app may fail on missing config.
@@ -129,7 +113,7 @@ if not exist "%ENV_FILE%" (
 )
 
 :: ------------------------------------------------------------
-:: 8. Launch uvicorn
+:: 7. Launch uvicorn
 :: ------------------------------------------------------------
 echo.
 echo ==================================================

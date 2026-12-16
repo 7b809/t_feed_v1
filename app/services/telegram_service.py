@@ -1,6 +1,6 @@
 # app/services/telegram_service.py
 """
-Telegram notifier for the mega_archive_service.
+Telegram notifier for the Real-Time Trading Signal application.
 
 Sends rich HTML messages to a Telegram chat for:
   * project startup / shutdown
@@ -214,70 +214,6 @@ class ProjectNotifier:
         parts.append(f"<pre>{details}</pre>")
         parts.append(f"🕒 <b>Time:</b> <code>{_ist_now()}</code>")
         self.telegram.send("\n".join(parts))
-
-    # ------------------------------------------------------------------
-    # Job 1 — archive refresh
-    # ------------------------------------------------------------------
-    def notify_refresh_started(self, *, trigger: str, job_id: str) -> None:
-        text = (
-            f"🔄 <b>Archive Refresh — STARTED</b>\n"
-            f"<b>{_esc(self.app_name)}</b>\n"
-            f"\n"
-            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\n"
-            f"🆔 <b>Job ID:</b> <code>{_esc(job_id)}</code>\n"
-            f"🕒 <b>Started:</b> <code>{_ist_now()}</code>"
-        )
-        self.telegram.send(text, silent=(trigger != "manual"))
-
-    def notify_refresh_success(
-        self,
-        *,
-        trigger: str,
-        job_id: str,
-        archive_filename: str,
-        archive_size_bytes: int,
-        extracted_file_count: int,
-        sha256: str,
-        duration_seconds: float,
-        destination: str,
-    ) -> None:
-        size_mb = archive_size_bytes / (1024 * 1024)
-        text = (
-            f"✅ <b>Archive Refresh — SUCCESS</b>\n"
-            f"<b>{_esc(self.app_name)}</b>\n"
-            f"\n"
-            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\n"
-            f"🆔 <b>Job ID:</b> <code>{_esc(job_id)}</code>\n"
-            f"📦 <b>Archive:</b> <code>{_esc(archive_filename)}</code>\n"
-            f"📏 <b>Size:</b> <code>{size_mb:.2f} MB</code>\n"
-            f"📂 <b>Extracted files:</b> <code>{extracted_file_count:,}</code>\n"
-            f"🔐 <b>SHA256:</b> <code>{_esc(sha256[:16])}…</code>\n"
-            f"⏱ <b>Duration:</b> <code>{duration_seconds:.2f}s</code>\n"
-            f"📁 <b>Destination:</b> <code>{_esc(destination)}</code>\n"
-            f"🕒 <b>Completed:</b> <code>{_ist_now()}</code>"
-        )
-        self.telegram.send(text)
-
-    def notify_refresh_failed(
-        self,
-        *,
-        trigger: str,
-        job_id: str,
-        duration_seconds: float,
-        error: str,
-    ) -> None:
-        text = (
-            f"❌ <b>Archive Refresh — FAILED</b>\n"
-            f"<b>{_esc(self.app_name)}</b>\n"
-            f"\n"
-            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\n"
-            f"🆔 <b>Job ID:</b> <code>{_esc(job_id)}</code>\n"
-            f"⏱ <b>Duration:</b> <code>{duration_seconds:.2f}s</code>\n"
-            f"💬 <b>Error:</b>\n"
-            f"<pre>{html.escape(error)[:800]}</pre>\n"
-            f"🕒 <b>Time:</b> <code>{_ist_now()}</code>"
-        )
-        self.telegram.send(text)
 
     # ------------------------------------------------------------------
     # Job 3 — Pivot levels (post-compute notifications)

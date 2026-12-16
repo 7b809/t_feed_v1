@@ -61,35 +61,6 @@ _BOT_TOKEN_RE = re.compile(r"\d{6,12}:[A-Za-z0-9_-]{25,}")
 _REDACTED = "<REDACTED>"
 
 # ---------------------------------------------------------------------------
-# Filter: MEGA SDK byte-progress → percentage
-# ---------------------------------------------------------------------------
-class MegaDownloadPercentFilter(logging.Filter):
-    """Rewrite ``N of M downloaded`` log lines into percentage form."""
-
-    _PATTERN = re.compile(r"(\d+)\s+of\s+(\d+)\s+downloaded", re.IGNORECASE)
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if not record.name.startswith("mega_sdk"):
-            return True
-        try:
-            message = record.getMessage()
-        except Exception:  # noqa: BLE001
-            return True
-        match = self._PATTERN.search(message)
-        if not match:
-            return True
-        current = int(match.group(1))
-        total = int(match.group(2))
-        percent = (current * 100.0 / total) if total else 0.0
-        record.msg = "MEGA download progress: %6.2f%% (%d/%d bytes)" % (
-            percent,
-            current,
-            total,
-        )
-        record.args = ()
-        return True
-
-# ---------------------------------------------------------------------------
 # Filter: redact Telegram bot tokens from record.msg
 # ---------------------------------------------------------------------------
 class SensitiveDataRedactionFilter(logging.Filter):
@@ -194,13 +165,11 @@ def configure_logging(
         fmt="%(asctime)s %(levelname)s %(name)s %(message)s"
     )
 
-    percent_filter = MegaDownloadPercentFilter()
     redaction_filter = SensitiveDataRedactionFilter()
 
     # Console — every record.
     stream_handler = logging.StreamHandler()
     stream_handler.setFormatter(formatter)
-    stream_handler.addFilter(percent_filter)
     stream_handler.addFilter(redaction_filter)
 
     # Combined project log — every root-propagating record, in handler order.
@@ -209,13 +178,11 @@ def configure_logging(
         logs_dir / "fastapp_project.log", encoding="utf-8"
     )
     combined_handler.setFormatter(formatter)
-    combined_handler.addFilter(percent_filter)
     combined_handler.addFilter(redaction_filter)
 
     # Per-module log files — every record, unthrottled.
     per_logger_handler = PerLoggerFileHandler(logs_dir)
     per_logger_handler.setFormatter(formatter)
-    per_logger_handler.addFilter(percent_filter)
     per_logger_handler.addFilter(redaction_filter)
 
     root = logging.getLogger()

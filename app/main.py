@@ -14,18 +14,17 @@ from fastapi.templating import Jinja2Templates
 
 from app.api.health import router as health_router
 from app.api.levels import router as levels_router
-from app.api.mega_archive import router as mega_router
+from app.api.instrument_master import router as instrument_master_router
 from app.api.supertrend import router as supertrend_router
 from app.api.xm_tradeedgepro import router as xm_tradeedgepro_router
 from app.config import PROJECT_ROOT, settings
 from app.logging_config import configure_logging
 from app.scheduler.scheduler_service import SchedulerService
-from app.services.cleanup_service import clean_directories
 from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore
 from app.services.levels_service import LevelsService
 from app.services.levels_state_store import LevelsStateStore
-from app.services.mega_archive_service import MegaArchiveService
+from app.services.upstox_instrument_master_service import UpstoxInstrumentMasterService
 from app.services.mongodb_service import MongoDocumentService
 from app.services.project_info_service import ProjectInfoService
 from app.services.supertrend_feed_service import SupertrendFeedService
@@ -53,57 +52,8 @@ async def lifespan(app: FastAPI):
     xm_tradeedgepro_service = None
     notifier = ProjectNotifier(settings)
     app.state.notifier = notifier
-
     try:
-        # ------------------------------------------------------------------
-        # 0. Cleanup BEFORE anything else.
-        # ------------------------------------------------------------------
-        try:
-            removed = clean_directories(settings, trigger="startup")
-            if removed:
-                logger.info("Startup cleanup removed %d path(s)", len(removed))
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Startup cleanup failed; continuing anyway")
-            await asyncio.to_thread(
-                notifier.notify_exception,
-                where="lifespan.cleanup",
-                exc=exc,
-            )
-
-        # ------------------------------------------------------------------
-        # 1. Ensure required directories exist (recreated after cleanup).
-        # ------------------------------------------------------------------
-        settings.download_dir.mkdir(parents=True, exist_ok=True)
-        settings.destination_dir.parent.mkdir(parents=True, exist_ok=True)
-
-        # ---------------- Job 1 services ----------------
-        mongo = MongoDocumentService(settings)
-        app.state.mongo_service = mongo
-        archive_service = MegaArchiveService(settings, mongo, notifier=notifier)
-        app.state.mega_archive_service = archive_service
-
-        # ---------------- Shared MongoDB writer (project_info) ----------------
-        project_info = ProjectInfoService(settings, mongo.client)
-        app.state.project_info_service = project_info
-
-        # ------------------------------------------------------------------
-        # 2. Startup refresh — SEQUENTIAL, must complete before remaining services bootstrap.
-        # ------------------------------------------------------------------
-        if settings.refresh_on_startup:
-            logger.info("Startup archive refresh running before remaining services bootstrap")
-            try:
-                await asyncio.to_thread(_startup_refresh, archive_service)
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("Startup refresh raised unexpectedly")
-                await asyncio.to_thread(
-                    notifier.notify_exception,
-                    where="lifespan.startup_refresh",
-                    exc=exc,
-                )
-
-        # ------------------------------------------------------------------
-        # 3. Shared Upstox client and retained market-data services.
-        # ------------------------------------------------------------------
+        # Preserve the last known-good instrument catalog across restarts.
         instruments = InstrumentStore(
             settings.instruments_file,
             search_enabled=settings.instrument_search_enabled,
@@ -113,96 +63,76 @@ async def lifespan(app: FastAPI):
             search_cache_ttl_seconds=settings.instrument_search_cache_ttl_seconds,
             search_negative_cache_ttl_seconds=settings.instrument_search_negative_cache_ttl_seconds,
         )
+        instrument_master_service = UpstoxInstrumentMasterService(settings, instruments, notifier=notifier)
+        app.state.instrument_master_service = instrument_master_service
+
+        # MongoDB is optional and is used only for Pivot Levels persistence.
+        project_info = None
+        if settings.mongo_url:
+            mongo = MongoDocumentService(settings)
+            app.state.mongo_service = mongo
+            project_info = ProjectInfoService(settings, mongo.client)
+            app.state.project_info_service = project_info
+        else:
+            logger.warning("MONGO_URL not configured; Pivot Levels DB persistence is disabled")
+
+        if settings.refresh_on_startup:
+            logger.info("Startup Upstox instrument-master refresh starting")
+            try:
+                await asyncio.to_thread(_startup_refresh, instrument_master_service)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Startup instrument-master refresh failed; retaining previous catalog")
+                await asyncio.to_thread(notifier.notify_exception,
+                    where="lifespan.instrument_master_startup_refresh", exc=exc)
+        app.state.instrument_store = instruments
+        logger.info("Instrument lookup ready count=%d directory=%s",
+                    instruments.count(), settings.instruments_file)
+
         upstox = UpstoxService(settings)
-
-        # -------- Pivot Levels --------
         levels_store = LevelsStateStore(settings)
-        levels_service = LevelsService(
-            settings,
-            upstox,
-            levels_store,
-            notifier=notifier,
-            project_info=project_info,
-        )
+        levels_service = LevelsService(settings, upstox, levels_store,
+                                       notifier=notifier, project_info=project_info)
         app.state.levels_service = levels_service
-
-        # Shared broadcaster for the retained live feeds.
         broadcaster = FeedBroadcaster()
         app.state.feed_broadcaster = broadcaster
 
-        # -------- Supertrend --------
         supertrend_store = SupertrendStateStore(settings)
         supertrend_service = SupertrendFeedService(
-            settings, broadcaster, instruments, upstox, supertrend_store
-        )
+            settings, broadcaster, instruments, upstox, supertrend_store)
         app.state.supertrend_feed_service = supertrend_service
-
-        # -------- XM-TradeEdgePro --------
         xm_tradeedgepro_service = XmTradeEdgeProFeedService(
-            settings, broadcaster, instruments, upstox
-        )
+            settings, broadcaster, instruments, upstox)
         app.state.xm_tradeedgepro_service = xm_tradeedgepro_service
         app.state.xm_tradeedgepro_advanced_service = XmTradeEdgeProAdvancedService(
-            settings, instruments
-        )
+            settings, instruments)
 
-        # ------------------------------------------------------------------
-        # 4. Supertrend bootstrap.
-        # ------------------------------------------------------------------
         try:
             await supertrend_service.bootstrap()
         except Exception as exc:  # noqa: BLE001
             logger.exception("Supertrend bootstrap failed; service will keep running")
-            await asyncio.to_thread(
-                notifier.notify_exception,
-                where="lifespan.supertrend_bootstrap",
-                exc=exc,
-            )
-
-        # ------------------------------------------------------------------
-        # 5. Pivot Levels bootstrap.
-        # ------------------------------------------------------------------
+            await asyncio.to_thread(notifier.notify_exception,
+                where="lifespan.supertrend_bootstrap", exc=exc)
         try:
             await levels_service.bootstrap()
         except Exception as exc:  # noqa: BLE001
             logger.exception("Levels bootstrap failed; service will keep running")
-            await asyncio.to_thread(
-                notifier.notify_exception,
-                where="lifespan.levels_bootstrap",
-                exc=exc,
-            )
+            await asyncio.to_thread(notifier.notify_exception,
+                where="lifespan.levels_bootstrap", exc=exc)
 
-        # ------------------------------------------------------------------
-        # 7. Scheduler last.
-        # ------------------------------------------------------------------
-        scheduler = SchedulerService(
-            settings,
-            archive_service,
-            levels_service,
-        )
+        scheduler = SchedulerService(settings, instrument_master_service, levels_service)
         scheduler.set_event_loop(asyncio.get_running_loop())
         app.state.scheduler_service = scheduler
         scheduler.start()
-
-        await asyncio.to_thread(
-            notifier.notify_startup,
-            host=settings.app_host,
-            port=settings.app_port,
+        await asyncio.to_thread(notifier.notify_startup,
+            host=settings.app_host, port=settings.app_port,
             scheduler_enabled=settings.scheduler_enabled,
-            refresh_on_startup=settings.refresh_on_startup,
-            pid=os.getpid(),
-        )
-
-        logger.info("Application startup complete: Pivot Levels, Supertrend and XM-TradeEdgePro initialized")
+            refresh_on_startup=settings.refresh_on_startup, pid=os.getpid())
+        logger.info("Application startup complete: Upstox instrument master, Pivot Levels, Supertrend and XM-TradeEdgePro initialized")
         yield
     except Exception as exc:
         logger.exception("Lifespan failed")
         try:
-            await asyncio.to_thread(
-                notifier.notify_exception,
-                where="lifespan",
-                exc=exc,
-            )
+            await asyncio.to_thread(notifier.notify_exception, where="lifespan", exc=exc)
         except Exception:  # noqa: BLE001
             pass
         raise
@@ -212,7 +142,6 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(notifier.notify_shutdown, reason="lifespan exit")
         except Exception:  # noqa: BLE001
             pass
-
         if supertrend_service is not None:
             await supertrend_service.shutdown()
         if xm_tradeedgepro_service is not None:
@@ -224,15 +153,13 @@ async def lifespan(app: FastAPI):
         notifier.close()
         logger.info("Application shutdown complete")
 
-def _startup_refresh(service: MegaArchiveService) -> None:
-    try:
-        service.refresh("startup")
-    except Exception:
-        logger.exception("Startup refresh failed")
+
+def _startup_refresh(service: UpstoxInstrumentMasterService) -> None:
+    service.refresh("startup")
 
 app = FastAPI(title=settings.app_name, version="1.6.0", lifespan=lifespan)
 app.include_router(health_router)
-app.include_router(mega_router)
+app.include_router(instrument_master_router)
 app.include_router(supertrend_router)
 app.include_router(xm_tradeedgepro_router)
 app.include_router(levels_router)
@@ -276,7 +203,7 @@ def info():
     return {
         "app": settings.app_name,
         "scope": (
-            "Job 1: MongoDB -> MEGA ZIP -> safe extraction | "
+            "Job 1: Upstox official gzip instrument master -> grouped JSON catalog | "
             "Pivot Levels: first-candle daily levels | "
             "Supertrend: multi-interval confirmed signals (today-only snapshots + live WebSockets) | "
             "XM-TradeEdgePro: confirmed signals (today-only snapshots + direct-instrument WebSockets)"

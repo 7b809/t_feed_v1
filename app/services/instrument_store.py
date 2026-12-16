@@ -1,6 +1,6 @@
 # app/services/instrument_store.py
 """
-Reads and (optionally) writes ``storage/mega/all_instruments.json``.
+Reads Upstox instrument records from the grouped ``data/instrument_keys`` tree.
 
 Expected file shape (JSON object keyed by ``instrument_key``):
 
@@ -64,7 +64,7 @@ class InstrumentStoreError(RuntimeError):
 
 
 class InstrumentStore:
-    """Thread-safe accessor for ``all_instruments.json``."""
+    """Thread-safe in-memory accessor for the grouped Upstox instrument master."""
 
     def __init__(
         self,
@@ -94,55 +94,63 @@ class InstrumentStore:
     # Read API
     # ------------------------------------------------------------------
     def reload(self) -> None:
-        """Re-read the on-disk file. Missing file → empty catalog + warning."""
+        """Load a legacy keyed JSON file or all grouped Upstox JSON files."""
         with self._lock:
             if not self.path.exists():
                 self._data = {}
-                logger.warning(
-                    "all_instruments.json not found at %s — starting with empty catalog",
-                    self.path,
-                )
+                logger.warning("Instrument catalog not found at %s — starting empty", self.path)
                 return
-
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                records: list[dict[str, Any]] = []
+                file_count = 1
+                if self.path.is_dir():
+                    files = sorted(p for p in self.path.rglob("*.json")
+                                   if p.is_file() and not p.name.startswith("_"))
+                    file_count = len(files)
+                    for file_path in files:
+                        raw = json.loads(file_path.read_text(encoding="utf-8"))
+                        if isinstance(raw, list):
+                            records.extend(item for item in raw if isinstance(item, dict))
+                        elif isinstance(raw, dict) and isinstance(raw.get("instruments"), list):
+                            records.extend(item for item in raw["instruments"] if isinstance(item, dict))
+                        elif isinstance(raw, dict):
+                            for key, value in raw.items():
+                                if isinstance(value, dict):
+                                    item = dict(value)
+                                    item.setdefault("instrument_key", key)
+                                    records.append(item)
+                else:
+                    raw = json.loads(self.path.read_text(encoding="utf-8"))
+                    if not isinstance(raw, dict):
+                        raise InstrumentStoreError(f"{self.path} must contain a keyed JSON object")
+                    for key, value in raw.items():
+                        if isinstance(value, dict):
+                            item = dict(value)
+                            item.setdefault("instrument_key", key)
+                            records.append(item)
             except (OSError, json.JSONDecodeError) as exc:
-                raise InstrumentStoreError(
-                    f"Failed to read {self.path}: {exc}"
-                ) from exc
-
-            if not isinstance(raw, dict):
-                raise InstrumentStoreError(
-                    f"{self.path} must contain a JSON object keyed by instrument_key"
-                )
-
+                raise InstrumentStoreError(f"Failed to read instrument catalog {self.path}: {exc}") from exc
             cleaned: dict[str, dict[str, Any]] = {}
             skipped = 0
-            for key, value in raw.items():
-                if not isinstance(key, str) or not key:
+            for source in records:
+                record = dict(source)
+                key = record.get("instrument_key")
+                if not isinstance(key, str) or not key.strip():
                     skipped += 1
                     continue
-                if not isinstance(value, dict):
-                    skipped += 1
-                    continue
-                record = dict(value)
-                inner = record.get("instrument_key")
-                if inner is not None and inner != key:
-                    logger.warning(
-                        "instrument_key mismatch for %s (inner=%r) — outer key wins",
-                        key,
-                        inner,
-                    )
                 record["instrument_key"] = key
+                record.setdefault("trading_symbol", record.get("tradingsymbol") or record.get("name"))
+                record.setdefault("underlying", record.get("underlying_symbol") or record.get("asset_symbol") or record.get("name"))
+                record.setdefault("strike_type", record.get("option_type") or record.get("instrument_type"))
+                if record.get("expiry") is not None and not isinstance(record.get("expiry"), str):
+                    record["expiry_timestamp"] = record.get("expiry")
+                    record["expiry"] = record.get("expiry_date")
                 cleaned[key] = record
-
+            if not cleaned and records:
+                raise InstrumentStoreError(f"Instrument catalog {self.path} contained no valid instrument_key records")
             self._data = cleaned
-            logger.info(
-                "Loaded %d instruments from %s (skipped=%d)",
-                len(self._data),
-                self.path,
-                skipped,
-            )
+            logger.info("Loaded %d instruments from %s (files=%d skipped=%d)",
+                        len(self._data), self.path, file_count, skipped)
 
     def get(self, instrument_key: str) -> dict[str, Any] | None:
         """
@@ -348,6 +356,8 @@ class InstrumentStore:
     def _write_atomic_locked(self) -> None:
         """Caller must already hold ``self._lock``."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.is_dir() or self.path.suffix.lower() != ".json":
+            raise InstrumentStoreError("Direct writes are disabled for grouped instrument directories; refresh the official instrument master")
         tmp = self.path.with_name(self.path.name + ".tmp")
         payload = json.dumps(self._data, indent=2, ensure_ascii=False)
         try:

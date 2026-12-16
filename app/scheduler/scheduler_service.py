@@ -1,7 +1,7 @@
 # app/scheduler/scheduler_service.py
 #
 # Schedules:
-#   * Job 1 (MEGA archive) : Mon-Fri at SCHEDULE_HOUR:SCHEDULE_MINUTE IST
+#   * Job 1 (Upstox instrument master) : Mon-Fri at SCHEDULE_HOUR:SCHEDULE_MINUTE IST
 #   * Pivot Levels       : Mon-Fri at LEVELS_COMPUTE_HOUR:LEVELS_COMPUTE_MINUTE IST
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from app.config import Settings
-from app.services.mega_archive_service import MegaArchiveService, RefreshConflict
+from app.services.upstox_instrument_master_service import UpstoxInstrumentMasterService, RefreshConflict, InstrumentMasterRefreshError
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ class SchedulerService:
     def __init__(
         self,
         config: Settings,
-        job_service: MegaArchiveService,
+        job_service: UpstoxInstrumentMasterService,
         levels_service=None,
     ):
         self.config = config
@@ -42,7 +42,7 @@ class SchedulerService:
         days = self.config.schedule_weekdays
         self.scheduler = BackgroundScheduler(timezone=self.config.schedule_timezone)
 
-        # Job 1 — MEGA archive refresh
+        # Job 1 — Upstox instrument-master refresh
         self.scheduler.add_job(
             self._run,
             trigger=CronTrigger(
@@ -51,7 +51,7 @@ class SchedulerService:
                 minute=self.config.schedule_minute,
                 timezone=self.config.schedule_timezone,
             ),
-            id="mega-archive-weekday-refresh",
+            id="upstox-instrument-master-weekday-refresh",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
@@ -78,7 +78,7 @@ class SchedulerService:
 
         self.scheduler.start()
         logger.info(
-            "Scheduler started weekdays=%s archive_time=%02d:%02d "
+            "Scheduler started weekdays=%s instrument_master_time=%02d:%02d "
             "levels_time=%02d:%02d timezone=%s",
             days,
             self.config.schedule_hour,
@@ -93,7 +93,9 @@ class SchedulerService:
         try:
             self.job_service.refresh("scheduled")
         except RefreshConflict:
-            logger.warning("Scheduled refresh skipped because another refresh is running")
+            logger.warning("Scheduled instrument-master refresh skipped because another refresh is running")
+        except InstrumentMasterRefreshError:
+            logger.exception("Scheduled Upstox instrument-master refresh failed")
         except Exception:
             logger.exception("Scheduled refresh failed")
 

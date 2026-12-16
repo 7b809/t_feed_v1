@@ -4,7 +4,6 @@ fastapi
 uvicorn
 pymongo
 python-dotenv
-mega-sdk
 APScheduler
 upstox-python-sdk
 websockets

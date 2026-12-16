@@ -99,7 +99,7 @@ INDEX_METADATA: dict[str, dict[str, Any]] = {
 @dataclass(frozen=True)
 class Settings:
     # ---------- App ----------
-    app_name: str = os.getenv("APP_NAME", "mega_archive_service")
+    app_name: str = os.getenv("APP_NAME", "real_time_trading_signal")
     app_env: str = os.getenv("APP_ENV", "development")
     app_host: str = os.getenv("APP_HOST", "0.0.0.0")
     app_port: int = _int("APP_PORT", 8000)
@@ -109,18 +109,15 @@ class Settings:
     mongo_url: str = os.getenv("MONGO_URL", "")
     mongo_database: str = os.getenv("MONGO_DATABASE", "UPSTOX_APP_V2")
     mongo_collection: str = os.getenv("MONGO_COLLECTION", "app_tokens")
-    mongo_document_id: str = os.getenv("MONGO_DOCUMENT_ID", "")
-    mongo_document_id_type: str = os.getenv("MONGO_DOCUMENT_ID_TYPE", "string")
-    mongo_query_json: str = os.getenv("MONGO_QUERY_JSON", '{"project":"candle-backup"}')
     mongo_timeout_ms: int = _int("MONGO_TIMEOUT_MS", 5000)
 
-    # ---------- Job 1: MEGA archive ----------
-    mega_destination_dir: Path = Path(os.getenv("MEGA_DESTINATION_DIR", "./storage/mega"))
-    mega_download_dir: Path = Path(os.getenv("MEGA_DOWNLOAD_DIR", "./storage/downloads"))
-    mega_archive_filename: str = os.getenv("MEGA_ARCHIVE_FILENAME", "data.zip")
-    max_archive_size_mb: int = _int("MAX_ARCHIVE_SIZE_MB", 2048)
-    max_extracted_size_mb: int = _int("MAX_EXTRACTED_SIZE_MB", 10240)
-    max_archive_files: int = _int("MAX_ARCHIVE_FILES", 100000)
+    # ---------- Upstox official instrument master ----------
+    instrument_master_url: str = os.getenv("INSTRUMENT_MASTER_URL", "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz").strip()
+    instrument_master_dir: Path = Path(os.getenv("INSTRUMENTS_DIR", "./data/instrument_keys"))
+    instrument_master_timeout_seconds: float = _float("INSTRUMENT_MASTER_TIMEOUT_SECONDS", 60.0)
+    instrument_master_max_download_mb: int = _int("INSTRUMENT_MASTER_MAX_DOWNLOAD_MB", 512)
+    instrument_master_max_expanded_mb: int = _int("INSTRUMENT_MASTER_MAX_EXPANDED_MB", 2048)
+    instrument_master_min_records: int = _int("INSTRUMENT_MASTER_MIN_RECORDS", 100)
     refresh_retries: int = _int("REFRESH_RETRIES", 3)
     retry_backoff_seconds: float = _float("RETRY_BACKOFF_SECONDS", 1.0)
 
@@ -133,11 +130,11 @@ class Settings:
     refresh_on_startup: bool = _bool("REFRESH_ON_STARTUP", True)
 
     # ---------- Cleanup ----------
-    cleanup_dirs: str = os.getenv("CLEANUP_DIRS", "storage")
+    cleanup_dirs: str = os.getenv("CLEANUP_DIRS", "")
 
     # ---------- Shared instrument catalog ----------
     instruments_catalog_file: Path = Path(
-        os.getenv("INSTRUMENTS_FILE", "./storage/mega/all_instruments.json")
+        os.getenv("INSTRUMENTS_DIR", "./data/instrument_keys")
     )
 
     # ---------- Missing-instrument metadata fallback ----------
@@ -212,15 +209,20 @@ class Settings:
             raise ValueError("APP_PORT must be between 1 and 65535")
         if not self.mongo_database or not self.mongo_collection:
             raise ValueError("MONGO_DATABASE and MONGO_COLLECTION are required")
-        if self.mongo_document_id and self.mongo_document_id_type not in {"string", "objectid", "int"}:
-            raise ValueError("MONGO_DOCUMENT_ID_TYPE must be string, objectid, or int")
-        try:
-            json.loads(self.mongo_query_json)
-        except json.JSONDecodeError as exc:
-            raise ValueError("MONGO_QUERY_JSON must be valid JSON") from exc
-        for name in ("max_archive_size_mb", "max_extracted_size_mb", "max_archive_files"):
-            if getattr(self, name) <= 0:
-                raise ValueError(f"{name.upper()} must be greater than zero")
+        if not self.instrument_master_url.startswith("https://"):
+            raise ValueError("INSTRUMENT_MASTER_URL must use HTTPS")
+        if self.instrument_master_timeout_seconds <= 0:
+            raise ValueError("INSTRUMENT_MASTER_TIMEOUT_SECONDS must be > 0")
+        if self.instrument_master_max_download_mb <= 0:
+            raise ValueError("INSTRUMENT_MASTER_MAX_DOWNLOAD_MB must be > 0")
+        if self.instrument_master_max_expanded_mb <= 0:
+            raise ValueError("INSTRUMENT_MASTER_MAX_EXPANDED_MB must be > 0")
+        if self.instrument_master_min_records < 1:
+            raise ValueError("INSTRUMENT_MASTER_MIN_RECORDS must be >= 1")
+        if self.refresh_retries < 1:
+            raise ValueError("REFRESH_RETRIES must be >= 1")
+        if self.retry_backoff_seconds < 0:
+            raise ValueError("RETRY_BACKOFF_SECONDS must be >= 0")
         if self.xm_tradeedgepro_max_batch_size < 1:
             raise ValueError("XM_TRADEEDGEPRO_MAX_BATCH_SIZE must be >= 1")
         if self.schedule_hour not in range(24) or self.schedule_minute not in range(60):
@@ -310,14 +312,6 @@ class Settings:
 
     # ---------- Path helpers ----------
     @property
-    def download_dir(self) -> Path:
-        return self._resolve(self.mega_download_dir)
-
-    @property
-    def destination_dir(self) -> Path:
-        return self._resolve(self.mega_destination_dir)
-
-    @property
     def instruments_file(self) -> Path:
         return self._resolve(self.instruments_catalog_file)
 
@@ -358,13 +352,5 @@ class Settings:
     @staticmethod
     def _resolve(path: Path) -> Path:
         return path.resolve() if path.is_absolute() else (PROJECT_ROOT / path).resolve()
-
-    @property
-    def archive_limit_bytes(self) -> int:
-        return self.max_archive_size_mb * 1024 * 1024
-
-    @property
-    def extracted_limit_bytes(self) -> int:
-        return self.max_extracted_size_mb * 1024 * 1024
 
 settings = Settings()
