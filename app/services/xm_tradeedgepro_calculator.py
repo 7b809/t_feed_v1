@@ -235,8 +235,8 @@ def session_volume_profile(
         volume = max(float(candle.volume or 0), 0.0)
         if not np.isfinite(low) or not np.isfinite(high) or not np.isfinite(volume):
             continue
-        first_bin = int(np.floor(min(low, high) / tick))
-        last_bin = int(np.floor(max(low, high) / tick))
+        first_bin = int(np.floor(min(low, high) / tick + 1e-9))
+        last_bin = int(np.floor(max(low, high) / tick + 1e-9))
         bins = range(first_bin, last_bin + 1)
         allocation = volume / max(last_bin - first_bin + 1, 1)
         for price_bin in bins:
