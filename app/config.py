@@ -132,10 +132,10 @@ class Settings:
     # ---------- Cleanup ----------
     cleanup_dirs: str = os.getenv("CLEANUP_DIRS", "")
 
-    # ---------- Indicator state persistence (separate from instrument master) ----------
-    state_storage_dir: Path = Path(
-        os.getenv("STATE_STORAGE_DIR", os.getenv("MEGA_DESTINATION_DIR", "./storage/mega"))
-    )
+    # ---------- Runtime state directories ----------
+    pivot_levels_dir: Path = Path(os.getenv("PIVOT_LEVELS_DIR", "./data/pivot_levels"))
+    supertrend_state_dir: Path = Path(os.getenv("SUPERTREND_STATE_DIR", "./data/supertrend"))
+    xm_tradeedgepro_state_dir: Path = Path(os.getenv("XM_TRADEEDGEPRO_STATE_DIR", "./data/xm_tradeedgepro"))
 
     # ---------- Shared instrument catalog ----------
     instruments_catalog_file: Path = Path(
@@ -317,9 +317,16 @@ class Settings:
 
     # ---------- Path helpers ----------
     @property
-    def destination_dir(self) -> Path:
-        """Root directory for Pivot Levels and Supertrend persisted JSON state."""
-        return self._resolve(self.state_storage_dir)
+    def pivot_levels_path(self) -> Path:
+        return self._resolve(self.pivot_levels_dir)
+
+    @property
+    def supertrend_state_path(self) -> Path:
+        return self._resolve(self.supertrend_state_dir)
+
+    @property
+    def xm_tradeedgepro_state_path(self) -> Path:
+        return self._resolve(self.xm_tradeedgepro_state_dir)
 
     @property
     def instruments_file(self) -> Path:
