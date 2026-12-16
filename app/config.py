@@ -133,7 +133,9 @@ class Settings:
     cleanup_dirs: str = os.getenv("CLEANUP_DIRS", "")
 
     # ---------- Indicator state persistence (separate from instrument master) ----------
-    state_storage_dir: Path = Path(os.getenv("STATE_STORAGE_DIR", "./storage/mega"))
+    state_storage_dir: Path = Path(
+        os.getenv("STATE_STORAGE_DIR", os.getenv("MEGA_DESTINATION_DIR", "./storage/mega"))
+    )
 
     # ---------- Shared instrument catalog ----------
     instruments_catalog_file: Path = Path(
