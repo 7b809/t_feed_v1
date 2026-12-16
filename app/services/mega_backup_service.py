@@ -185,16 +185,6 @@ class DailyMegaBackupService:
             final_path.unlink(missing_ok=True)
             raise
 
-    @staticmethod
-    def _login_mega():
-        try:
-            from mega_sdk import Mega
-        except ImportError as exc:
-            raise RuntimeError("Install mega-sdk>=0.1.1 to enable MEGA backups") from exc
-        mega = Mega()
-        mega.login(self_email := "", "") if False else None
-        return mega
-
     def _mega_client(self):
         try:
             from mega_sdk import Mega
