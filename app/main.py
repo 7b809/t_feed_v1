@@ -20,7 +20,8 @@ from app.api.xm_tradeedgepro import router as xm_tradeedgepro_router
 from app.config import PROJECT_ROOT, settings
 from app.logging_config import configure_logging
 from app.scheduler.scheduler_service import SchedulerService
-from app.services.cleanup_service import cleanup_configured_dirs\nfrom app.services.feed_broadcaster import FeedBroadcaster
+from app.services.cleanup_service import cleanup_configured_dirs
+from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore
 from app.services.levels_service import LevelsService
 from app.services.levels_state_store import LevelsStateStore
