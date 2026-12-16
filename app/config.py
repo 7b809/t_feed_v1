@@ -217,6 +217,18 @@ class Settings:
     xm_tradeedgepro_option_cli_cwd: str = os.getenv("XM_TRADEEDGEPRO_OPTION_CLI_CWD", "").strip()
     xm_tradeedgepro_option_cli_timeout_seconds: float = _float("XM_TRADEEDGEPRO_OPTION_CLI_TIMEOUT_SECONDS", 60.0)
 
+    # ---------- Daily MEGA data backup ----------
+    mega_backup_enabled: bool = _bool("MEGA_BACKUP_ENABLED", True)
+    mega_email: str = os.getenv("MEGA_EMAIL", "").strip()
+    mega_password: str = os.getenv("MEGA_PASSWORD", "")
+    mega_backup_folder: str = os.getenv("MEGA_BACKUP_FOLDER", "ema_project").strip().strip("/")
+    mega_backup_staging_dir: Path = Path(os.getenv("MEGA_BACKUP_STAGING_DIR", "./backups/mega"))
+    mega_backup_hour: int = _int("MEGA_BACKUP_HOUR", 16)
+    mega_backup_minute: int = _int("MEGA_BACKUP_MINUTE", 5)
+    mega_backup_weekdays: str = os.getenv("MEGA_BACKUP_WEEKDAYS", "mon-fri").strip()
+    mega_backup_retention: int = _int("MEGA_BACKUP_RETENTION", 10)
+    mega_backup_collection: str = os.getenv("MEGA_BACKUP_COLLECTION", "daily_data_backup_state").strip()
+
     # ---------- Logging ----------
     logs_dir: Path = Path(os.getenv("LOGS_DIR", "./logs"))
 
@@ -248,6 +260,16 @@ class Settings:
             raise ValueError("XM_TRADEEDGEPRO_MAX_BATCH_SIZE must be >= 1")
         if self.schedule_hour not in range(24) or self.schedule_minute not in range(60):
             raise ValueError("Invalid schedule hour/minute")
+        if self.mega_backup_hour not in range(24) or self.mega_backup_minute not in range(60):
+            raise ValueError("Invalid MEGA_BACKUP_HOUR/MINUTE")
+        if self.mega_backup_retention < 1:
+            raise ValueError("MEGA_BACKUP_RETENTION must be >= 1")
+        if not self.mega_backup_folder or not self.mega_backup_collection:
+            raise ValueError("MEGA_BACKUP_FOLDER and MEGA_BACKUP_COLLECTION must be non-empty")
+        if not self.mega_backup_weekdays:
+            raise ValueError("MEGA_BACKUP_WEEKDAYS must be non-empty")
+        if self.mega_backup_enabled and bool(self.mega_email) != bool(self.mega_password):
+            raise ValueError("MEGA_EMAIL and MEGA_PASSWORD must both be configured together")
         try:
             ZoneInfo(self.market_timezone)
         except Exception as exc:
