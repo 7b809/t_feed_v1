@@ -118,6 +118,17 @@ class SchedulerService:
             )
 
         self.scheduler.start()
+        if self.mega_backup_service is not None and self.config.mega_backup_enabled:
+            logger.info(
+                "MEGA backup scheduled weekdays=%s time=%02d:%02d timezone=%s "
+                "destination=%s retention=%d",
+                self.config.mega_backup_weekdays,
+                self.config.mega_backup_hour,
+                self.config.mega_backup_minute,
+                self.config.schedule_timezone,
+                self.config.mega_backup_folder,
+                self.config.mega_backup_retention,
+            )
         logger.info(
             "Scheduler started weekdays=%s instrument_master_time=%02d:%02d "
             "levels_time=%02d:%02d timezone=%s",
