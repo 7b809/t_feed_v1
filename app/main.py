@@ -247,6 +247,13 @@ async def lifespan(app: FastAPI):
                 scheduler.shutdown()
             except Exception:
                 logger.exception("Scheduler shutdown failed")
+        if mega_backup_service is not None:
+            try:
+                # Do not close Mongo/Telegram or clear data/ while a manual
+                # backup request is still reading the live runtime data tree.
+                await asyncio.to_thread(mega_backup_service.wait_for_idle)
+            except Exception:
+                logger.exception("Could not wait for MEGA backup to finish during shutdown")
         if mongo is not None:
             try:
                 mongo.close()
