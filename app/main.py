@@ -20,7 +20,7 @@ from app.api.xm_tradeedgepro import router as xm_tradeedgepro_router
 from app.config import PROJECT_ROOT, settings
 from app.logging_config import configure_logging
 from app.scheduler.scheduler_service import SchedulerService
-from app.services.cleanup_service import cleanup_configured_dirs
+from app.services.cleanup_service import clear_data_directory, cleanup_configured_dirs
 from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore
 from app.services.levels_service import LevelsService
@@ -49,6 +49,9 @@ template_engine = Jinja2Templates(directory=str(TEMPLATES_DIR))
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Application startup initialization started")
+    # Mandatory lifecycle invariant: runtime data/ starts empty on every launch.
+    # Fail startup rather than run against a partially-cleared state directory.
+    clear_data_directory(phase="startup")
     cleanup_configured_dirs(settings, phase="startup")
     mongo = None
     scheduler = None
@@ -189,6 +192,10 @@ async def lifespan(app: FastAPI):
             logger.exception("Notifier close failed during shutdown")
         finally:
             # Always attempt cleanup, even if a service failed to stop cleanly.
+            try:
+                clear_data_directory(phase="shutdown")
+            except Exception:
+                logger.exception("Mandatory runtime data cleanup failed during shutdown")
             cleanup_configured_dirs(settings, phase="shutdown")
             logger.info("Application shutdown complete")
 
