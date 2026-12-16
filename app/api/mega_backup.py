@@ -5,7 +5,7 @@ import hmac
 from datetime import date, datetime
 from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 
-from app.config import settings
+from app.config import PROJECT_ROOT, settings
 
 router = APIRouter(prefix="/api/v1/backups/mega", tags=["mega-backup"])
 
@@ -98,7 +98,4 @@ def run_mega_backup_now(
     return result
 
 
-# Kept as a module-level constant to make the status response independent of
-# the process working directory.
-from app.config import PROJECT_ROOT
 PROJECT_ROOT_DATA = PROJECT_ROOT / "data"
