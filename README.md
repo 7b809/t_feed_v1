@@ -133,3 +133,42 @@ refresh now share these rules. The instrument-master refresh intentionally
 remains pre-open because it updates the catalog, not live market data. NIFTY
 option-chain selection runs one minute after market open to allow the first
 completed one-minute reference candle to become available.
+
+
+## Daily MEGA data backup
+
+The optional MEGA backup job is integrated into the application scheduler. By
+default it runs Monday-Friday at 16:05 Asia/Kolkata and uploads a date-keyed
+archive such as `20261217_data.zip` into the MEGA account's `ema_project/`
+folder. Configure `MEGA_EMAIL` and `MEGA_PASSWORD` in the private server
+`.env`; never commit these credentials. The required client dependency is
+`mega-sdk>=0.1.1`.
+
+The archive includes eligible files under `data/` but excludes the complete
+`data/instrument_keys/` directory. The source directory is not deleted or
+modified by the backup job. ZIP integrity is checked before upload and a
+SHA-256 checksum is recorded. The remote upload is verified by a newly
+appearing MEGA file node with the expected name and size before retention is
+applied. The newest ten date-keyed archives are retained; old archive deletion
+is attempted only after successful upload verification. Local staging ZIPs
+are removed after processing. A process-local lock prevents overlapping
+scheduled/manual executions.
+
+Configure the feature with `MEGA_BACKUP_ENABLED`, `MEGA_BACKUP_FOLDER`,
+`MEGA_BACKUP_STAGING_DIR`, `MEGA_BACKUP_HOUR`,
+`MEGA_BACKUP_MINUTE`, `MEGA_BACKUP_WEEKDAYS`, and
+`MEGA_BACKUP_RETENTION`. The schedule timezone follows
+`SCHEDULE_TIMEZONE` (default `Asia/Kolkata`). Backup status records are
+stored in MongoDB collection `daily_data_backup_state` in the configured
+`MONGO_DATABASE`; MongoDB must be configured for persistent history.
+Telegram success/failure notifications use the existing Telegram settings.
+
+Endpoints:
+
+- `GET /api/v1/backups/mega/status` — effective configuration and next run.
+- `GET /api/v1/backups/mega/history?limit=30` — persisted MongoDB history.
+- `POST /api/v1/backups/mega/run` — trigger a manual backup; requires
+  `X-API-Key` when `API_KEY` is configured.
+
+If MEGA credentials are missing, the app still starts normally and the MEGA
+job is not registered. Set credentials and restart the app to enable it.
