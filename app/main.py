@@ -12,20 +12,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
-from app.api.ema import router as ema_router
 from app.api.health import router as health_router
 from app.api.levels import router as levels_router
 from app.api.mega_archive import router as mega_router
-from app.api.sr import router as sr_router
 from app.api.supertrend import router as supertrend_router
 from app.api.xm_tradeedgepro import router as xm_tradeedgepro_router
-from app.api.ws_catalog import router as ws_catalog_router
 from app.config import PROJECT_ROOT, settings
 from app.logging_config import configure_logging
 from app.scheduler.scheduler_service import SchedulerService
 from app.services.cleanup_service import clean_directories
-from app.services.ema_feed_service import EmaFeedService
-from app.services.ema_state_store import EmaStateStore
 from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore
 from app.services.levels_service import LevelsService
@@ -33,8 +28,6 @@ from app.services.levels_state_store import LevelsStateStore
 from app.services.mega_archive_service import MegaArchiveService
 from app.services.mongodb_service import MongoDocumentService
 from app.services.project_info_service import ProjectInfoService
-from app.services.sr_feed_service import SrFeedService
-from app.services.sr_state_store import SrStateStore
 from app.services.supertrend_feed_service import SupertrendFeedService
 from app.services.supertrend_state_store import SupertrendStateStore
 from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProFeedService
@@ -44,7 +37,6 @@ from app.services.upstox_client_service import UpstoxService
 
 configure_logging(
     settings.logs_path,
-    cycle_log_every=settings.ema_cycle_log_every,
 )
 logger = logging.getLogger(__name__)
 
@@ -53,11 +45,10 @@ template_engine = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logger.info("Application startup initialization started")
     mongo = None
     scheduler = None
-    ema_service = None
     levels_service = None
-    sr_service = None
     supertrend_service = None
     xm_tradeedgepro_service = None
     notifier = ProjectNotifier(settings)
@@ -84,7 +75,6 @@ async def lifespan(app: FastAPI):
         # ------------------------------------------------------------------
         settings.download_dir.mkdir(parents=True, exist_ok=True)
         settings.destination_dir.parent.mkdir(parents=True, exist_ok=True)
-        settings.ema_state_dir.mkdir(parents=True, exist_ok=True)
 
         # ---------------- Job 1 services ----------------
         mongo = MongoDocumentService(settings)
@@ -97,10 +87,10 @@ async def lifespan(app: FastAPI):
         app.state.project_info_service = project_info
 
         # ------------------------------------------------------------------
-        # 2. Startup refresh — SEQUENTIAL, must complete before EMA/SR bootstrap.
+        # 2. Startup refresh — SEQUENTIAL, must complete before remaining services bootstrap.
         # ------------------------------------------------------------------
         if settings.refresh_on_startup:
-            logger.info("Startup refresh running (blocking) before EMA/SR bootstrap")
+            logger.info("Startup archive refresh running before remaining services bootstrap")
             try:
                 await asyncio.to_thread(_startup_refresh, archive_service)
             except Exception as exc:  # noqa: BLE001
@@ -112,7 +102,7 @@ async def lifespan(app: FastAPI):
                 )
 
         # ------------------------------------------------------------------
-        # 3. Shared Upstox client + Job 2 (EMA) + Job 3 (Levels) + Job 4 (SR).
+        # 3. Shared Upstox client and retained market-data services.
         # ------------------------------------------------------------------
         instruments = InstrumentStore(
             settings.instruments_file,
@@ -125,21 +115,7 @@ async def lifespan(app: FastAPI):
         )
         upstox = UpstoxService(settings)
 
-        # -------- Job 2 (EMA) --------
-        state_store = EmaStateStore(settings)
-        broadcaster = FeedBroadcaster()
-        ema_service = EmaFeedService(
-            settings,
-            broadcaster,
-            instruments,
-            upstox,
-            state_store,
-            notifier=notifier,
-        )
-        app.state.ema_feed_service = ema_service
-        app.state.feed_broadcaster = broadcaster
-
-        # -------- Job 3 (Levels) --------
+        # -------- Pivot Levels --------
         levels_store = LevelsStateStore(settings)
         levels_service = LevelsService(
             settings,
@@ -150,26 +126,18 @@ async def lifespan(app: FastAPI):
         )
         app.state.levels_service = levels_service
 
-        # -------- Job 4 (SR) --------
-        sr_store = SrStateStore(settings)
-        sr_service = SrFeedService(
-            settings,
-            broadcaster,
-            instruments,
-            upstox,
-            sr_store,
-            notifier=notifier,
-        )
-        app.state.sr_feed_service = sr_service
+        # Shared broadcaster for the retained live feeds.
+        broadcaster = FeedBroadcaster()
+        app.state.feed_broadcaster = broadcaster
 
-        # -------- Job 5 (Supertrend) --------
+        # -------- Supertrend --------
         supertrend_store = SupertrendStateStore(settings)
         supertrend_service = SupertrendFeedService(
             settings, broadcaster, instruments, upstox, supertrend_store
         )
         app.state.supertrend_feed_service = supertrend_service
 
-        # -------- Job 6 (XM-TradeEdgePro) --------
+        # -------- XM-TradeEdgePro --------
         xm_tradeedgepro_service = XmTradeEdgeProFeedService(
             settings, broadcaster, instruments, upstox
         )
@@ -179,33 +147,7 @@ async def lifespan(app: FastAPI):
         )
 
         # ------------------------------------------------------------------
-        # 4. EMA bootstrap.
-        # ------------------------------------------------------------------
-        try:
-            await ema_service.bootstrap()
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("EMA bootstrap failed; service will keep running")
-            await asyncio.to_thread(
-                notifier.notify_exception,
-                where="lifespan.ema_bootstrap",
-                exc=exc,
-            )
-
-        # ------------------------------------------------------------------
-        # 5. SR bootstrap (independent of EMA; shares Upstox + broadcaster).
-        # ------------------------------------------------------------------
-        try:
-            await sr_service.bootstrap()
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("SR bootstrap failed; service will keep running")
-            await asyncio.to_thread(
-                notifier.notify_exception,
-                where="lifespan.sr_bootstrap",
-                exc=exc,
-            )
-
-        # ------------------------------------------------------------------
-        # 5A. Supertrend bootstrap.
+        # 4. Supertrend bootstrap.
         # ------------------------------------------------------------------
         try:
             await supertrend_service.bootstrap()
@@ -218,7 +160,7 @@ async def lifespan(app: FastAPI):
             )
 
         # ------------------------------------------------------------------
-        # 6. Levels bootstrap.
+        # 5. Pivot Levels bootstrap.
         # ------------------------------------------------------------------
         try:
             await levels_service.bootstrap()
@@ -236,7 +178,6 @@ async def lifespan(app: FastAPI):
         scheduler = SchedulerService(
             settings,
             archive_service,
-            ema_service,
             levels_service,
         )
         scheduler.set_event_loop(asyncio.get_running_loop())
@@ -249,10 +190,10 @@ async def lifespan(app: FastAPI):
             port=settings.app_port,
             scheduler_enabled=settings.scheduler_enabled,
             refresh_on_startup=settings.refresh_on_startup,
-            ema_instruments=settings.index_instrument_keys,
             pid=os.getpid(),
         )
 
+        logger.info("Application startup complete: Pivot Levels, Supertrend and XM-TradeEdgePro initialized")
         yield
     except Exception as exc:
         logger.exception("Lifespan failed")
@@ -266,6 +207,7 @@ async def lifespan(app: FastAPI):
             pass
         raise
     finally:
+        logger.info("Application shutdown initiated")
         try:
             await asyncio.to_thread(notifier.notify_shutdown, reason="lifespan exit")
         except Exception:  # noqa: BLE001
@@ -275,15 +217,12 @@ async def lifespan(app: FastAPI):
             await supertrend_service.shutdown()
         if xm_tradeedgepro_service is not None:
             await xm_tradeedgepro_service.shutdown()
-        if sr_service is not None:
-            await sr_service.shutdown()
-        if ema_service is not None:
-            await ema_service.shutdown()
         if scheduler is not None:
             scheduler.shutdown()
         if mongo is not None:
             mongo.close()
         notifier.close()
+        logger.info("Application shutdown complete")
 
 def _startup_refresh(service: MegaArchiveService) -> None:
     try:
@@ -294,12 +233,9 @@ def _startup_refresh(service: MegaArchiveService) -> None:
 app = FastAPI(title=settings.app_name, version="1.6.0", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(mega_router)
-app.include_router(ema_router)
-app.include_router(sr_router)
 app.include_router(supertrend_router)
 app.include_router(xm_tradeedgepro_router)
 app.include_router(levels_router)
-app.include_router(ws_catalog_router)
 
 @app.get("/", include_in_schema=False)
 def dashboard():
@@ -341,28 +277,20 @@ def info():
         "app": settings.app_name,
         "scope": (
             "Job 1: MongoDB -> MEGA ZIP -> safe extraction | "
-            "Job 2: EMA crosses live feed | "
-            "Job 3: First-candle pivot levels | "
-            "Job 4: Live SR levels (per-instrument, per-config) | "
-            "Job 5: Multi-interval confirmed Supertrend signals (today-only snapshots + live WebSockets) | "
-            "Job 6: XM-TradeEdgePro confirmed signals (today-only snapshots + direct-instrument WebSockets)"
+            "Pivot Levels: first-candle daily levels | "
+            "Supertrend: multi-interval confirmed signals (today-only snapshots + live WebSockets) | "
+            "XM-TradeEdgePro: confirmed signals (today-only snapshots + direct-instrument WebSockets)"
         ),
         "docs": "/docs",
         "health": "/health",
         "dashboard": "/",
         "xm_tradeedgepro_dashboard": "/xm-tradeedgepro",
-        "ema_status": "/api/v1/ema/status",
-        "ema_channels": "/api/v1/ema/channels",
-        "sr_status": "/api/v1/sr/status",
         "supertrend_status": "/api/v1/supertrend/status",
         "supertrend_ws": "/ws/supertrend/{instrument_key}",
         "xm_tradeedgepro_status": "/api/v1/xm-tradeedgepro/status",
         "xm_tradeedgepro_latest_batch": "/api/v1/xm-tradeedgepro/latest/batch",
         "xm_tradeedgepro_ws": "/ws/xm-tradeedgepro/{instrument_key}",
         "xm_tradeedgepro_multi_ws": "/ws/xm-tradeedgepro/multi",
-        "sr_configs": "/api/v1/sr/configs",
-        "ws_catalog": "/api/v1/ws/catalog",
-        "ws_catalog_lookup": "/api/v1/ws/catalog/{instrument_key}",
         "levels_all": "/api/v1/levels",
         "levels_db": "/api/v1/levels/db",
         "levels_refresh": "/api/v1/levels/refresh",

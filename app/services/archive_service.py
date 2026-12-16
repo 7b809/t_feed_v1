@@ -6,9 +6,7 @@
 #   * all_instruments.json : the archive's version wins when present;
 #                            the on-disk copy is preserved ONLY if the
 #                            archive does not include one (fallback).
-#   * _ema_state/          : ALWAYS preserved (pure runtime state produced
-#                            by Job 2 that must survive refreshes).
-#
+# #
 # Windows swap strategy
 # ---------------------
 # os.replace() on Windows refuses to replace an existing DIRECTORY with a
@@ -18,9 +16,7 @@
 # inside destination). Each rename is retried with linear backoff before
 # being treated as a real failure.
 #
-# The startup race (EMA live loop writing _ema_state/ while archive
-# refresh swaps the tree) is handled at the caller (app/main.py) by
-# running refresh to completion BEFORE the EMA service is constructed.
+# Startup archive refresh completes before the retained market-data services are bootstrapped.
 
 from __future__ import annotations
 
@@ -37,8 +33,6 @@ from app.config import Settings
 
 logger = logging.getLogger(__name__)
 
-# Directories that ALWAYS survive a refresh (pure runtime state).
-ALWAYS_PRESERVE_DIRS = ("_ema_state",)
 # Files that survive a refresh only if the archive does not provide a new one.
 FALLBACK_PRESERVE_FILES = ("all_instruments.json",)
 
@@ -124,8 +118,8 @@ class ArchiveService:
                             output.write(chunk)
                     file_count += 1
 
-            # ---- Preserve Job 2 runtime artefacts across replacement ----
-            self._preserve_runtime_state(destination, stage)
+            # ---- Preserve instrument catalog fallback across replacement ----
+            self._preserve_archive_fallbacks(destination, stage)
 
             # ---- Swap stage → destination, with retry + recovery ----
             self._swap_into_place(stage, destination, backup)
@@ -231,35 +225,12 @@ class ArchiveService:
 
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _preserve_runtime_state(destination: Path, stage: Path) -> None:
+    def _preserve_archive_fallbacks(destination: Path, stage: Path) -> None:
         """
-        Copy Job-2 artefacts from the previous tree into the staged tree.
-
-        * ``_ema_state/``            — always preserved.
-        * ``all_instruments.json``   — preserved ONLY if the archive does not
-                                       provide its own copy. This lets a fresh
-                                       archive update the catalog when it
-                                       ships new instruments, while still
-                                       keeping the on-disk copy as fallback
-                                       on cold installs where the archive
-                                       omits the file.
+        Preserve the previous instrument catalog only when the archive omits it.
         """
         if not destination.exists():
             return
-
-        for rel in ALWAYS_PRESERVE_DIRS:
-            src = destination / rel
-            if not src.exists():
-                continue
-            dst = stage / rel
-            try:
-                if src.is_dir():
-                    shutil.copytree(src, dst, dirs_exist_ok=True)
-                else:
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, dst)
-            except OSError:
-                logger.warning("Failed to preserve runtime path %s", rel)
 
         for rel in FALLBACK_PRESERVE_FILES:
             src = destination / rel

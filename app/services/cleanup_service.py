@@ -16,9 +16,8 @@ Called from three places:
        Wipes BEFORE the manual hard-refresh download / extraction begins.
 
 Startup does *not* clean again inside ``refresh("startup")`` because the
-lifespan already did it. Cleaning twice would race against the EMA
-bootstrap, which writes ``all_instruments.json`` and ``_ema_state/``
-into the same tree during the same window.
+lifespan already did it. Cleaning twice would race against the startup archive refresh, which writes
+``all_instruments.json`` into the same tree during the same window.
 
 Safety
 ------

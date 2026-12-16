@@ -6,8 +6,7 @@
 #   options:<underlying>:<strike><type>       (e.g. options:nifty:21000CE)
 #   instrument:<instrument_key>               (raw key, e.g. NSE_FO|54321)
 #
-# The dashboard at templates/index.html uses ``channel_counts()`` to show
-# how many WebSocket clients are attached per channel.
+# Retained live services use ``channel_counts()`` for operational status.
 
 from __future__ import annotations
 

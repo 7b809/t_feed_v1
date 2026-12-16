@@ -5,8 +5,6 @@ Telegram notifier for the mega_archive_service.
 Sends rich HTML messages to a Telegram chat for:
   * project startup / shutdown
   * startup / scheduled / manual refresh lifecycle
-  * EMA feed bootstrap and live-loop lifecycle
-  * SR (support/resistance) feed bootstrap and live-loop lifecycle
   * pivot-levels success / failure
   * unhandled exceptions
 
@@ -168,12 +166,10 @@ class ProjectNotifier:
         port: int,
         scheduler_enabled: bool,
         refresh_on_startup: bool,
-        ema_instruments: list[str],
         pid: int | None = None,
     ) -> None:
         scheduler = "✅ enabled" if scheduler_enabled else "⛔ disabled"
         refresh = "✅ enabled" if refresh_on_startup else "⛔ disabled"
-        instruments = ", ".join(ema_instruments) or "—"
         text = (
             f"🚀 <b>Project Startup</b>\n"
             f"<b>{_esc(self.app_name)}</b>\n"
@@ -183,8 +179,6 @@ class ProjectNotifier:
             f"🧩 <b>PID:</b> <code>{_esc(pid)}</code>\n"
             f"⏰ <b>Scheduler:</b> {scheduler}\n"
             f"🔄 <b>Startup refresh:</b> {refresh}\n"
-            f"📊 <b>EMA instruments:</b>\n"
-            f"<code>{_esc(instruments)}</code>\n"
             f"🕒 <b>Started:</b> <code>{_ist_now()}</code>"
         )
         self.telegram.send(text)
@@ -281,48 +275,6 @@ class ProjectNotifier:
             f"⏱ <b>Duration:</b> <code>{duration_seconds:.2f}s</code>\n"
             f"💬 <b>Error:</b>\n"
             f"<pre>{html.escape(error)[:800]}</pre>\n"
-            f"🕒 <b>Time:</b> <code>{_ist_now()}</code>"
-        )
-        self.telegram.send(text)
-
-    # ------------------------------------------------------------------
-    # Job 2 — EMA feed
-    # ------------------------------------------------------------------
-    def notify_ema_bootstrap(
-        self,
-        *,
-        subscribed_keys: list[str],
-        post_market_open: bool,
-    ) -> None:
-        shown = subscribed_keys[:15]
-        extra = max(0, len(subscribed_keys) - len(shown))
-        keys_text = (
-            "\n".join(f"• <code>{_esc(k)}</code>" for k in shown) or "• —"
-        )
-        if extra > 0:
-            keys_text += f"\n<i>… and {extra} more</i>"
-        mode = (
-            "🌞 post-09:15 warm-up"
-            if post_market_open
-            else "🌙 pre-market (cached state)"
-        )
-        text = (
-            f"📡 <b>EMA Feed Bootstrap — COMPLETE</b>\n"
-            f"<b>{_esc(self.app_name)}</b>\n"
-            f"\n"
-            f"📊 <b>Subscribed:</b> <code>{len(subscribed_keys)}</code> instrument(s)\n"
-            f"{keys_text}\n"
-            f"🧠 <b>Mode:</b> {mode}\n"
-            f"🕒 <b>Time:</b> <code>{_ist_now()}</code>"
-        )
-        self.telegram.send(text)
-
-    def notify_ema_live_started(self, *, poll_seconds: int) -> None:
-        text = (
-            f"🟢 <b>EMA Live Loop — STARTED</b>\n"
-            f"<b>{_esc(self.app_name)}</b>\n"
-            f"\n"
-            f"⏱ <b>Poll interval:</b> <code>{poll_seconds}s</code>\n"
             f"🕒 <b>Time:</b> <code>{_ist_now()}</code>"
         )
         self.telegram.send(text)

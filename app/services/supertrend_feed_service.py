@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.config import INDEX_METADATA, Settings
-from app.services.ema_calculator import parse_ts
+from app.utils.time_utils import parse_ts
 from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore, InstrumentStoreError
 from app.services.supertrend_calculator import calculate_supertrend, signal_identity

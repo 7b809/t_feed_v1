@@ -135,23 +135,9 @@ class Settings:
     # ---------- Cleanup ----------
     cleanup_dirs: str = os.getenv("CLEANUP_DIRS", "storage")
 
-    # ---------- Job 2: EMA crosses ----------
-    ema_fast_period: int = _int("EMA_FAST_PERIOD", 9)
-    ema_slow_period: int = _int("EMA_SLOW_PERIOD", 21)
-    ema_candle_count: int = _int("EMA_CANDLE_COUNT", 3000)
-    ema_history_days: int = _int("EMA_HISTORY_DAYS", 10)
-    ema_max_workers: int = _int("EMA_MAX_WORKERS", 5)
-    ema_poll_seconds: int = _int("EMA_POLL_SECONDS", 60)
-    ema_heartbeat_cycles: int = _int("EMA_HEARTBEAT_CYCLES", 1)
-    ema_cycle_log_every: int = _int("EMA_CYCLE_LOG_EVERY", 100)
-    ema_fetch_timeout_seconds: float = _float("EMA_FETCH_TIMEOUT_SECONDS", 30.0)
-
-    ema_index_instruments: str = os.getenv(
-        "EMA_INDEX_INSTRUMENTS",
-        "NSE_INDEX|Nifty 50,NSE_INDEX|Nifty Bank,NSE_INDEX|NIFTY MID SELECT,BSE_INDEX|SENSEX",
-    )
-    ema_instruments_file: Path = Path(
-        os.getenv("EMA_INSTRUMENTS_FILE", "./storage/mega/all_instruments.json")
+    # ---------- Shared instrument catalog ----------
+    instruments_catalog_file: Path = Path(
+        os.getenv("INSTRUMENTS_FILE", "./storage/mega/all_instruments.json")
     )
 
     # ---------- Missing-instrument metadata fallback ----------
@@ -163,20 +149,6 @@ class Settings:
     instrument_search_negative_cache_ttl_seconds: int = _int(
         "INSTRUMENT_SEARCH_NEGATIVE_CACHE_TTL_SECONDS", 60
     )
-
-    # ---------- Job 4: SR levels (NEW) ----------
-    sr_enabled: bool = _bool("SR_ENABLED", True)
-    # Comma-separated list of "<lookback>/<strength>" configs.
-    # Canonical defaults: 15/3, 15/15, 15/30.
-    sr_default_configs: str = os.getenv("SR_DEFAULT_CONFIGS", "15/3,15/15,15/30")
-    sr_poll_seconds: int = _int("SR_POLL_SECONDS", 60)
-    sr_heartbeat_cycles: int = _int("SR_HEARTBEAT_CYCLES", 1)
-    sr_history_days: int = _int("SR_HISTORY_DAYS", 10)
-    sr_history_bars: int = _int("SR_HISTORY_BARS", 1000)
-    sr_max_workers: int = _int("SR_MAX_WORKERS", 3)
-    sr_fetch_timeout_seconds: float = _float("SR_FETCH_TIMEOUT_SECONDS", 30.0)
-    sr_max_levels_per_side: int = _int("SR_MAX_LEVELS_PER_SIDE", 5)
-    sr_cycle_log_every: int = _int("SR_CYCLE_LOG_EVERY", 100)
 
     # ---------- Job 5: Supertrend ----------
     supertrend_enabled: bool = _bool("SUPERTREND_ENABLED", True)
@@ -190,7 +162,8 @@ class Settings:
     supertrend_max_workers: int = _int("SUPERTREND_MAX_WORKERS", 3)
     supertrend_fetch_timeout_seconds: float = _float("SUPERTREND_FETCH_TIMEOUT_SECONDS", 30.0)
 
-    # ---------- Job 3: Pivot levels ----------
+    # ---------- Pivot levels ----------
+    levels_fetch_timeout_seconds: float = _float("LEVELS_FETCH_TIMEOUT_SECONDS", 30.0)
     levels_enabled: bool = _bool("LEVELS_ENABLED", True)
     levels_compute_hour: int = _int("LEVELS_COMPUTE_HOUR", 9)
     levels_compute_minute: int = _int("LEVELS_COMPUTE_MINUTE", 17)
@@ -252,18 +225,6 @@ class Settings:
             raise ValueError("XM_TRADEEDGEPRO_MAX_BATCH_SIZE must be >= 1")
         if self.schedule_hour not in range(24) or self.schedule_minute not in range(60):
             raise ValueError("Invalid schedule hour/minute")
-        if self.ema_fast_period <= 1 or self.ema_slow_period <= self.ema_fast_period:
-            raise ValueError("EMA periods must satisfy 1 < fast < slow")
-        if self.ema_max_workers < 1:
-            raise ValueError("EMA_MAX_WORKERS must be >= 1")
-        if self.ema_poll_seconds < 5:
-            raise ValueError("EMA_POLL_SECONDS must be >= 5")
-        if self.ema_heartbeat_cycles < 0:
-            raise ValueError("EMA_HEARTBEAT_CYCLES must be >= 0 (0 disables)")
-        if self.ema_cycle_log_every < 1:
-            raise ValueError("EMA_CYCLE_LOG_EVERY must be >= 1")
-        if self.ema_fetch_timeout_seconds <= 0:
-            raise ValueError("EMA_FETCH_TIMEOUT_SECONDS must be > 0")
         if self.instrument_search_timeout_seconds <= 0:
             raise ValueError("INSTRUMENT_SEARCH_TIMEOUT_SECONDS must be > 0")
         if self.instrument_search_cache_ttl_seconds < 1:
@@ -277,22 +238,6 @@ class Settings:
                 "INSTRUMENT_SEARCH_ENABLED=true requires both "
                 "INSTRUMENT_SEARCH_API_URL and INSTRUMENT_SEARCH_API_KEY"
             )
-
-        # Job 4 (SR)
-        if self.sr_poll_seconds < 5:
-            raise ValueError("SR_POLL_SECONDS must be >= 5")
-        if self.sr_heartbeat_cycles < 0:
-            raise ValueError("SR_HEARTBEAT_CYCLES must be >= 0 (0 disables)")
-        if self.sr_max_workers < 1:
-            raise ValueError("SR_MAX_WORKERS must be >= 1")
-        if self.sr_fetch_timeout_seconds <= 0:
-            raise ValueError("SR_FETCH_TIMEOUT_SECONDS must be > 0")
-        if self.sr_max_levels_per_side < 1:
-            raise ValueError("SR_MAX_LEVELS_PER_SIDE must be >= 1")
-        if self.sr_history_bars < 50:
-            raise ValueError("SR_HISTORY_BARS must be >= 50")
-        if self.sr_cycle_log_every < 1:
-            raise ValueError("SR_CYCLE_LOG_EVERY must be >= 1")
 
         # Job 5 (Supertrend)
         if self.supertrend_period < 1:
@@ -318,17 +263,6 @@ class Settings:
             raise ValueError("SUPERTREND_MAX_WORKERS must be >= 1")
         if self.supertrend_fetch_timeout_seconds <= 0:
             raise ValueError("SUPERTREND_FETCH_TIMEOUT_SECONDS must be > 0")
-        for raw in self.sr_default_configs_list:
-            try:
-                parts = raw.split("/")
-                if len(parts) != 2:
-                    raise ValueError
-                int(parts[0]); int(parts[1])
-            except (ValueError, TypeError) as exc:
-                raise ValueError(
-                    f"SR_DEFAULT_CONFIGS entry {raw!r} must be '<lookback>/<strength>'"
-                ) from exc
-
         # Job 6 (XM-TradeEdgePro)
         if self.xm_tradeedgepro_warmup_days < 1:
             raise ValueError("XM_TRADEEDGEPRO_WARMUP_DAYS must be >= 1")
@@ -360,6 +294,8 @@ class Settings:
             and 0 <= self.levels_first_candle_minute < 60
         ):
             raise ValueError("Invalid LEVELS_FIRST_CANDLE_HOUR/MINUTE")
+        if self.levels_fetch_timeout_seconds <= 0:
+            raise ValueError("LEVELS_FETCH_TIMEOUT_SECONDS must be > 0")
         if self.levels_first_candle_window_minutes < 1:
             raise ValueError("LEVELS_FIRST_CANDLE_WINDOW_MINUTES must be >= 1")
 
@@ -383,23 +319,11 @@ class Settings:
 
     @property
     def instruments_file(self) -> Path:
-        return self._resolve(self.ema_instruments_file)
-
-    @property
-    def ema_state_dir(self) -> Path:
-        return self.destination_dir / "_ema_state"
+        return self._resolve(self.instruments_catalog_file)
 
     @property
     def logs_path(self) -> Path:
         return self._resolve(self.logs_dir)
-
-    @property
-    def index_instrument_keys(self) -> list[str]:
-        return [k.strip() for k in self.ema_index_instruments.split(",") if k.strip()]
-
-    @property
-    def sr_default_configs_list(self) -> list[str]:
-        return [c.strip() for c in (self.sr_default_configs or "").split(",") if c.strip()]
 
     @property
     def supertrend_intervals_list(self) -> list[str]:

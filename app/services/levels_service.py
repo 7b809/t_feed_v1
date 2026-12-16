@@ -1,6 +1,6 @@
 # app/services/levels_service.py
 #
-# Job 3 orchestrator.
+# Pivot Levels orchestrator.
 #
 # Responsibilities
 # ----------------
@@ -34,7 +34,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Any, TYPE_CHECKING
 
 from app.config import INDEX_METADATA, Settings
-from app.services.ema_calculator import parse_ts
+from app.utils.time_utils import parse_ts
 from app.services.levels_calculator import (
     LevelsCalculationError,
     calculate_levels,
@@ -236,7 +236,10 @@ class LevelsService:
         results: dict[str, Any] = {}
         for (key, _meta), outcome in zip(indexes, raw):
             if isinstance(outcome, BaseException):
-                logger.warning("Levels compute failed for %s: %s", key, outcome)
+                logger.error(
+                    "Pivot Levels processing failed instrument=%s error=%s", key, outcome,
+                    exc_info=(type(outcome), outcome, outcome.__traceback__),
+                )
                 results[key] = {
                     "status": "error",
                     "error": str(outcome)[:300] or type(outcome).__name__,
@@ -379,12 +382,12 @@ class LevelsService:
         try:
             candles = await asyncio.wait_for(
                 asyncio.to_thread(self.upstox.intraday_1m, key),
-                timeout=self.config.ema_fetch_timeout_seconds,
+                timeout=self.config.levels_fetch_timeout_seconds,
             )
         except asyncio.TimeoutError as exc:
             raise LevelsError(
                 f"intraday fetch timed out for {key} "
-                f"after {self.config.ema_fetch_timeout_seconds}s"
+                f"after {self.config.levels_fetch_timeout_seconds}s"
             ) from exc
         except UpstoxError as exc:
             raise LevelsError(f"intraday fetch failed for {key}: {exc}") from exc
