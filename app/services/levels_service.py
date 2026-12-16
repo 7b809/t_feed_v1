@@ -34,7 +34,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Any, TYPE_CHECKING
 
 from app.config import INDEX_METADATA, Settings
-from app.utils.time_utils import parse_ts
+from app.utils.time_utils import market_session, parse_ts
 from app.services.levels_calculator import (
     LevelsCalculationError,
     calculate_levels,
