@@ -132,6 +132,9 @@ class Settings:
     # ---------- Cleanup ----------
     cleanup_dirs: str = os.getenv("CLEANUP_DIRS", "")
 
+    # ---------- Indicator state persistence (separate from instrument master) ----------
+    state_storage_dir: Path = Path(os.getenv("STATE_STORAGE_DIR", "./storage/mega"))
+
     # ---------- Shared instrument catalog ----------
     instruments_catalog_file: Path = Path(
         os.getenv("INSTRUMENTS_DIR", "./data/instrument_keys")
@@ -311,6 +314,11 @@ class Settings:
             raise ValueError("LEVELS_PROJECT_INFO_DOCUMENT_ID must be non-empty")
 
     # ---------- Path helpers ----------
+    @property
+    def destination_dir(self) -> Path:
+        """Root directory for Pivot Levels and Supertrend persisted JSON state."""
+        return self._resolve(self.state_storage_dir)
+
     @property
     def instruments_file(self) -> Path:
         return self._resolve(self.instruments_catalog_file)
