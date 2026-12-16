@@ -72,7 +72,7 @@ async def lifespan(app: FastAPI):
     logger.info("Application startup initialization started")
     # Mandatory lifecycle invariant: runtime data/ starts empty on every launch.
     # Fail startup rather than run against a partially-cleared state directory.
-    with startup_step(1, 9, "Clear runtime data directory and configured temporary paths"):
+    with startup_step(1, 10, "Clear runtime data directory and configured temporary paths"):
         clear_data_directory(phase="startup")
         cleanup_configured_dirs(settings, phase="startup")
     mongo = None
@@ -86,12 +86,12 @@ async def lifespan(app: FastAPI):
     try:
         # Copy legacy indicator snapshots before initializing the new data/ stores.
         # The old tree is retained as a rollback backup.
-        with startup_step(2, 9, "Migrate legacy state and prepare XM-TradeEdgePro index directories"):
+        with startup_step(2, 10, "Migrate legacy state and prepare XM-TradeEdgePro index directories"):
             migrate_legacy_state_data(PROJECT_ROOT / "storage", settings.pivot_levels_path, settings.supertrend_state_path)
             XmTradeEdgeProStateStore(settings).ensure_index_directories()
 
         # Preserve the last known-good instrument catalog across restarts.
-        with startup_step(3, 9, "Initialize instrument store and Upstox instrument-master service"):
+        with startup_step(3, 10, "Initialize instrument store and Upstox instrument-master service"):
             instruments = InstrumentStore(
                 settings.instruments_file,
                 search_enabled=settings.instrument_search_enabled,
@@ -104,7 +104,7 @@ async def lifespan(app: FastAPI):
             instrument_master_service = UpstoxInstrumentMasterService(settings, instruments, notifier=notifier)
             app.state.instrument_master_service = instrument_master_service
 
-        with startup_step(4, 9, "Refresh, validate, publish and load the Upstox instrument master"):
+        with startup_step(4, 10, "Refresh, validate, publish and load the Upstox instrument master"):
             if settings.refresh_on_startup:
                 logger.info("Startup Upstox instrument-master refresh starting")
                 try:
@@ -117,7 +117,7 @@ async def lifespan(app: FastAPI):
             logger.info("Instrument lookup ready count=%d directory=%s",
                         instruments.count(), settings.instruments_file)
 
-        with startup_step(5, 9, "Initialize optional MongoDB and application services"):
+        with startup_step(5, 10, "Initialize optional MongoDB and application services"):
             # MongoDB is optional and is used only for Pivot Levels persistence.
             project_info = None
             if settings.mongo_url:
