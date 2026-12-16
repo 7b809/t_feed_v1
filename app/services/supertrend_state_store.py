@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 class SupertrendStateStore:
     def __init__(self, config: Settings) -> None:
-        self.config, self.base_dir = config, config.destination_dir
+        self.config, self.base_dir = config, config.supertrend_state_path
 
     @staticmethod
     def _interval_suffix(interval: str) -> str:
