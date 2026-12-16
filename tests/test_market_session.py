@@ -20,7 +20,8 @@ def test_candle_must_fit_entire_market_session():
     assert is_market_candle(dt(9, 15), 1, CFG)
     assert is_market_candle(dt(15, 29), 1, CFG)
     assert not is_market_candle(dt(15, 30), 1, CFG)
-    assert not is_market_candle(dt(15, 15), 15, CFG)
+    assert is_market_candle(dt(15, 15), 15, CFG)
+    assert not is_market_candle(dt(15, 16), 15, CFG)
 
 def test_option_chain_selection_after_first_completed_minute():
     assert market_open_plus_minutes(CFG, 1).isoformat() == "09:16:00"
