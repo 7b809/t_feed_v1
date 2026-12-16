@@ -33,3 +33,10 @@ def test_market_clock_requires_hh_mm():
     bad = SimpleNamespace(market_timezone="Asia/Kolkata", market_start_time="09:15:30", market_end_time="15:30")
     with pytest.raises(ValueError):
         market_session(bad)
+
+
+def test_weekends_are_outside_market_session_and_next_open_skips_them():
+    saturday = datetime(2026, 12, 19, 10, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+    assert not is_market_open(saturday, CFG)
+    monday_open = datetime(2026, 12, 21, 9, 15, tzinfo=ZoneInfo("Asia/Kolkata"))
+    assert seconds_until_market_open(saturday, CFG) == (monday_open - saturday).total_seconds()
