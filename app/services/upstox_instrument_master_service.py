@@ -118,14 +118,15 @@ class UpstoxInstrumentMasterService:
                 if not isinstance(payload, list):
                     raise InstrumentMasterRefreshError("Upstox instrument master root must be a JSON array")
                 logger.info("Instrument master source parsed records=%d", len(payload))
-                grouped, valid_count, skipped = self._group_records(payload)
+                grouped, valid_count, skipped, filtered = self._group_records(payload)
                 minimum = self.config.instrument_master_min_records
                 if valid_count < minimum:
                     raise InstrumentMasterRefreshError(
                         f"Only {valid_count} valid records found; minimum required is {minimum}")
                 logger.info(
-                    "Instrument grouping completed valid_records=%d skipped_records=%d groups=%d minimum_required=%d",
-                    valid_count, skipped, len(grouped), minimum,
+                    "Instrument grouping completed retained_records=%d filtered_records=%d "
+                    "skipped_records=%d groups=%d minimum_required=%d",
+                    valid_count, filtered, skipped, len(grouped), minimum,
                 )
 
             with _refresh_step(4, 6, "Write grouped instrument JSON files to staging directory"):
@@ -145,7 +146,7 @@ class UpstoxInstrumentMasterService:
             result = {
                 "job_id": job_id, "state": "success", "trigger": trigger,
                 "instrument_count": count, "skipped_records": skipped,
-                "file_count": file_count, "downloaded_bytes": downloaded,
+                "filtered_records": filtered, "file_count": file_count, "downloaded_bytes": downloaded,
                 "decompressed_bytes": expanded, "destination": str(self.destination),
                 "duration_seconds": round(duration, 3),
             }
@@ -153,8 +154,8 @@ class UpstoxInstrumentMasterService:
                                 last_duration_seconds=round(duration, 3), instrument_count=count,
                                 file_count=file_count, last_error=None)
             logger.info("Instrument master refreshed trigger=%s job_id=%s instruments=%d files=%d "
-                        "skipped=%d downloaded=%d expanded=%d duration=%.2fs",
-                        trigger, job_id, count, file_count, skipped, downloaded, expanded, duration)
+                        "skipped=%d filtered=%d downloaded=%d expanded=%d duration=%.2fs",
+                        trigger, job_id, count, file_count, skipped, filtered, downloaded, expanded, duration)
             self._notify("notify_instrument_refresh_success", trigger=trigger,
                          job_id=job_id, result=result)
             return result
@@ -258,8 +259,15 @@ class UpstoxInstrumentMasterService:
             return "NO_EXPIRY"
 
     def _group_records(self, payload: list[Any]):
+        """
+        Retain only BSE/NSE INDEX hierarchy records and every GLOBAL record.
+
+        Filtering happens before grouping/writing, so excluded exchange
+        segments never enter the staging directory. GLOBAL is deliberately
+        exempt from category filtering to preserve its existing catalog.
+        """
         grouped: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
-        valid = skipped = 0
+        valid = skipped = filtered = 0
         for item in payload:
             if not isinstance(item, dict):
                 skipped += 1
@@ -269,9 +277,29 @@ class UpstoxInstrumentMasterService:
             if not isinstance(key, str) or not key.strip():
                 skipped += 1
                 continue
+
             exchange = self._safe_component(record.get("exchange"))
-            utype = self._safe_component(record.get("underlying_type") or record.get("asset_type"))
-            symbol = self._safe_component(record.get("underlying_symbol") or record.get("asset_symbol") or record.get("name"))
+            utype = self._safe_component(
+                record.get("underlying_type") or record.get("asset_type")
+            )
+
+            # Keep the complete GLOBAL hierarchy untouched. For domestic
+            # exchanges, only records whose generated folder is INDEX remain.
+            # All other exchanges (including MCX) and BSE/NSE non-index
+            # categories are excluded before any JSON file is written.
+            keep_record = (
+                exchange == "GLOBAL"
+                or (exchange in {"BSE", "NSE"} and utype == "INDEX")
+            )
+            if not keep_record:
+                filtered += 1
+                continue
+
+            symbol = self._safe_component(
+                record.get("underlying_symbol")
+                or record.get("asset_symbol")
+                or record.get("name")
+            )
             expiry_value = record.get("expiry")
             expiry = self._expiry_date(expiry_value)
             itype = self._safe_component(record.get("instrument_type"))
@@ -285,8 +313,10 @@ class UpstoxInstrumentMasterService:
             grouped[(exchange, utype, symbol, expiry, itype)].append(record)
             valid += 1
         if not grouped:
-            raise InstrumentMasterRefreshError("No valid records with instrument_key were found")
-        return grouped, valid, skipped
+            raise InstrumentMasterRefreshError(
+                "No supported instrument records found (expected BSE/NSE INDEX or GLOBAL records)"
+            )
+        return grouped, valid, skipped, filtered
 
     @staticmethod
     def _write_grouped(stage: Path, grouped: dict) -> int:
@@ -310,6 +340,17 @@ class UpstoxInstrumentMasterService:
                 f"Staging file count mismatch expected={expected_files} actual={len(files)}")
         total = 0
         for path in files:
+            relative_parts = path.relative_to(stage).parts
+            exchange = relative_parts[0].upper() if relative_parts else ""
+            category = relative_parts[1].upper() if len(relative_parts) > 1 else ""
+            if exchange in {"BSE", "NSE"} and category != "INDEX":
+                raise InstrumentMasterRefreshError(
+                    f"Staging contains a non-index {exchange} catalog path: {path.relative_to(stage)}"
+                )
+            if exchange not in {"BSE", "NSE", "GLOBAL"}:
+                raise InstrumentMasterRefreshError(
+                    f"Staging contains a disallowed exchange catalog path: {path.relative_to(stage)}"
+                )
             try:
                 records = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
