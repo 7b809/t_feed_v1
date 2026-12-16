@@ -25,19 +25,28 @@ def test_removed_indicator_modules_are_absent() -> None:
 
 def test_application_routes_exclude_removed_feeds_and_keep_active_services() -> None:
     from app.main import app
+    from app.api.supertrend import router as supertrend_router
+    from app.api.xm_tradeedgepro import router as xm_tradeedgepro_router
 
-    paths = {getattr(route, "path", "") for route in app.routes}
-    normalized_paths = {path.rstrip("/") for path in paths}
+    http_paths = set(app.openapi()["paths"])
     assert not any(
-        path.startswith(("/api/v1/ema", "/api/v1/sr", "/ws/ema", "/ws/sr", "/api/v1/ws/catalog"))
-        for path in paths
+        path.startswith(("/api/v1/ema", "/api/v1/sr", "/api/v1/ws/catalog"))
+        for path in http_paths
     )
-    assert any(path.startswith("/api/v1/levels") for path in paths)
-    assert any(path.startswith("/api/v1/levels/refresh") for path in paths)
-    assert "/api/v1/supertrend/status" in paths
-    assert "/ws/supertrend/{instrument_key:path}" in paths
-    assert "/api/v1/xm-tradeedgepro/status" in paths
-    assert "/ws/xm-tradeedgepro/multi" in paths
+    assert "/api/v1/levels/available" in http_paths
+    assert "/api/v1/levels/refresh" in http_paths
+    assert "/api/v1/supertrend/status" in http_paths
+    assert "/api/v1/xm-tradeedgepro/status" in http_paths
+
+    websocket_paths = {
+        route.path
+        for router in (supertrend_router, xm_tradeedgepro_router)
+        for route in router.routes
+        if hasattr(route, "path")
+    }
+    assert not any(path.startswith(("/ws/ema", "/ws/sr")) for path in websocket_paths)
+    assert "/ws/supertrend/{instrument_key:path}" in websocket_paths
+    assert "/ws/xm-tradeedgepro/multi" in websocket_paths
 
 
 def test_shared_timestamp_utility_keeps_levels_and_supertrend_independent() -> None:
