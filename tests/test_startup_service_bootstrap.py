@@ -11,8 +11,10 @@ from app.services import levels_service
 @pytest.mark.asyncio
 async def test_supertrend_bootstrap_uses_canonical_index_metadata(monkeypatch):
     service = SupertrendFeedService.__new__(SupertrendFeedService)
-    service.config = SimpleNamespace(supertrend_enabled=True)
-    service.intervals = ["1m"]
+    service.config = SimpleNamespace(
+        supertrend_enabled=True,
+        supertrend_intervals_list=["1m"],
+    )
     subscribed = []
     events = []
 
