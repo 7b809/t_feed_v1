@@ -297,10 +297,10 @@ class ProjectNotifier:
     ) -> None:
         """Notify that an Upstox instrument-master refresh has started."""
         text = (
-            f"🔄 <b>Upstox Instrument Master — STARTED</b>\\n"
-            f"<b>{_esc(self.app_name)}</b>\\n\\n"
-            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\\n"
-            f"🧩 <b>Job ID:</b> <code>{_esc(job_id)}</code>\\n"
+            f"🔄 <b>Upstox Instrument Master — STARTED</b>\n"
+            f"<b>{_esc(self.app_name)}</b>\n\n"
+            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\n"
+            f"🧩 <b>Job ID:</b> <code>{_esc(job_id)}</code>\n"
             f"🕒 <b>Time:</b> <code>{_ist_now()}</code>"
         )
         self.telegram.send(text)
@@ -311,14 +311,14 @@ class ProjectNotifier:
         """Notify that the Upstox instrument master was refreshed successfully."""
         result = result if isinstance(result, dict) else {}
         text = (
-            f"✅ <b>Upstox Instrument Master — SUCCESS</b>\\n"
-            f"<b>{_esc(self.app_name)}</b>\\n\\n"
-            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\\n"
-            f"🧩 <b>Job ID:</b> <code>{_esc(job_id)}</code>\\n"
-            f"📚 <b>Instruments:</b> <code>{_esc(result.get('instrument_count', 0))}</code>\\n"
-            f"📁 <b>Files:</b> <code>{_esc(result.get('file_count', 0))}</code>\\n"
-            f"⏭ <b>Skipped records:</b> <code>{_esc(result.get('skipped_records', 0))}</code>\\n"
-            f"⏱ <b>Duration:</b> <code>{_num(result.get('duration_seconds'))} sec</code>\\n"
+            f"✅ <b>Upstox Instrument Master — SUCCESS</b>\n"
+            f"<b>{_esc(self.app_name)}</b>\n\n"
+            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\n"
+            f"🧩 <b>Job ID:</b> <code>{_esc(job_id)}</code>\n"
+            f"📚 <b>Instruments:</b> <code>{_esc(result.get('instrument_count', 0))}</code>\n"
+            f"📁 <b>Files:</b> <code>{_esc(result.get('file_count', 0))}</code>\n"
+            f"⏭ <b>Skipped records:</b> <code>{_esc(result.get('skipped_records', 0))}</code>\n"
+            f"⏱ <b>Duration:</b> <code>{_num(result.get('duration_seconds'))} sec</code>\n"
             f"🕒 <b>Time:</b> <code>{_ist_now()}</code>"
         )
         self.telegram.send(text)
@@ -329,13 +329,13 @@ class ProjectNotifier:
     ) -> None:
         """Notify that a refresh failed while preserving the last valid catalog."""
         text = (
-            f"🚨 <b>Upstox Instrument Master — FAILED</b>\\n"
-            f"<b>{_esc(self.app_name)}</b>\\n\\n"
-            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\\n"
-            f"🧩 <b>Job ID:</b> <code>{_esc(job_id)}</code>\\n"
-            f"📚 <b>Retained instruments:</b> <code>{_esc(retained_count)}</code>\\n"
-            f"⏱ <b>Duration:</b> <code>{_num(duration_seconds)} sec</code>\\n"
-            f"❗ <b>Error:</b> <pre>{_esc(str(error)[:800])}</pre>\\n"
+            f"🚨 <b>Upstox Instrument Master — FAILED</b>\n"
+            f"<b>{_esc(self.app_name)}</b>\n\n"
+            f"🎯 <b>Trigger:</b> <code>{_esc(trigger)}</code>\n"
+            f"🧩 <b>Job ID:</b> <code>{_esc(job_id)}</code>\n"
+            f"📚 <b>Retained instruments:</b> <code>{_esc(retained_count)}</code>\n"
+            f"⏱ <b>Duration:</b> <code>{_num(duration_seconds)} sec</code>\n"
+            f"❗ <b>Error:</b> <pre>{_esc(str(error)[:800])}</pre>\n"
             f"🕒 <b>Time:</b> <code>{_ist_now()}</code>"
         )
         self.telegram.send(text)
