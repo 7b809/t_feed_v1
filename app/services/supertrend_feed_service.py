@@ -139,7 +139,7 @@ class SupertrendFeedService:
         if not self.config.supertrend_enabled:
             logger.info("Supertrend disabled (SUPERTREND_ENABLED=false)")
             return
-        for key in self.config.index_instrument_keys:
+        for key in INDEX_METADATA:
             for interval in self.intervals:
                 try:
                     await self.subscribe(key, interval, seed_only=True)
