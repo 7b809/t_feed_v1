@@ -95,3 +95,38 @@ def test_cleanup_refuses_symlink_target(tmp_path, monkeypatch):
     cleanup_service.cleanup_configured_dirs(_config(tmp_path, [link]), phase="startup")
 
     assert (outside / "keep.txt").exists()
+
+
+def test_clear_data_directory_removes_all_children_but_keeps_data_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(cleanup_service, "PROJECT_ROOT", tmp_path)
+    data = tmp_path / "data"
+    nested = data / "instrument_keys" / "nested"
+    nested.mkdir(parents=True)
+    (nested / "catalog.json").write_text("{}", encoding="utf-8")
+    (data / "runtime.tmp").write_text("temporary", encoding="utf-8")
+
+    cleanup_service.clear_data_directory(phase="startup")
+
+    assert data.is_dir()
+    assert list(data.iterdir()) == []
+
+
+def test_clear_data_directory_unlinks_symlink_without_touching_target(tmp_path, monkeypatch):
+    monkeypatch.setattr(cleanup_service, "PROJECT_ROOT", tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    keep = outside / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    link = data / "external"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this platform")
+
+    cleanup_service.clear_data_directory(phase="shutdown")
+
+    assert not link.exists()
+    assert keep.read_text(encoding="utf-8") == "keep"
+    assert list(data.iterdir()) == []
