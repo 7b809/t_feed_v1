@@ -36,14 +36,20 @@ class XmTradeEdgeProStateStore:
     def save(self, instrument_key: str, meta: dict[str, Any], runtime: dict[str, Any]) -> Path:
         path = self.state_file(instrument_key, meta)
         path.parent.mkdir(parents=True, exist_ok=True)
+        today = str(runtime.get("today_ist_date") or "")
+        today_signals = []
+        for signal in runtime.get("signals") or []:
+            timestamp = str(signal.get("timestamp_iso") or "")
+            if timestamp[:10] == today:
+                today_signals.append(signal)
         payload = {
             "indicator": "xm_tradeedgepro", "instrument_key": instrument_key,
             "trading_symbol": meta.get("trading_symbol"), "underlying": meta.get("underlying"),
             "strike_type": meta.get("strike_type"), "expiry": meta.get("expiry"),
             "today_ist_date": runtime.get("today_ist_date"),
             "updated_at": runtime.get("updated_at") or datetime.now(timezone.utc).isoformat(),
-            "data_scope": "today_only", "signal_count": len(runtime.get("signals") or []),
-            "signals": runtime.get("signals") or [], "state": runtime.get("state") or {},
+            "data_scope": "today_only", "signal_count": len(today_signals),
+            "signals": today_signals, "state": runtime.get("state") or {},
         }
         temp = path.with_suffix(".json.tmp")
         temp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")

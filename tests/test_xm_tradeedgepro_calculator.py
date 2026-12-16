@@ -62,10 +62,15 @@ def test_tradeedge_signals_keep_reference_payload_fields_across_sessions():
         "instrument", "contract", "expiry", "signal", "side", "trade_id",
         "signal_no", "time", "timestamp_iso", "price", "entry", "initial_sl",
         "tp1", "tp2", "tp3", "rsi", "ema150", "ema250", "hma55",
-        "macd_histogram", "adx", "trend",
+        "macd_histogram", "adx", "trend", "vp_poc", "vp_vah", "vp_val",
     }
     assert required.issubset(signals[0])
     assert signals[0]["contract"] == "NIFTY"
+    assert all(item["signal"] in {"BUY", "SELL"} for item in signals)
+    assert all(item["side"] == ("LONG" if item["signal"] == "BUY" else "SHORT") for item in signals)
+    assert all(item["vp_poc"] is not None and item["vp_vah"] is not None and item["vp_val"] is not None for item in signals)
+    assert all(item["vp_val"] <= item["vp_poc"] <= item["vp_vah"] for item in signals)
+    assert state["volume_profile_method"] == "session_range_volume_70pct"
     assert state["candle_count"] == 800
 
 
@@ -81,3 +86,29 @@ def test_confirmed_candle_filter_excludes_forming_and_future_candles():
     confirmed = XmTradeEdgeProFeedService._confirmed_candles(candles, now)
 
     assert [item["close"] for item in confirmed] == [100, 101]
+
+
+
+def test_session_volume_profile_uses_only_supplied_candles_and_70_percent_value_area():
+    import pandas as pd
+    from app.services.xm_tradeedgepro_calculator import session_volume_profile
+
+    candles = pd.DataFrame([
+        {"low": 100.00, "high": 100.10, "volume": 1000},
+        {"low": 100.05, "high": 100.15, "volume": 500},
+    ])
+    profile = session_volume_profile(candles, tick_size=0.05, value_area_fraction=0.70)
+
+    assert profile["vp_poc"] in {100.075, 100.125}
+    assert profile["vp_val"] <= profile["vp_poc"] <= profile["vp_vah"]
+    assert profile["vp_vah"] - profile["vp_val"] <= 0.20
+
+
+def test_session_volume_profile_returns_nulls_without_volume():
+    import pandas as pd
+    from app.services.xm_tradeedgepro_calculator import session_volume_profile
+
+    profile = session_volume_profile(
+        pd.DataFrame([{"low": 100.0, "high": 100.1, "volume": 0}])
+    )
+    assert profile == {"vp_poc": None, "vp_vah": None, "vp_val": None}

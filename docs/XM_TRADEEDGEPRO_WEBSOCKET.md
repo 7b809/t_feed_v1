@@ -205,14 +205,21 @@ The existing calculator and single-instrument feed are reused without duplicatin
 - Only completed 1-minute candles are used; a candle's open timestamp plus one minute must be at or before current IST time.
 - Snapshots are scoped to the current IST date; warm-up history is not returned.
 - Signal deduplication and numbering remain independent per instrument/day.
-- Existing calculator settings and signal payload are unchanged.
+- Signal direction is normalized to `BUY` or `SELL`; `side` remains `LONG` or `SHORT`, and `trend` remains the independent trend-state value.
+- Every signal includes `vp_poc`, `vp_vah`, and `vp_val` from a session-only volume profile. Candle volume is distributed evenly over the tick-sized bins touched by its low-high range; POC is the highest-volume bin and VAH/VAL expand from POC to include 70% of session volume.
+- Each signal's volume profile uses only completed candles from that same IST trading session up to and including its own candle. No future candles and no prior-session candles contribute. Tick size comes from instrument metadata `tick_size`, defaulting to 0.05.
+- Historical warm-up candles remain calculation-only; persisted snapshots and WebSocket initial history contain today's signals only.
 
 ## Persistence and environment
 
-XM-TradeEdgePro does not persist calculated signals or runtime cache data to
-backend files. WebSocket runtime data, when a client is actively subscribed, is
-ephemeral and exists only to serve that live connection. The batch REST endpoint
-always recalculates from Upstox candle data and does not read that ephemeral state.
+The live feed atomically persists its daily signal snapshot beneath
+`data/xm_tradeedgepro/`. Persisted signal arrays are restricted to the snapshot's
+IST trading date; historical warm-up candles and prior-session signals are not
+written into the daily signal list. WebSocket clients receive the same today's
+signal history in the initial `instrument_snapshot`, followed by new completed
+signals as `signal` events. Reconnecting clients receive a fresh current-day
+snapshot. The batch REST endpoint remains an on-demand calculation and does not
+read or write the live WebSocket runtime cache.
 
 Relevant configuration:
 
@@ -283,3 +290,45 @@ The CLI working directory is deployment-specific. Set it to the directory from
 which algoai run index-option-instruments works under the same OS user that
 runs the FastAPI process. The executable must also be available in that
 process's PATH or configured as an absolute path.
+
+
+## Standard signal payload
+
+Both the initial WebSocket snapshot's `data.signals[]` and subsequent live
+`signal` events use the same signal fields:
+
+```json
+{
+  "instrument": "NSE_INDEX|Nifty 50",
+  "contract": "INDEX",
+  "expiry": null,
+  "signal": "SELL",
+  "side": "SHORT",
+  "trade_id": "NIFTY_SHORT_20261216_151400_IST_0038",
+  "signal_no": 38,
+  "time": "16-Dec-2026 03:14:00 PM IST",
+  "timestamp_iso": "2026-12-16T15:14:00+05:30",
+  "price": 25656.35,
+  "entry": 25656.35,
+  "initial_sl": 25688.43,
+  "tp1": 25624.27,
+  "tp2": 25592.19,
+  "tp3": 25560.12,
+  "rsi": 35.99,
+  "ema150": 25692.02,
+  "ema250": 25715.15,
+  "hma55": 25673.19,
+  "macd_histogram": -1.81,
+  "adx": 11.81,
+  "trend": -1,
+  "vp_poc": 25675.42,
+  "vp_vah": 25698.25,
+  "vp_val": 25655.64
+}
+```
+
+`signal` expresses direction only (`BUY`/`SELL`); `side` expresses
+position direction (`LONG`/`SHORT`). `trend` is an independent indicator
+state and must not be inferred from the signal label. Volume-profile fields are
+computed as-of each signal candle using the current session's cumulative
+completed-candle volume profile.
