@@ -31,7 +31,7 @@ def is_market_open(now: datetime, config) -> bool:
     local = localize_market_datetime(now, config)
     start, end = market_session(config)
     clock = local.timetz().replace(tzinfo=None)
-    return start <= clock < end
+    return local.weekday() < 5 and start <= clock < end
 
 def is_market_candle(timestamp: datetime, interval_minutes: int, config) -> bool:
     if interval_minutes < 1: return False
@@ -39,13 +39,15 @@ def is_market_candle(timestamp: datetime, interval_minutes: int, config) -> bool
     start, end = market_session(config)
     clock = local.timetz().replace(tzinfo=None)
     candle_end = (local + timedelta(minutes=interval_minutes)).timetz().replace(tzinfo=None)
-    return clock >= start and candle_end <= end
+    return local.weekday() < 5 and clock >= start and candle_end <= end
 
 def seconds_until_market_open(now: datetime, config) -> float:
     local = localize_market_datetime(now, config)
     start, _ = market_session(config)
     clock = local.timetz().replace(tzinfo=None)
     target_date = local.date() if clock < start else local.date() + timedelta(days=1)
+    while target_date.weekday() >= 5:
+        target_date += timedelta(days=1)
     target = datetime.combine(target_date, start, tzinfo=market_timezone(config))
     return max(1.0, (target - local).total_seconds())
 
