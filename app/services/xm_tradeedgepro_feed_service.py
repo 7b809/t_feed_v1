@@ -113,8 +113,9 @@ class XmTradeEdgeProFeedService:
                     merged[str(timestamp)] = candle
         return sorted(merged.values(), key=lambda item: str(item.get("timestamp")))
 
+    @staticmethod
     def _confirmed_candles(
-        self, candles: list[dict[str, Any]], now: datetime,
+        candles: list[dict[str, Any]], now: datetime, config=None,
     ) -> list[dict[str, Any]]:
         confirmed: list[dict[str, Any]] = []
         for candle in candles:
@@ -125,7 +126,7 @@ class XmTradeEdgeProFeedService:
             # after its complete one-minute interval has elapsed.
             local_ts = timestamp.astimezone(IST) if timestamp.tzinfo else timestamp.replace(tzinfo=IST)
             if (local_ts + timedelta(minutes=1) <= now
-                    and is_market_candle(local_ts, 1, self.config)):
+                    and (config is None or is_market_candle(local_ts, 1, config))):
                 confirmed.append(candle)
         return confirmed
 
@@ -177,7 +178,7 @@ class XmTradeEdgeProFeedService:
         if intraday is None:
             intraday = await self._fetch_intraday(instrument_key)
         candles = self._confirmed_candles(
-            self._merge_candles(history, intraday), now
+            self._merge_candles(history, intraday), now, self.config
         )
         if not candles:
             raise XmTradeEdgeProError(
@@ -325,7 +326,7 @@ class XmTradeEdgeProFeedService:
             today = _now_ist().date()
             if runtime.get("today_ist_date") != today.isoformat():
                 intraday = await self._fetch_intraday(instrument_key)
-                confirmed_today = self._confirmed_candles(intraday, _now_ist())
+                confirmed_today = self._confirmed_candles(intraday, _now_ist(), self.config)
                 if not confirmed_today:
                     # Do not repeatedly refetch historical windows before the
                     # first completed candle of a new trading day is available.
@@ -353,7 +354,7 @@ class XmTradeEdgeProFeedService:
             intraday = await self._fetch_intraday(instrument_key)
             now = _now_ist()
             candles = self._confirmed_candles(
-                self._merge_candles(runtime.get("history", []), intraday), now
+                self._merge_candles(runtime.get("history", []), intraday), now, self.config
             )
             if not candles:
                 return []
@@ -416,7 +417,7 @@ class XmTradeEdgeProFeedService:
         self, item: dict[str, str],
     ) -> dict[str, Any]:
         """Calculate one instrument directly from Upstox candles; never read/write cache."""
-        if not is_market_open(_now_ist(), self.config):
+        if hasattr(self, "config") and not is_market_open(_now_ist(), self.config):
             raise XmTradeEdgeProError("XM-TradeEdgePro on-demand calculations are available only during the configured market session")
         key = item["instrument_key"]
         requested_symbol = item.get("trading_symbol") or None
