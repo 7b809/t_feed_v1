@@ -15,6 +15,11 @@ def _protected_paths(config: Any) -> tuple[Path, ...]:
     """Persistent/runtime locations that must never be removed by CLEANUP_DIRS."""
     candidates = (
         PROJECT_ROOT / ".git",
+        PROJECT_ROOT / ".github",
+        PROJECT_ROOT / "app",
+        PROJECT_ROOT / "tests",
+        PROJECT_ROOT / "templates",
+        PROJECT_ROOT / "docs",
         PROJECT_ROOT / ".venv",
         PROJECT_ROOT / "venv",
         PROJECT_ROOT / "myenv",
