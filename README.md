@@ -116,3 +116,20 @@ refreshes populate today's candles as they become available.
 Configure with `OPTION_CHAIN_ENABLED`,
 `OPTION_CHAIN_REFERENCE_INSTRUMENT_KEY`, `OPTION_CHAIN_RANGE_POINTS`,
 `OPTION_CHAIN_MAX_WORKERS`, and `OPTION_CHAIN_POLL_SECONDS`.
+
+
+## Central market-session configuration (mandatory)
+
+The exchange session is centrally configured at the very end of `.env.example`:
+`MARKET_TIMEZONE=Asia/Kolkata`, `MARKET_START_TIME=09:15`, and
+`MARKET_END_TIME=15:30`. All market-data tasks must use
+`app.utils.time_utils` (`is_market_open`, `is_market_candle`,
+`market_session`) rather than introducing local time constants.
+
+The configured start is inclusive and the end is exclusive for polling. A
+candle is accepted only if its complete interval fits inside the session.
+Pivot Levels, Supertrend, XM-TradeEdgePro and NIFTY option-chain selection and
+refresh now share these rules. The instrument-master refresh intentionally
+remains pre-open because it updates the catalog, not live market data. NIFTY
+option-chain selection runs one minute after market open to allow the first
+completed one-minute reference candle to become available.

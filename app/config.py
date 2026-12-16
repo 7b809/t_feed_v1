@@ -7,6 +7,10 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
+from datetime import time as dtime
+
+from app.utils.time_utils import market_session
 
 from dotenv import load_dotenv
 
@@ -120,6 +124,11 @@ class Settings:
     instrument_master_min_records: int = _int("INSTRUMENT_MASTER_MIN_RECORDS", 100)
     refresh_retries: int = _int("REFRESH_RETRIES", 3)
     retry_backoff_seconds: float = _float("RETRY_BACKOFF_SECONDS", 1.0)
+
+    # ---------- Central exchange market session ----------
+    market_timezone: str = os.getenv("MARKET_TIMEZONE", "Asia/Kolkata").strip()
+    market_start_time: str = os.getenv("MARKET_START_TIME", "09:15").strip()
+    market_end_time: str = os.getenv("MARKET_END_TIME", "15:30").strip()
 
     # ---------- Scheduler ----------
     scheduler_enabled: bool = _bool("SCHEDULER_ENABLED", True)
@@ -239,6 +248,13 @@ class Settings:
             raise ValueError("XM_TRADEEDGEPRO_MAX_BATCH_SIZE must be >= 1")
         if self.schedule_hour not in range(24) or self.schedule_minute not in range(60):
             raise ValueError("Invalid schedule hour/minute")
+        try:
+            ZoneInfo(self.market_timezone)
+        except Exception as exc:
+            raise ValueError("MARKET_TIMEZONE must be a valid IANA timezone") from exc
+        market_start, market_end = market_session(self)
+        if market_start >= market_end:
+            raise ValueError("MARKET_START_TIME must be earlier than MARKET_END_TIME")
         if self.instrument_search_timeout_seconds <= 0:
             raise ValueError("INSTRUMENT_SEARCH_TIMEOUT_SECONDS must be > 0")
         if self.instrument_search_cache_ttl_seconds < 1:
@@ -261,6 +277,9 @@ class Settings:
             raise ValueError("OPTION_CHAIN_MAX_WORKERS must be >= 1")
         if self.option_chain_poll_seconds < 30:
             raise ValueError("OPTION_CHAIN_POLL_SECONDS must be >= 30")
+        levels_compute = dtime(self.levels_compute_hour, self.levels_compute_minute)
+        if not market_start < levels_compute < market_end:
+            raise ValueError("LEVELS_COMPUTE_HOUR/MINUTE must fall inside the configured market session")
 
         # Job 5 (Supertrend)
         if self.supertrend_period < 1:

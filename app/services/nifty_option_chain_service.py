@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 from app.services.supertrend_calculator import calculate_supertrend
 from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, parse_ts
+from app.utils.time_utils import is_market_candle, is_market_open, market_open_plus_minutes
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
@@ -38,11 +39,12 @@ def _ts(value: Any) -> datetime | None:
     parsed = parse_ts(value)
     return parsed.astimezone(IST) if parsed else None
 
-def _confirmed_today(rows: list[dict], day: date, now: datetime, minutes: int) -> list[dict]:
+def _confirmed_today(rows: list[dict], day: date, now: datetime, minutes: int, config) -> list[dict]:
     unique = {}
     for row in rows or []:
         stamp = _ts(row.get("timestamp"))
-        if stamp and stamp.date() == day and stamp + timedelta(minutes=minutes) <= now:
+        if (stamp and stamp.date() == day and stamp + timedelta(minutes=minutes) <= now
+                and is_market_candle(stamp, minutes, config)):
             unique[stamp.isoformat()] = dict(row)
     return sorted(unique.values(), key=lambda x: str(x.get("timestamp")))
 
@@ -117,7 +119,7 @@ class NiftyOptionChainService:
 
     def _gift_close(self, day: date, now: datetime):
         rows = self._api(self.upstox.intraday_minutes, self.config.option_chain_reference_instrument_key, 1)
-        completed = _confirmed_today(rows, day, now, 1)
+        completed = _confirmed_today(rows, day, now, 1, self.config)
         if not completed: raise NoReferenceCandle(f"No completed GIFT NIFTY 1m candle for {day}; treating as non-trading day/no reference data")
         last = completed[-1]
         close = float(last["close"])
@@ -177,8 +179,8 @@ class NiftyOptionChainService:
     def _process(self, instrument: dict, day: date, now: datetime):
         key = instrument["instrument_key"]
         history = self._historical(key)
-        today_1m = _confirmed_today(self._api(self.upstox.intraday_minutes, key, 1), day, now, 1)
-        today_15m = _confirmed_today(self._api(self.upstox.intraday_minutes, key, 15), day, now, 15)
+        today_1m = _confirmed_today(self._api(self.upstox.intraday_minutes, key, 1), day, now, 1, self.config)
+        today_15m = _confirmed_today(self._api(self.upstox.intraday_minutes, key, 15), day, now, 15, self.config)
         all_1m, all_15m = _merge(history["1m"], today_1m), _merge(history["15m"], today_15m)
         st1, st1_state = calculate_supertrend(all_1m, self.config.supertrend_period,
                                                self.config.supertrend_multiplier, self.config.supertrend_change_atr)
@@ -223,6 +225,10 @@ class NiftyOptionChainService:
         if not self.config.option_chain_enabled: return {"status": "disabled"}
         if not self.lock.acquire(blocking=False): return {"status": "already_running"}
         started, day = datetime.now(IST), datetime.now(IST).date()
+        selection_time = market_open_plus_minutes(self.config, 1)
+        if (not is_market_open(started, self.config)
+                or started.time().replace(tzinfo=None) < selection_time):
+            return {"status": "outside_market_session"}
         self.day_dir = self.base / day.strftime("%Y%m%d")
         self.day_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -240,7 +246,7 @@ class NiftyOptionChainService:
                     name = name[:-5] + "_" + suffix + ".json"
                 used.add(name); self.paths[row["instrument_key"]] = self.day_dir / name
             self.metadata = {
-                "trade_date": day.isoformat(), "scheduled_time": "09:00 Asia/Kolkata", "status": "processing",
+                "trade_date": day.isoformat(), "scheduled_time": self.config.market_start_time + " + 1m " + self.config.market_timezone, "status": "processing",
                 "started_at": started.isoformat(),
                 "gift_nifty": {"instrument_key": self.config.option_chain_reference_instrument_key,
                                "last_completed_candle_timestamp": gift_ts, "close": close},
@@ -313,7 +319,7 @@ class NiftyOptionChainService:
         now = datetime.now(IST)
         if not self.config.option_chain_enabled or self.active_date != now.date():
             return {"status": "not_active"}
-        if not (time(9, 15) <= now.time() <= time(15, 31)):
+        if not is_market_open(now, self.config):
             return {"status": "outside_market_hours"}
         if not self.lock.acquire(blocking=False): return {"status": "already_running"}
         try:

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.config import INDEX_METADATA, Settings
-from app.utils.time_utils import parse_ts
+from app.utils.time_utils import is_market_candle, is_market_open, parse_ts, seconds_until_market_open
 from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore, InstrumentStoreError
 from app.services.supertrend_calculator import calculate_supertrend, signal_identity
@@ -93,9 +93,8 @@ class SupertrendFeedService:
                     merged[str(candle["timestamp"])] = candle
         return sorted(merged.values(), key=lambda c: str(c.get("timestamp")))
 
-    @staticmethod
     def _confirmed_candles(
-        candles: list[dict], now: datetime, interval_minutes: int
+        self, candles: list[dict], now: datetime, interval_minutes: int
     ) -> list[dict]:
         result = []
         for candle in candles:
@@ -104,7 +103,9 @@ class SupertrendFeedService:
                 continue
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=IST)
-            if ts.astimezone(IST) + timedelta(minutes=interval_minutes) <= now:
+            local_ts = ts.astimezone(IST)
+            if (local_ts + timedelta(minutes=interval_minutes) <= now
+                    and is_market_candle(local_ts, interval_minutes, self.config)):
                 result.append(candle)
         return result
 
@@ -285,6 +286,9 @@ class SupertrendFeedService:
         try:
             while True:
                 now = _now_ist()
+                if not is_market_open(now, self.config):
+                    await asyncio.sleep(min(60.0, seconds_until_market_open(now, self.config)))
+                    continue
                 if self._last_cycle_start is None:
                     target = now
                 else:
@@ -305,6 +309,9 @@ class SupertrendFeedService:
             raise
 
     async def _run_cycle(self) -> None:
+        if not is_market_open(_now_ist(), self.config):
+            logger.debug("Supertrend cycle skipped outside configured market session")
+            return
         started = _now_ist()
         self._last_cycle_start = started
         self._cycle_number += 1
@@ -329,6 +336,8 @@ class SupertrendFeedService:
         )
 
     async def _poll_instrument(self, key: str, interval: str) -> dict[str, Any]:
+        if not is_market_open(_now_ist(), self.config):
+            return {"signals": [], "heartbeat": {}}
         runtime = self._runtime.get((key, interval))
         if runtime is None:
             return {"signals": [], "heartbeat": {}}

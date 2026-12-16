@@ -13,11 +13,11 @@ from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore, InstrumentStoreError
 from app.services.upstox_client_service import UpstoxError, UpstoxService
 from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, parse_ts
+from app.utils.time_utils import is_market_candle, is_market_open, seconds_until_market_open
 from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
-MARKET_STOP = time(15, 45)
 
 
 class XmTradeEdgeProError(RuntimeError):
@@ -113,9 +113,8 @@ class XmTradeEdgeProFeedService:
                     merged[str(timestamp)] = candle
         return sorted(merged.values(), key=lambda item: str(item.get("timestamp")))
 
-    @staticmethod
     def _confirmed_candles(
-        candles: list[dict[str, Any]], now: datetime,
+        self, candles: list[dict[str, Any]], now: datetime,
     ) -> list[dict[str, Any]]:
         confirmed: list[dict[str, Any]] = []
         for candle in candles:
@@ -124,7 +123,9 @@ class XmTradeEdgeProFeedService:
                 continue
             # Upstox timestamps identify the candle open. Only use a candle
             # after its complete one-minute interval has elapsed.
-            if timestamp + timedelta(minutes=1) <= now:
+            local_ts = timestamp.astimezone(IST) if timestamp.tzinfo else timestamp.replace(tzinfo=IST)
+            if (local_ts + timedelta(minutes=1) <= now
+                    and is_market_candle(local_ts, 1, self.config)):
                 confirmed.append(candle)
         return confirmed
 
@@ -269,9 +270,8 @@ class XmTradeEdgeProFeedService:
             while True:
                 await asyncio.sleep(self.config.xm_tradeedgepro_poll_seconds)
                 now = _now_ist()
-                # The reference script stops polling at 15:45 IST. The task
-                # remains alive so a new trading day can be picked up.
-                if now.time() >= MARKET_STOP:
+                if not is_market_open(now, self.config):
+                    await asyncio.sleep(min(60.0, seconds_until_market_open(now, self.config)))
                     continue
                 try:
                     await self._run_cycle()
@@ -284,6 +284,9 @@ class XmTradeEdgeProFeedService:
             raise
 
     async def _run_cycle(self) -> None:
+        if not is_market_open(_now_ist(), self.config):
+            logger.debug("XM-TradeEdgePro cycle skipped outside configured market session")
+            return
         keys = sorted(self._subscribed)
         if not keys:
             return
@@ -313,6 +316,8 @@ class XmTradeEdgeProFeedService:
         )
 
     async def _poll_instrument(self, instrument_key: str) -> list[dict[str, Any]]:
+        if not is_market_open(_now_ist(), self.config):
+            return []
         async with self._locks[instrument_key]:
             runtime = self._runtime.get(instrument_key)
             if runtime is None:
@@ -411,6 +416,8 @@ class XmTradeEdgeProFeedService:
         self, item: dict[str, str],
     ) -> dict[str, Any]:
         """Calculate one instrument directly from Upstox candles; never read/write cache."""
+        if not is_market_open(_now_ist(), self.config):
+            raise XmTradeEdgeProError("XM-TradeEdgePro on-demand calculations are available only during the configured market session")
         key = item["instrument_key"]
         requested_symbol = item.get("trading_symbol") or None
         try:

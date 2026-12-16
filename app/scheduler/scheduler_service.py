@@ -12,6 +12,7 @@ import logging
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from app.utils.time_utils import market_open_plus_minutes
 
 from app.config import Settings
 from app.services.upstox_instrument_master_service import UpstoxInstrumentMasterService, RefreshConflict, InstrumentMasterRefreshError
@@ -62,15 +63,20 @@ class SchedulerService:
         )
 
         if self.option_chain_service is not None and self.config.option_chain_enabled:
+            selection_time = market_open_plus_minutes(self.config, 1)
+            self.scheduler.add_job(
+                self._run_option_chain_daily,
+                trigger=CronTrigger(day_of_week=days, hour=selection_time.hour,
+                                    minute=selection_time.minute, timezone=self.config.market_timezone),
+                id="nifty-option-chain-daily-selection",
+                replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=120,
+            )
             self.scheduler.add_job(
                 self._refresh_option_chain,
                 trigger=IntervalTrigger(seconds=self.config.option_chain_poll_seconds,
-                                        timezone=self.config.schedule_timezone),
+                                        timezone=self.config.market_timezone),
                 id="nifty-option-chain-intraday-refresh",
-                replace_existing=True,
-                max_instances=1,
-                coalesce=True,
-                misfire_grace_time=30,
+                replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=30,
             )
 
         # Pivot Levels at LEVELS_COMPUTE_HOUR:LEVELS_COMPUTE_MINUTE
@@ -114,11 +120,14 @@ class SchedulerService:
         except Exception:
             logger.exception("Scheduled instrument-master refresh failed; using last known-good catalog")
 
-        if self.option_chain_service is not None:
-            try:
-                self.option_chain_service.run_daily()
-            except Exception:
-                logger.exception("Scheduled GIFT NIFTY option-chain job failed")
+    def _run_option_chain_daily(self) -> None:
+        if self.option_chain_service is None:
+            return
+        try:
+            result = self.option_chain_service.run_daily()
+            logger.info("Scheduled GIFT NIFTY option-chain selection result=%s", result)
+        except Exception:
+            logger.exception("Scheduled GIFT NIFTY option-chain job failed")
 
     def _refresh_option_chain(self) -> None:
         if self.option_chain_service is None:

@@ -134,6 +134,12 @@ class LevelsService:
         if not self.config.levels_enabled:
             raise LevelsError("Levels service is disabled")
 
+        if not is_market_open(_now_ist(), self.config):
+            raise LevelsError(
+                f"Pivot Levels calculations are allowed only during "
+                f"{self.config.market_start_time}-{self.config.market_end_time} "
+                f"{self.config.market_timezone}"
+            )
         async with self._lock:
             if trigger == "scheduled":
                 result = await self._compute_with_batch_retries(trigger)
@@ -331,16 +337,10 @@ class LevelsService:
         raise LevelsError(f"Unknown index '{name}'")
 
     def _is_in_startup_window(self, now: datetime) -> bool:
-        start = dtime(
-            self.config.levels_startup_window_start_hour,
-            self.config.levels_startup_window_start_minute,
-        )
-        end = dtime(
-            self.config.levels_startup_window_end_hour,
-            self.config.levels_startup_window_end_minute,
-        )
-        current = now.time()
-        return start <= current <= end
+        market_start, market_end = market_session(self.config)
+        compute_time = dtime(self.config.levels_compute_hour, self.config.levels_compute_minute)
+        current = now.astimezone(IST).time()
+        return market_start <= current < market_end and compute_time <= current
 
     async def _compute_one_with_retry(
         self,
@@ -447,13 +447,11 @@ class LevelsService:
 
     def _find_first_candle(self, candles: list[dict]) -> dict | None:
         today = _now_ist().date()
-        start_h = self.config.levels_first_candle_hour
-        start_m = self.config.levels_first_candle_minute
+        market_start, market_end = market_session(self.config)
         window = max(1, self.config.levels_first_candle_window_minutes)
-
-        start_total_min = start_h * 60 + start_m
-        end_total_min = start_total_min + window
-        start = dtime(start_h, start_m)
+        start = market_start
+        start_total_min = start.hour * 60 + start.minute
+        end_total_min = min(market_end.hour * 60 + market_end.minute, start_total_min + window)
         end_h, end_m = divmod(end_total_min, 60)
         end = dtime(end_h, end_m)
 
