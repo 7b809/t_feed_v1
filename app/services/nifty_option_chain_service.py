@@ -12,6 +12,9 @@ from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals,
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 
+class NoReferenceCandle(RuntimeError):
+    """No GIFT NIFTY candle is available, commonly because the market is closed."""
+
 def normalize_symbol_filename(trading_symbol: str, instrument_key: str = "") -> str:
     """Normalize the Upstox trading_symbol into a safe JSON filename."""
     value = re.sub(r"[^A-Za-z0-9]+", "_", (trading_symbol or "").strip()).strip("_").upper()
@@ -115,7 +118,7 @@ class NiftyOptionChainService:
     def _gift_close(self, day: date, now: datetime):
         rows = self._api(self.upstox.intraday_minutes, self.config.option_chain_reference_instrument_key, 1)
         completed = _confirmed_today(rows, day, now, 1)
-        if not completed: raise RuntimeError(f"No completed GIFT NIFTY 1m candle for {day}")
+        if not completed: raise NoReferenceCandle(f"No completed GIFT NIFTY 1m candle for {day}; treating as non-trading day/no reference data")
         last = completed[-1]
         close = float(last["close"])
         if not math.isfinite(close) or close <= 0: raise RuntimeError("Invalid GIFT NIFTY close")
@@ -283,6 +286,16 @@ class NiftyOptionChainService:
                         status, len(selected), len(results), len(errors))
             self._notify(status, result)
             return result
+        except NoReferenceCandle as exc:
+            logger.warning("NIFTY option-chain job skipped: %s", exc)
+            self.last_run = {"status": "skipped", "trade_date": day.isoformat(), "reason": str(exc)}
+            self.metadata = {"trade_date": day.isoformat(), "status": "skipped",
+                             "started_at": started.isoformat(), "completed_at": datetime.now(IST).isoformat(),
+                             "skip_reason": str(exc), "errors": []}
+            try: self._write_meta()
+            except Exception: logger.exception("Could not write skipped option-chain metadata")
+            self._notify("skipped", {"trade_date": day.isoformat()})
+            return self.last_run
         except Exception as exc:
             self.last_run = {"status": "failed", "trade_date": day.isoformat(), "error": str(exc)}
             logger.exception("NIFTY option-chain daily job failed")
