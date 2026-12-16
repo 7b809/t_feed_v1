@@ -71,6 +71,11 @@ class DailyMegaBackupService:
         finally:
             self._lock.release()
 
+    def wait_for_idle(self) -> None:
+        """Block until an active scheduled or manual backup has finished."""
+        self._lock.acquire()
+        self._lock.release()
+
     def _run_locked(self, reason: str) -> dict[str, Any]:
         date_key = datetime.now(IST).strftime("%Y%m%d")
         filename = f"{date_key}_data.zip"
