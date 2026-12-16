@@ -17,6 +17,7 @@ from app.api.levels import router as levels_router
 from app.api.instrument_master import router as instrument_master_router
 from app.api.supertrend import router as supertrend_router
 from app.api.xm_tradeedgepro import router as xm_tradeedgepro_router
+from app.api.mega_backup import router as mega_backup_router
 from app.config import PROJECT_ROOT, settings
 from app.logging_config import configure_logging
 from app.scheduler.scheduler_service import SchedulerService
@@ -27,6 +28,7 @@ from app.services.levels_service import LevelsService
 from app.services.levels_state_store import LevelsStateStore
 from app.services.upstox_instrument_master_service import UpstoxInstrumentMasterService
 from app.services.mongodb_service import MongoDocumentService
+from app.services.mega_backup_service import DailyMegaBackupService
 from app.services.project_info_service import ProjectInfoService
 from app.services.supertrend_feed_service import SupertrendFeedService
 from app.services.supertrend_state_store import SupertrendStateStore
@@ -81,6 +83,7 @@ async def lifespan(app: FastAPI):
     supertrend_service = None
     xm_tradeedgepro_service = None
     option_chain_service = None
+    mega_backup_service = None
     notifier = ProjectNotifier(settings)
     app.state.notifier = notifier
     try:
@@ -127,6 +130,32 @@ async def lifespan(app: FastAPI):
                 app.state.project_info_service = project_info
             else:
                 logger.warning("MONGO_URL not configured; Pivot Levels DB persistence is disabled")
+
+            # MEGA backup is optional: missing credentials never block app startup.
+            if settings.mega_backup_enabled:
+                if settings.mega_email and settings.mega_password:
+                    state_collection = (
+                        mongo.client[settings.mongo_database][settings.mega_backup_collection]
+                        if mongo is not None else None
+                    )
+                    mega_backup_service = DailyMegaBackupService(
+                        data_dir=PROJECT_ROOT / "data",
+                        staging_dir=settings._resolve(settings.mega_backup_staging_dir),
+                        app_name=settings.app_name,
+                        mega_email=settings.mega_email,
+                        mega_password=settings.mega_password,
+                        mega_folder=settings.mega_backup_folder,
+                        retention=settings.mega_backup_retention,
+                        state_collection=state_collection,
+                        telegram_sender=notifier.telegram.send,
+                    )
+                    app.state.mega_backup_service = mega_backup_service
+                    if mongo is None:
+                        logger.warning("MEGA backup enabled without MONGO_URL; backup status history will be log-only")
+                else:
+                    logger.warning("MEGA backup enabled but MEGA_EMAIL/MEGA_PASSWORD are not configured; scheduler will not be added")
+            else:
+                logger.info("MEGA backup disabled by MEGA_BACKUP_ENABLED=false")
 
         with startup_step(6, 10, "Construct feed, indicator, option-chain and state services"):
             upstox = UpstoxService(settings)
@@ -176,7 +205,10 @@ async def lifespan(app: FastAPI):
                     where="lifespan.levels_bootstrap", exc=exc)
 
         with startup_step(10, 10, "Start scheduler and complete application startup"):
-            scheduler = SchedulerService(settings, instrument_master_service, levels_service, option_chain_service)
+            scheduler = SchedulerService(
+                settings, instrument_master_service, levels_service, option_chain_service,
+                mega_backup_service=mega_backup_service,
+            )
             scheduler.set_event_loop(asyncio.get_running_loop())
             app.state.scheduler_service = scheduler
             scheduler.start()
@@ -243,6 +275,7 @@ app.include_router(instrument_master_router)
 app.include_router(supertrend_router)
 app.include_router(xm_tradeedgepro_router)
 app.include_router(levels_router)
+app.include_router(mega_backup_router)
 
 @app.get("/", include_in_schema=False)
 def dashboard():
