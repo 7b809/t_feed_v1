@@ -29,7 +29,9 @@ from app.services.mongodb_service import MongoDocumentService
 from app.services.project_info_service import ProjectInfoService
 from app.services.supertrend_feed_service import SupertrendFeedService
 from app.services.supertrend_state_store import SupertrendStateStore
+from app.services.state_data_migration import migrate_legacy_state_data
 from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProFeedService
+from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
 from app.services.xm_tradeedgepro_advanced_service import XmTradeEdgeProAdvancedService
 from app.services.telegram_service import ProjectNotifier
 from app.services.upstox_client_service import UpstoxService
@@ -53,6 +55,11 @@ async def lifespan(app: FastAPI):
     notifier = ProjectNotifier(settings)
     app.state.notifier = notifier
     try:
+        # Copy legacy indicator snapshots before initializing the new data/ stores.
+        # The old tree is retained as a rollback backup.
+        migrate_legacy_state_data(PROJECT_ROOT / "storage", settings.pivot_levels_path, settings.supertrend_state_path)
+        XmTradeEdgeProStateStore(settings).ensure_index_directories()
+
         # Preserve the last known-good instrument catalog across restarts.
         instruments = InstrumentStore(
             settings.instruments_file,
@@ -100,12 +107,19 @@ async def lifespan(app: FastAPI):
         supertrend_service = SupertrendFeedService(
             settings, broadcaster, instruments, upstox, supertrend_store)
         app.state.supertrend_feed_service = supertrend_service
+        xm_state_store = XmTradeEdgeProStateStore(settings)
         xm_tradeedgepro_service = XmTradeEdgeProFeedService(
-            settings, broadcaster, instruments, upstox)
+            settings, broadcaster, instruments, upstox, xm_state_store)
         app.state.xm_tradeedgepro_service = xm_tradeedgepro_service
         app.state.xm_tradeedgepro_advanced_service = XmTradeEdgeProAdvancedService(
             settings, instruments)
 
+        try:
+            await xm_tradeedgepro_service.bootstrap_indexes()
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("XM-TradeEdgePro canonical index bootstrap failed; service will keep running")
+            await asyncio.to_thread(notifier.notify_exception,
+                where="lifespan.xm_tradeedgepro_bootstrap", exc=exc)
         try:
             await supertrend_service.bootstrap()
         except Exception as exc:  # noqa: BLE001
