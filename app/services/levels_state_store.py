@@ -1,7 +1,7 @@
 # app/services/levels_state_store.py
 #
 # Persists per-index pivot levels to:
-#   storage/mega/index/<folder>/levels.json
+#   data/pivot_levels/index/<folder>/levels.json
 #
 # Where <folder> comes from INDEX_METADATA[key]["folder"] (e.g. "nifty",
 # "banknifty", "midcpnifty", "sensex"). Falls back to underlying.lower()
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 class LevelsStateStore:
     def __init__(self, config: Settings) -> None:
         self.config = config
-        self.base_dir = config.destination_dir
+        self.base_dir = config.pivot_levels_path
 
     # ------------------------------------------------------------------ #
     def levels_file(self, instrument_key: str, meta: dict[str, Any]) -> Path:
