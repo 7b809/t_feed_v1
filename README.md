@@ -56,3 +56,35 @@ Existing Supertrend and XM-TradeEdgePro REST/WebSocket endpoints are unchanged.
 ```bash
 python -m pytest -q
 ```
+
+
+## Runtime data layout
+
+All runtime-generated application data is rooted under `data/`:
+
+```text
+data/
+├── instrument_keys/       # Upstox grouped instrument master
+├── pivot_levels/
+│   └── index/<index>/levels.json
+├── supertrend/
+│   └── index/<index>/supertrend*.json
+└── xm_tradeedgepro/
+    └── index/<index>/xm_tradeedgepro.json
+```
+
+The four canonical indexes (NIFTY, BANKNIFTY, MIDCPNIFTY and SENSEX) are
+warmed by XM-TradeEdgePro at application startup and their daily signals and
+state are atomically persisted in their own index folders. Other
+XM-TradeEdgePro instruments are persisted under
+`data/xm_tradeedgepro/instruments/`.
+
+The state roots are independently configurable through `PIVOT_LEVELS_DIR`,
+`SUPERTREND_STATE_DIR`, and `XM_TRADEEDGEPRO_STATE_DIR`. The instrument
+catalog remains configured through `INSTRUMENTS_DIR`.
+
+On first startup after this update, legacy Pivot Levels and Supertrend JSON
+files under the former `storage/` tree are copied into their new locations.
+A destination file is replaced only when the legacy source has a strictly
+newer modification time. Legacy files are deliberately retained as a rollback
+backup; the application no longer writes new state there.
