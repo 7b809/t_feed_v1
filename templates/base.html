@@ -146,6 +146,71 @@
             margin-left: -2px;
         }
 
+        /* Desktop-only India clock */
+        .navbar-ist-clock {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 174px;
+            height: 42px;
+            margin-left: 6px;
+            padding: 5px 12px;
+            border: 1px solid rgba(96, 165, 250, 0.28);
+            border-radius: 11px;
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 58, 95, 0.72));
+            box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 4px 14px rgba(2, 6, 23, 0.22);
+            color: #e2e8f0;
+            flex: 0 0 auto;
+            font-variant-numeric: tabular-nums;
+        }
+        .navbar-ist-clock-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 29px;
+            height: 29px;
+            border-radius: 8px;
+            background: rgba(59, 130, 246, 0.16);
+            color: #93c5fd;
+            font-size: 0.95rem;
+        }
+        .navbar-ist-clock-copy {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            min-width: 0;
+            line-height: 1.1;
+        }
+        .navbar-ist-clock-time {
+            color: #f8fafc;
+            font-size: 0.98rem;
+            font-weight: 800;
+            letter-spacing: 0.035em;
+            white-space: nowrap;
+        }
+        .navbar-ist-clock-meta {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            margin-top: 3px;
+            color: #93a4ba;
+            font-size: 0.61rem;
+            font-weight: 700;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            white-space: nowrap;
+        }
+        .navbar-ist-clock-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: #34d399;
+            box-shadow: 0 0 7px rgba(52, 211, 153, 0.75);
+        }
+        @media (max-width: 991px) {
+            .navbar-ist-clock { display: none !important; }
+        }
+
         .nav-icon-badge {
             width: 26px;
             height: 26px;
@@ -485,6 +550,14 @@
             <span class="nav-icon-badge auth-theme" id="navAuthIconBadge"><i class="bi bi-shield-lock"></i></span>
             <span id="navAuthLabel">Login</span>
         </a>
+
+        <div class="navbar-ist-clock" id="navbarIstClock" role="timer" aria-label="Current India Standard Time">
+            <span class="navbar-ist-clock-icon"><i class="bi bi-clock-history"></i></span>
+            <span class="navbar-ist-clock-copy">
+                <span class="navbar-ist-clock-time" id="navbarIstTime">--:--:-- --</span>
+                <span class="navbar-ist-clock-meta"><span class="navbar-ist-clock-dot"></span><span id="navbarIstDate">INDIA · IST</span></span>
+            </span>
+        </div>
     </div>
 
     <button class="mobile-nav-toggle" type="button" data-bs-toggle="offcanvas" data-bs-target="#mobileNavDrawer" aria-controls="mobileNavDrawer" aria-label="Open Navigation">
@@ -630,6 +703,43 @@
 
 <script>
     window.apiHost = window.apiHost || window.location.origin;
+</script>
+
+<!-- Desktop navbar clock: always uses India Standard Time and a 12-hour display. -->
+<script>
+(function () {
+    var timeNode = document.getElementById("navbarIstTime");
+    var dateNode = document.getElementById("navbarIstDate");
+    var clockNode = document.getElementById("navbarIstClock");
+    if (!timeNode || !dateNode || !clockNode) return;
+
+    var timeFormatter = new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true
+    });
+    var dateFormatter = new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        weekday: "short",
+        day: "2-digit",
+        month: "short",
+        year: "numeric"
+    });
+
+    function updateIndiaClock() {
+        var now = new Date();
+        timeNode.textContent = timeFormatter.format(now).toUpperCase();
+        dateNode.textContent = dateFormatter.format(now).toUpperCase() + " · IST";
+    }
+
+    updateIndiaClock();
+    window.setInterval(updateIndiaClock, 1000);
+    document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) updateIndiaClock();
+    });
+})();
 </script>
 
 <!-- GLOBAL 401 HANDLING: route expired sessions to the correct sign-in page. -->
