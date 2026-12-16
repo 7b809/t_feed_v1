@@ -48,6 +48,7 @@ template_engine = Jinja2Templates(directory=str(TEMPLATES_DIR))
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Application startup initialization started")
+    cleanup_configured_dirs(settings, phase="startup")
     mongo = None
     scheduler = None
     levels_service = None
@@ -162,15 +163,33 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001
             pass
         if supertrend_service is not None:
-            await supertrend_service.shutdown()
+            try:
+                await supertrend_service.shutdown()
+            except Exception:
+                logger.exception("Supertrend shutdown failed")
         if xm_tradeedgepro_service is not None:
-            await xm_tradeedgepro_service.shutdown()
+            try:
+                await xm_tradeedgepro_service.shutdown()
+            except Exception:
+                logger.exception("XM-TradeEdgePro shutdown failed")
         if scheduler is not None:
-            scheduler.shutdown()
+            try:
+                scheduler.shutdown()
+            except Exception:
+                logger.exception("Scheduler shutdown failed")
         if mongo is not None:
-            mongo.close()
-        notifier.close()
-        logger.info("Application shutdown complete")
+            try:
+                mongo.close()
+            except Exception:
+                logger.exception("MongoDB close failed during shutdown")
+        try:
+            notifier.close()
+        except Exception:
+            logger.exception("Notifier close failed during shutdown")
+        finally:
+            # Always attempt cleanup, even if a service failed to stop cleanly.
+            cleanup_configured_dirs(settings, phase="shutdown")
+            logger.info("Application shutdown complete")
 
 
 def _startup_refresh(service: UpstoxInstrumentMasterService) -> None:
