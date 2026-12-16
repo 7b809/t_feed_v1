@@ -27,11 +27,13 @@ class SchedulerService:
         job_service: UpstoxInstrumentMasterService,
         levels_service=None,
         option_chain_service=None,
+        mega_backup_service=None,
     ):
         self.config = config
         self.job_service = job_service
         self.levels_service = levels_service
         self.option_chain_service = option_chain_service
+        self.mega_backup_service = mega_backup_service
         self.scheduler: BackgroundScheduler | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -77,6 +79,24 @@ class SchedulerService:
                                         timezone=self.config.market_timezone),
                 id="nifty-option-chain-intraday-refresh",
                 replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=30,
+            )
+
+        # Daily MEGA data backup (weekday, default 16:05 Asia/Kolkata).
+        if self.mega_backup_service is not None and self.config.mega_backup_enabled:
+            self.scheduler.add_job(
+                self._run_mega_backup,
+                trigger=CronTrigger(
+                    day_of_week=self.config.mega_backup_weekdays,
+                    hour=self.config.mega_backup_hour,
+                    minute=self.config.mega_backup_minute,
+                    timezone=self.config.schedule_timezone,
+                ),
+                id="ema-project-daily-mega-backup",
+                name="EMA Project Daily MEGA Backup",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=3600,
             )
 
         # Pivot Levels at LEVELS_COMPUTE_HOUR:LEVELS_COMPUTE_MINUTE
@@ -138,6 +158,15 @@ class SchedulerService:
                 logger.debug("NIFTY option-chain intraday refresh result=%s", result)
         except Exception:
             logger.exception("NIFTY option-chain intraday refresh failed")
+
+    def _run_mega_backup(self) -> None:
+        if self.mega_backup_service is None:
+            return
+        try:
+            result = self.mega_backup_service.run_backup(reason="scheduled")
+            logger.info("Scheduled MEGA backup completed status=%s", result.get("status"))
+        except Exception:
+            logger.exception("Scheduled MEGA backup failed unexpectedly")
 
     def _compute_levels(self) -> None:
         if self.levels_service is None or self._loop is None:
