@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -43,6 +43,27 @@ configure_logging(
 )
 logger = logging.getLogger(__name__)
 
+@contextmanager
+def startup_step(number: int, total: int, title: str):
+    """Log a numbered startup step, its duration, and any full exception."""
+    started = asyncio.get_running_loop().time()
+    logger.info("STARTUP STEP %02d/%02d STARTED | %s", number, total, title)
+    try:
+        yield
+    except Exception:
+        elapsed = asyncio.get_running_loop().time() - started
+        logger.exception(
+            "STARTUP STEP %02d/%02d FAILED | %s | elapsed=%.2fs",
+            number, total, title, elapsed,
+        )
+        raise
+    else:
+        elapsed = asyncio.get_running_loop().time() - started
+        logger.info(
+            "STARTUP STEP %02d/%02d COMPLETED | %s | elapsed=%.2fs",
+            number, total, title, elapsed,
+        )
+
 TEMPLATES_DIR = PROJECT_ROOT / "templates"
 template_engine = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
@@ -51,8 +72,9 @@ async def lifespan(app: FastAPI):
     logger.info("Application startup initialization started")
     # Mandatory lifecycle invariant: runtime data/ starts empty on every launch.
     # Fail startup rather than run against a partially-cleared state directory.
-    clear_data_directory(phase="startup")
-    cleanup_configured_dirs(settings, phase="startup")
+    with startup_step(1, 9, "Clear runtime data directory and configured temporary paths"):
+        clear_data_directory(phase="startup")
+        cleanup_configured_dirs(settings, phase="startup")
     mongo = None
     scheduler = None
     levels_service = None
@@ -64,43 +86,47 @@ async def lifespan(app: FastAPI):
     try:
         # Copy legacy indicator snapshots before initializing the new data/ stores.
         # The old tree is retained as a rollback backup.
-        migrate_legacy_state_data(PROJECT_ROOT / "storage", settings.pivot_levels_path, settings.supertrend_state_path)
-        XmTradeEdgeProStateStore(settings).ensure_index_directories()
+        with startup_step(2, 9, "Migrate legacy state and prepare XM-TradeEdgePro index directories"):
+            migrate_legacy_state_data(PROJECT_ROOT / "storage", settings.pivot_levels_path, settings.supertrend_state_path)
+            XmTradeEdgeProStateStore(settings).ensure_index_directories()
 
         # Preserve the last known-good instrument catalog across restarts.
-        instruments = InstrumentStore(
-            settings.instruments_file,
-            search_enabled=settings.instrument_search_enabled,
-            search_api_url=settings.instrument_search_api_url,
-            search_api_key=settings.instrument_search_api_key,
-            search_timeout_seconds=settings.instrument_search_timeout_seconds,
-            search_cache_ttl_seconds=settings.instrument_search_cache_ttl_seconds,
-            search_negative_cache_ttl_seconds=settings.instrument_search_negative_cache_ttl_seconds,
-        )
-        instrument_master_service = UpstoxInstrumentMasterService(settings, instruments, notifier=notifier)
-        app.state.instrument_master_service = instrument_master_service
+        with startup_step(3, 9, "Initialize instrument store and Upstox instrument-master service"):
+            instruments = InstrumentStore(
+                settings.instruments_file,
+                search_enabled=settings.instrument_search_enabled,
+                search_api_url=settings.instrument_search_api_url,
+                search_api_key=settings.instrument_search_api_key,
+                search_timeout_seconds=settings.instrument_search_timeout_seconds,
+                search_cache_ttl_seconds=settings.instrument_search_cache_ttl_seconds,
+                search_negative_cache_ttl_seconds=settings.instrument_search_negative_cache_ttl_seconds,
+            )
+            instrument_master_service = UpstoxInstrumentMasterService(settings, instruments, notifier=notifier)
+            app.state.instrument_master_service = instrument_master_service
 
-        # MongoDB is optional and is used only for Pivot Levels persistence.
-        project_info = None
-        if settings.mongo_url:
-            mongo = MongoDocumentService(settings)
-            app.state.mongo_service = mongo
-            project_info = ProjectInfoService(settings, mongo.client)
-            app.state.project_info_service = project_info
-        else:
-            logger.warning("MONGO_URL not configured; Pivot Levels DB persistence is disabled")
+        with startup_step(4, 9, "Refresh, validate, publish and load the Upstox instrument master"):
+            if settings.refresh_on_startup:
+                logger.info("Startup Upstox instrument-master refresh starting")
+                try:
+                    await asyncio.to_thread(_startup_refresh, instrument_master_service)
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("Startup instrument-master refresh failed; retaining previous catalog")
+                    await asyncio.to_thread(notifier.notify_exception,
+                        where="lifespan.instrument_master_startup_refresh", exc=exc)
+            app.state.instrument_store = instruments
+            logger.info("Instrument lookup ready count=%d directory=%s",
+                        instruments.count(), settings.instruments_file)
 
-        if settings.refresh_on_startup:
-            logger.info("Startup Upstox instrument-master refresh starting")
-            try:
-                await asyncio.to_thread(_startup_refresh, instrument_master_service)
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("Startup instrument-master refresh failed; retaining previous catalog")
-                await asyncio.to_thread(notifier.notify_exception,
-                    where="lifespan.instrument_master_startup_refresh", exc=exc)
-        app.state.instrument_store = instruments
-        logger.info("Instrument lookup ready count=%d directory=%s",
-                    instruments.count(), settings.instruments_file)
+        with startup_step(5, 9, "Initialize optional MongoDB and application services"):
+            # MongoDB is optional and is used only for Pivot Levels persistence.
+            project_info = None
+            if settings.mongo_url:
+                mongo = MongoDocumentService(settings)
+                app.state.mongo_service = mongo
+                project_info = ProjectInfoService(settings, mongo.client)
+                app.state.project_info_service = project_info
+            else:
+                logger.warning("MONGO_URL not configured; Pivot Levels DB persistence is disabled")
 
         upstox = UpstoxService(settings)
         levels_store = LevelsStateStore(settings)
@@ -124,34 +150,41 @@ async def lifespan(app: FastAPI):
             settings, instruments, upstox, notifier=notifier)
         app.state.nifty_option_chain_service = option_chain_service
 
-        try:
-            await xm_tradeedgepro_service.bootstrap_indexes()
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("XM-TradeEdgePro canonical index bootstrap failed; service will keep running")
-            await asyncio.to_thread(notifier.notify_exception,
-                where="lifespan.xm_tradeedgepro_bootstrap", exc=exc)
-        try:
-            await supertrend_service.bootstrap()
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Supertrend bootstrap failed; service will keep running")
-            await asyncio.to_thread(notifier.notify_exception,
-                where="lifespan.supertrend_bootstrap", exc=exc)
-        try:
-            await levels_service.bootstrap()
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Levels bootstrap failed; service will keep running")
-            await asyncio.to_thread(notifier.notify_exception,
-                where="lifespan.levels_bootstrap", exc=exc)
+        with startup_step(6, 9, "Bootstrap XM-TradeEdgePro indexes"):
+            try:
+                await xm_tradeedgepro_service.bootstrap_indexes()
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("XM-TradeEdgePro canonical index bootstrap failed; service will keep running")
+                await asyncio.to_thread(notifier.notify_exception,
+                    where="lifespan.xm_tradeedgepro_bootstrap", exc=exc)
 
-        scheduler = SchedulerService(settings, instrument_master_service, levels_service, option_chain_service)
-        scheduler.set_event_loop(asyncio.get_running_loop())
-        app.state.scheduler_service = scheduler
-        scheduler.start()
-        await asyncio.to_thread(notifier.notify_startup,
-            host=settings.app_host, port=settings.app_port,
-            scheduler_enabled=settings.scheduler_enabled,
-            refresh_on_startup=settings.refresh_on_startup, pid=os.getpid())
-        logger.info("Application startup complete: Upstox instrument master, Pivot Levels, Supertrend and XM-TradeEdgePro initialized")
+        with startup_step(7, 9, "Bootstrap Supertrend state and feed"):
+            try:
+                await supertrend_service.bootstrap()
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Supertrend bootstrap failed; service will keep running")
+                await asyncio.to_thread(notifier.notify_exception,
+                    where="lifespan.supertrend_bootstrap", exc=exc)
+
+        with startup_step(8, 9, "Bootstrap Pivot Levels state"):
+            try:
+                await levels_service.bootstrap()
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Levels bootstrap failed; service will keep running")
+                await asyncio.to_thread(notifier.notify_exception,
+                    where="lifespan.levels_bootstrap", exc=exc)
+
+        with startup_step(9, 9, "Start scheduler and complete application startup"):
+            scheduler = SchedulerService(settings, instrument_master_service, levels_service, option_chain_service)
+            scheduler.set_event_loop(asyncio.get_running_loop())
+            app.state.scheduler_service = scheduler
+            scheduler.start()
+            await asyncio.to_thread(notifier.notify_startup,
+                host=settings.app_host, port=settings.app_port,
+                scheduler_enabled=settings.scheduler_enabled,
+                refresh_on_startup=settings.refresh_on_startup, pid=os.getpid())
+        logger.info("APPLICATION STARTUP COMPLETE | dashboard=http://127.0.0.1:%d/ | docs=http://127.0.0.1:%d/docs",
+                    settings.app_port, settings.app_port)
         yield
     except Exception as exc:
         logger.exception("Lifespan failed")
