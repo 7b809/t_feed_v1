@@ -309,6 +309,13 @@ class XmTradeEdgeProFeedService:
                 continue
             ok += 1
             for payload in result:
+                logger.info(
+                    "XM-TradeEdgePro signal_generated instrument=%s trade_id=%s signal=%s side=%s "
+                    "signal_no=%s timestamp=%s entry=%s stop=%s targets=%s/%s/%s",
+                    key, payload.get("trade_id"), payload.get("signal"), payload.get("side"),
+                    payload.get("signal_no"), payload.get("timestamp_iso"), payload.get("entry"),
+                    payload.get("initial_sl"), payload.get("tp1"), payload.get("tp2"), payload.get("tp3"),
+                )
                 await self.broadcaster.broadcast(payload, [self._channel(key)])
                 emitted += 1
         logger.info(

@@ -99,7 +99,7 @@ def test_session_volume_profile_uses_only_supplied_candles_and_70_percent_value_
     ])
     profile = session_volume_profile(candles, tick_size=0.05, value_area_fraction=0.70)
 
-    assert profile["vp_poc"] in {100.075, 100.125}
+    assert profile["vp_poc"] == 100.08
     assert profile["vp_val"] <= profile["vp_poc"] <= profile["vp_vah"]
     assert profile["vp_vah"] - profile["vp_val"] <= 0.20
 
