@@ -12,14 +12,12 @@ from app.config import INDEX_METADATA, settings
 
 
 def _request(*, option_service=None, index_ready=True):
-    index_keys = list(INDEX_METADATA)
+    keys = list(INDEX_METADATA)
     supertrend_runtime = {
-        (key, "1m"): {"meta": INDEX_METADATA[key]}
-        for key in index_keys
+        (key, "1m"): {"meta": INDEX_METADATA[key]} for key in keys
     } if index_ready else {}
     xm_runtime = {
-        key: {"meta": INDEX_METADATA[key]}
-        for key in index_keys
+        key: {"meta": INDEX_METADATA[key]} for key in keys
     } if index_ready else {}
     state = SimpleNamespace(
         supertrend_feed_service=SimpleNamespace(_runtime=supertrend_runtime),
@@ -35,26 +33,39 @@ def _write_json(path: Path, payload: dict) -> Path:
     return path
 
 
-def test_index_type_returns_only_requested_ready_index():
+def test_index_type_without_index_returns_all_ready_indexes():
+    response = market_data_websocket_instruments(_request(), type="index")
+
+    expected = [
+        {
+            "instrument_key": key,
+            "trading_symbol": metadata["trading_symbol"],
+        }
+        for key, metadata in INDEX_METADATA.items()
+    ]
+    assert response["success"] is True
+    assert response["type"] == "index"
+    assert response["instrument_count"] == len(expected)
+    assert response["instruments"] == expected
+
+
+def test_index_type_with_index_returns_only_requested_index():
     response = market_data_websocket_instruments(
         _request(), index="nifty", type="index"
     )
 
-    assert response["success"] is True
     assert response["index"] == "NIFTY"
-    assert response["type"] == "index"
     assert response["instruments"] == [{
         "instrument_key": "NSE_INDEX|Nifty 50",
         "trading_symbol": "NIFTY",
     }]
 
 
-def test_index_type_returns_empty_when_indicator_runtimes_are_not_ready():
+def test_index_type_excludes_indexes_without_ready_indicator_runtimes():
     response = market_data_websocket_instruments(
-        _request(index_ready=False), index="SENSEX", type="index"
+        _request(index_ready=False), type="index"
     )
 
-    assert response["index"] == "SENSEX"
     assert response["instrument_count"] == 0
     assert response["instruments"] == []
 
@@ -71,8 +82,8 @@ def test_options_type_returns_only_contracts_with_both_indicator_files(tmp_path)
     option_service = SimpleNamespace(
         active_date=today,
         selected=[
-            {"instrument_key": "NSE_FO|58484", "trading_symbol": "NIFTY_24550_CE_22_DEC_26"},
-            {"instrument_key": "NSE_FO|58486", "trading_symbol": "NIFTY_24600_CE_22_DEC_26"},
+            {"instrument_key": "NSE_FO|58484", "trading_symbol": "NIFTY 24550 CE 22 DEC 26"},
+            {"instrument_key": "NSE_FO|58486", "trading_symbol": "NIFTY 24600 CE 22 DEC 26"},
         ],
         paths={"NSE_FO|58484": ready_xm, "NSE_FO|58486": ready_xm},
         supertrend_paths={"NSE_FO|58484": ready_st, "NSE_FO|58486": missing_st},
@@ -86,8 +97,14 @@ def test_options_type_returns_only_contracts_with_both_indicator_files(tmp_path)
     assert response["type"] == "options"
     assert response["instruments"] == [{
         "instrument_key": "NSE_FO|58484",
-        "trading_symbol": "NIFTY_24550_CE_22_DEC_26",
+        "trading_symbol": "NIFTY 24550 CE 22 DEC 26",
     }]
+
+
+def test_options_type_requires_index():
+    with pytest.raises(HTTPException) as exc:
+        market_data_websocket_instruments(_request(), type="options")
+    assert exc.value.status_code == 422
 
 
 def test_options_type_returns_empty_for_index_without_scheduled_option_chain():
