@@ -2,7 +2,10 @@
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals
+from app.services.xm_tradeedgepro_calculator import (
+    _round_entry_to_ten,
+    calculate_tradeedge_signals,
+)
 from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProFeedService
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -115,6 +118,18 @@ def test_index_signal_uses_global_contract_fields():
     assert all(item["contract"] == "INDEX" for item in signals)
     assert all(item["expiry"] is None for item in signals)
     assert all(item["trade_id"].startswith("NIFTY_") for item in signals)
+
+
+
+def test_entry_rounding_uses_signal_direction_only():
+    assert _round_entry_to_ten(25548.45, "BUY") == 25550.0
+    assert _round_entry_to_ten(25548.45, "STRONG BUY") == 25550.0
+    assert _round_entry_to_ten(25558.00, "SELL") == 25550.0
+    assert _round_entry_to_ten(25558.00, "STRONG SELL") == 25550.0
+    assert _round_entry_to_ten(25550.00, "BUY") == 25550.0
+    assert _round_entry_to_ten(25550.00, "SELL") == 25550.0
+    assert _round_entry_to_ten(25551.25, "BUY") == 25560.0
+    assert _round_entry_to_ten(25549.75, "SELL") == 25540.0
 
 
 def test_confirmed_candle_filter_excludes_forming_and_future_candles():
