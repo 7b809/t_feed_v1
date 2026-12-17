@@ -57,12 +57,16 @@ def _option_chain_snapshot(service: Any, today: date) -> dict[str, Any]:
     active_date = getattr(service, "active_date", None)
     selected = list(getattr(service, "selected", None) or [])
     metadata = dict(getattr(service, "metadata", None) or {})
+    # File paths are an internal persistence detail, not a client-facing
+    # WebSocket instrument catalog.
+    metadata.pop("files", None)
     if active_date != today or not selected:
         return {
             "status": "not_ready",
             "trade_date": today.isoformat(),
             "instrument_count": 0,
             "instruments": [],
+            "websocket_instruments": [],
             "metadata": metadata,
         }
 
@@ -101,6 +105,14 @@ def _option_chain_snapshot(service: Any, today: date) -> dict[str, Any]:
         })
 
     ready_count = sum(item["snapshot_status"] == "ready" for item in instruments)
+    websocket_instruments = [
+        {
+            "instrument_key": item["instrument_key"],
+            "trading_symbol": item.get("trading_symbol") or "",
+        }
+        for item in instruments
+        if item["snapshot_status"] == "ready"
+    ]
     return {
         "status": metadata.get("status") or ("success" if ready_count == len(instruments) else "partial_success"),
         "trade_date": today.isoformat(),
@@ -110,6 +122,7 @@ def _option_chain_snapshot(service: Any, today: date) -> dict[str, Any]:
         "failed_count": len(instruments) - ready_count,
         "metadata": metadata,
         "instruments": instruments,
+        "websocket_instruments": websocket_instruments,
     }
 
 
@@ -174,6 +187,31 @@ def build_market_data_response(request: Request, index: str | None = None) -> di
             "option_chain": option_chain,
         })
 
+    # Expose only instruments whose current indicator state is available
+    # for WebSocket delivery. Keep this catalog separate from full snapshots.
+    websocket_instruments: list[dict[str, str]] = []
+    seen_websocket_keys: set[str] = set()
+    for item in output:
+        index_key = item["instrument_key"]
+        index_snapshot_ready = (
+            bool(item["supertrend"]["intervals"])
+            and item["xm_tradeedgepro"] is not None
+        )
+        if index_snapshot_ready and index_key not in seen_websocket_keys:
+            websocket_instruments.append({
+                "instrument_key": index_key,
+                "trading_symbol": str(item["instrument"].get("trading_symbol") or ""),
+            })
+            seen_websocket_keys.add(index_key)
+        for option in item["option_chain"].get("websocket_instruments", []):
+            key = option["instrument_key"]
+            if key not in seen_websocket_keys:
+                websocket_instruments.append({
+                    "instrument_key": key,
+                    "trading_symbol": option.get("trading_symbol") or "",
+                })
+                seen_websocket_keys.add(key)
+
     option_count = sum(
         item["option_chain"].get("instrument_count", 0) for item in output
     )
@@ -190,6 +228,20 @@ def build_market_data_response(request: Request, index: str | None = None) -> di
             ],
         },
         "indexes": output,
+        "websocket_instruments": websocket_instruments,
+    }
+
+
+@router.get("/websocket-instruments")
+def market_data_websocket_instruments(request: Request) -> dict[str, Any]:
+    """Return only today's instruments with ready indicator WebSocket snapshots."""
+    response = build_market_data_response(request)
+    instruments = response.get("websocket_instruments", [])
+    return {
+        "success": True,
+        "generated_at": response["generated_at"],
+        "instrument_count": len(instruments),
+        "instruments": instruments,
     }
 
 
