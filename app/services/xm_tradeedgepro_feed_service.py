@@ -12,7 +12,7 @@ from app.config import INDEX_METADATA, Settings
 from app.services.feed_broadcaster import FeedBroadcaster
 from app.services.instrument_store import InstrumentStore, InstrumentStoreError
 from app.services.upstox_client_service import UpstoxError, UpstoxService
-from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, parse_ts
+from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, contract_type_for, parse_ts
 from app.utils.time_utils import is_market_candle, is_market_open, seconds_until_market_open
 from app.services.xm_tradeedgepro_state_store import XmTradeEdgeProStateStore
 
@@ -407,10 +407,7 @@ class XmTradeEdgeProFeedService:
             "event": "snapshot",
             "indicator": "xm_tradeedgepro",
             "instrument": instrument_key,
-            "contract": (
-                "INDEX" if (runtime["meta"].get("strike_type") or "").upper() == "INDEX"
-                else runtime["meta"].get("underlying") or runtime["meta"].get("trading_symbol")
-            ),
+            "contract": contract_type_for(runtime["meta"], instrument_key),
             "expiry": runtime["meta"].get("expiry"),
             "data_scope": "today_only",
             "today_ist_date": today,
