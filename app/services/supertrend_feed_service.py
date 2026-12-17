@@ -121,9 +121,7 @@ class SupertrendFeedService:
             if ts.astimezone(IST).date() == today:
                 # Retain the optional Pine-derived reference field while
                 # remaining backward-compatible with persisted older records.
-                record = {k: item[k] for k in (
-                    "signal", "price", "confirmed_time", "confirmed_time_price"
-                ) if k in item}
+                record = dict(item)
                 for reference_field in ("enter_at", "sell_at"):
                     if reference_field in item:
                         record[reference_field] = item[reference_field]
@@ -235,6 +233,12 @@ class SupertrendFeedService:
             signals, state = calculate_supertrend(
                 candles, self.config.supertrend_period,
                 self.config.supertrend_multiplier, self.config.supertrend_change_atr,
+                source=self.config.supertrend_source,
+                stoploss_mode=self.config.supertrend_stoploss_mode,
+                stoploss_atr_multiplier=self.config.supertrend_stoploss_atr_multiplier,
+                stoploss_percent=self.config.supertrend_stoploss_percent,
+                stoploss_fixed_ticks=self.config.supertrend_stoploss_fixed_ticks,
+                tick_size=float(runtime["meta"].get("tick_size") or self.config.supertrend_tick_size),
             )
         except (asyncio.TimeoutError, UpstoxError, ValueError) as exc:
             logger.warning("Supertrend warmup failed for %s interval=%s: %s",
@@ -257,7 +261,11 @@ class SupertrendFeedService:
                 "atr_period": self.config.supertrend_period,
                 "atr_multiplier": self.config.supertrend_multiplier,
                 "change_atr": self.config.supertrend_change_atr,
-                "source": "hl2",
+                "source": self.config.supertrend_source,
+                "stoploss_mode": self.config.supertrend_stoploss_mode,
+                "stoploss_atr_multiplier": self.config.supertrend_stoploss_atr_multiplier,
+                "stoploss_percent": self.config.supertrend_stoploss_percent,
+                "stoploss_fixed_ticks": self.config.supertrend_stoploss_fixed_ticks,
             },
             "today_ist_date": today.isoformat(), "data_scope": "today_only",
             "signals": runtime["signals"], "state": runtime["state"],
@@ -356,6 +364,12 @@ class SupertrendFeedService:
         calculated, state = calculate_supertrend(
             candles, self.config.supertrend_period,
             self.config.supertrend_multiplier, self.config.supertrend_change_atr,
+            source=self.config.supertrend_source,
+            stoploss_mode=self.config.supertrend_stoploss_mode,
+            stoploss_atr_multiplier=self.config.supertrend_stoploss_atr_multiplier,
+            stoploss_percent=self.config.supertrend_stoploss_percent,
+            stoploss_fixed_ticks=self.config.supertrend_stoploss_fixed_ticks,
+            tick_size=float(runtime["meta"].get("tick_size") or self.config.supertrend_tick_size),
         )
         today = _now_ist().date()
         current = self._today_signals(calculated, today)
@@ -423,7 +437,12 @@ class SupertrendFeedService:
             "parameters": {
                 "atr_period": self.config.supertrend_period,
                 "atr_multiplier": self.config.supertrend_multiplier,
-                "change_atr": self.config.supertrend_change_atr, "source": "hl2",
+                "change_atr": self.config.supertrend_change_atr,
+                "source": self.config.supertrend_source,
+                "stoploss_mode": self.config.supertrend_stoploss_mode,
+                "stoploss_atr_multiplier": self.config.supertrend_stoploss_atr_multiplier,
+                "stoploss_percent": self.config.supertrend_stoploss_percent,
+                "stoploss_fixed_ticks": self.config.supertrend_stoploss_fixed_ticks,
             },
             "trend": "up" if state.get("trend", 1) == 1 else "down",
             "supertrend": state.get("supertrend"), "atr": state.get("atr"),

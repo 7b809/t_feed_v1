@@ -274,10 +274,22 @@ class NiftyOptionChainService:
         today_1m = _confirmed_today(self._api(self.upstox.intraday_minutes, key, 1), day, now, 1, self.config)
         today_15m = _confirmed_today(self._api(self.upstox.intraday_minutes, key, 15), day, now, 15, self.config)
         all_1m, all_15m = _merge(history["1m"], today_1m), _merge(history["15m"], today_15m)
-        st1, _ = calculate_supertrend(all_1m, self.config.supertrend_period,
-                                         self.config.supertrend_multiplier, self.config.supertrend_change_atr)
-        st15, _ = calculate_supertrend(all_15m, self.config.supertrend_period,
-                                       self.config.supertrend_multiplier, self.config.supertrend_change_atr)
+        calculation_options = {
+            "source": self.config.supertrend_source,
+            "stoploss_mode": self.config.supertrend_stoploss_mode,
+            "stoploss_atr_multiplier": self.config.supertrend_stoploss_atr_multiplier,
+            "stoploss_percent": self.config.supertrend_stoploss_percent,
+            "stoploss_fixed_ticks": self.config.supertrend_stoploss_fixed_ticks,
+            "tick_size": float(instrument.get("tick_size") or self.config.supertrend_tick_size),
+        }
+        st1, _ = calculate_supertrend(
+            all_1m, self.config.supertrend_period, self.config.supertrend_multiplier,
+            self.config.supertrend_change_atr, **calculation_options,
+        )
+        st15, _ = calculate_supertrend(
+            all_15m, self.config.supertrend_period, self.config.supertrend_multiplier,
+            self.config.supertrend_change_atr, **calculation_options,
+        )
         xm, _ = calculate_tradeedge_signals(
             all_1m, key, {**instrument, "underlying": "NIFTY",
                           "strike_type": instrument.get("instrument_type")}, day)
@@ -360,6 +372,16 @@ class NiftyOptionChainService:
                                     "historical_days_15m": self.config.supertrend_history_days,
                                     "historical_data_persisted": False},
                 "indicators": {"supertrend": ["1m", "15m"], "xm_tradeedgepro": ["1m"]},
+                "supertrend_parameters": {
+                    "atr_period": self.config.supertrend_period,
+                    "atr_multiplier": self.config.supertrend_multiplier,
+                    "change_atr": self.config.supertrend_change_atr,
+                    "source": self.config.supertrend_source,
+                    "stoploss_mode": self.config.supertrend_stoploss_mode,
+                    "stoploss_atr_multiplier": self.config.supertrend_stoploss_atr_multiplier,
+                    "stoploss_percent": self.config.supertrend_stoploss_percent,
+                    "stoploss_fixed_ticks": self.config.supertrend_stoploss_fixed_ticks,
+                },
                 "errors": [], "files": {},
             }
             self._write_meta()

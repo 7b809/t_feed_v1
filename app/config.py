@@ -183,6 +183,12 @@ class Settings:
     supertrend_period: int = _int("SUPERTREND_PERIOD", 10)
     supertrend_multiplier: float = _float("SUPERTREND_MULTIPLIER", 3.0)
     supertrend_change_atr: bool = _bool("SUPERTREND_CHANGE_ATR", True)
+    supertrend_source: str = os.getenv("SUPERTREND_SOURCE", "hl2").strip().lower()
+    supertrend_stoploss_mode: str = os.getenv("SUPERTREND_STOPLOSS_MODE", "ATR").strip().lower()
+    supertrend_stoploss_atr_multiplier: float = _float("SUPERTREND_STOPLOSS_ATR_MULTIPLIER", 1.5)
+    supertrend_stoploss_percent: float = _float("SUPERTREND_STOPLOSS_PERCENT", 1.0)
+    supertrend_stoploss_fixed_ticks: int = _int("SUPERTREND_STOPLOSS_FIXED_TICKS", 50)
+    supertrend_tick_size: float = _float("SUPERTREND_TICK_SIZE", 0.05)
     supertrend_history_days: int = _int("SUPERTREND_HISTORY_DAYS", 10)
     # Comma-separated Upstox minute intervals. 1m keeps the legacy file/channel names.
     supertrend_intervals: str = os.getenv("SUPERTREND_INTERVALS", "1m,5m,15m,30m")
@@ -338,6 +344,18 @@ class Settings:
             raise ValueError("SUPERTREND_PERIOD must be >= 1")
         if self.supertrend_multiplier <= 0:
             raise ValueError("SUPERTREND_MULTIPLIER must be > 0")
+        if self.supertrend_source not in {"hl2", "close", "hlc3", "ohlc4"}:
+            raise ValueError("SUPERTREND_SOURCE must be one of hl2, close, hlc3, ohlc4")
+        if self.supertrend_stoploss_mode not in {"atr", "percent", "fixed ticks", "fixed_ticks", "supertrend line", "supertrend_line"}:
+            raise ValueError("SUPERTREND_STOPLOSS_MODE must be ATR, Percent, Fixed Ticks, or Supertrend Line")
+        if not math.isfinite(self.supertrend_stoploss_atr_multiplier) or self.supertrend_stoploss_atr_multiplier <= 0:
+            raise ValueError("SUPERTREND_STOPLOSS_ATR_MULTIPLIER must be finite and > 0")
+        if not math.isfinite(self.supertrend_stoploss_percent) or self.supertrend_stoploss_percent <= 0:
+            raise ValueError("SUPERTREND_STOPLOSS_PERCENT must be finite and > 0")
+        if self.supertrend_stoploss_fixed_ticks < 1:
+            raise ValueError("SUPERTREND_STOPLOSS_FIXED_TICKS must be >= 1")
+        if not math.isfinite(self.supertrend_tick_size) or self.supertrend_tick_size <= 0:
+            raise ValueError("SUPERTREND_TICK_SIZE must be finite and > 0")
         if self.supertrend_history_days < 1:
             raise ValueError("SUPERTREND_HISTORY_DAYS must be >= 1")
         supported_supertrend_intervals = {1, 2, 3, 5, 10, 15, 30}
