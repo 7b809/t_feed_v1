@@ -207,7 +207,7 @@ class SupertrendFeedService:
             *(self._warm_up(key, interval) for key, interval in identities),
             return_exceptions=True,
         )
-        failures = sum(isinstance(result, BaseException) for result in results)
+        failures = sum(result is not True for result in results)
         logger.info(
             "Supertrend warmup complete instruments=%d subscriptions=%d failed=%d duration=%.2fs",
             len({key for key, _ in identities}), len(identities), failures,
@@ -232,17 +232,17 @@ class SupertrendFeedService:
             self._merge_candles(historical, intraday), _now_ist(), minutes
         )
 
-    async def _warm_up(self, key: str, interval: str) -> None:
+    async def _warm_up(self, key: str, interval: str) -> bool:
         runtime = self._runtime.get((key, interval))
         if runtime is None:
-            return
+            return False
         try:
             candles = await self._fetch_candles(key, interval)
             if not candles:
                 if self.config.verbose_logging:
                     logger.info("Supertrend warmup: no confirmed candles for %s interval=%s",
                                 key, interval)
-                return
+                return False
             signals, state = calculate_supertrend(
                 candles, self.config.supertrend_period,
                 self.config.supertrend_multiplier, self.config.supertrend_change_atr,
@@ -256,7 +256,7 @@ class SupertrendFeedService:
         except (asyncio.TimeoutError, UpstoxError, ValueError) as exc:
             logger.warning("Supertrend warmup failed for %s interval=%s: %s",
                            key, interval, exc)
-            return
+            return False
         today = _now_ist().date()
         runtime["history"] = candles
         runtime["signals"] = self._today_signals(signals, today)
@@ -267,6 +267,7 @@ class SupertrendFeedService:
                 "Supertrend warmup instrument complete %s interval=%s candles=%d today_signals=%d trend=%s",
                 key, interval, len(candles), len(runtime["signals"]), state.get("trend"),
             )
+        return True
 
     def _persist(self, key: str, interval: str, runtime: dict, today) -> None:
         self.state_store.save(key, runtime["meta"], {
