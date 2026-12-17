@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
 from app.api.health import router as health_router
+from app.api.market_data import router as market_data_router
 from app.api.levels import router as levels_router
 from app.api.instrument_master import router as instrument_master_router
 from app.api.supertrend import router as supertrend_router
@@ -373,6 +374,7 @@ def _startup_refresh(service: UpstoxInstrumentMasterService) -> None:
 
 app = FastAPI(title=settings.app_name, version="1.6.0", lifespan=lifespan)
 app.include_router(health_router)
+app.include_router(market_data_router)
 app.include_router(instrument_master_router)
 app.include_router(supertrend_router)
 app.include_router(xm_tradeedgepro_router)
