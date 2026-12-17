@@ -88,16 +88,16 @@ class XmTradeEdgeProFeedService:
                 logger.exception("XM-TradeEdgePro canonical index bootstrap failed instrument=%s", key)
 
         await asyncio.gather(*(warm_index(key, meta) for key, meta in INDEX_METADATA.items()))
-        if failures:
-            failed = ", ".join(key for key, _ in failures)
-            raise XmTradeEdgeProError(
-                f"Mandatory XM-TradeEdgePro index bootstrap failed for: {failed}"
-            )
         logger.info(
             "XM-TradeEdgePro index bootstrap complete indexes=%d failed=%d duration=%.2fs",
             len(INDEX_METADATA), len(failures),
             (_now_ist() - bootstrap_started).total_seconds(),
         )
+        if failures:
+            failed = ", ".join(key for key, _ in failures)
+            raise XmTradeEdgeProError(
+                f"Mandatory XM-TradeEdgePro index bootstrap failed for: {failed}"
+            )
         if self._subscribed and (self._live_task is None or self._live_task.done()):
             self._live_task = asyncio.create_task(self._live_loop(), name="xm-tradeedgepro-live-loop")
 
