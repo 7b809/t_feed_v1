@@ -215,59 +215,6 @@ def _symbol_label(meta: dict[str, Any]) -> str:
 
 
 
-def session_volume_profile(
-    session_candles: pd.DataFrame, tick_size: float = 0.05, value_area_fraction: float = 0.70,
-) -> dict[str, float | None]:
-    """Return session POC/VAH/VAL using only candles supplied to this call.
-
-    Each candle's volume is distributed evenly across the tick-sized price bins
-    touched by its low-high range. Value area expands outwards from POC, choosing
-    the adjacent side with greater volume until the configured fraction is met.
-    """
-    tick = float(tick_size)
-    if not np.isfinite(tick) or tick <= 0:
-        tick = 0.05
-    fraction = min(max(float(value_area_fraction), 0.01), 1.0)
-    profile: dict[int, float] = {}
-    for candle in session_candles.itertuples(index=False):
-        low = float(candle.low)
-        high = float(candle.high)
-        volume = max(float(candle.volume or 0), 0.0)
-        if not np.isfinite(low) or not np.isfinite(high) or not np.isfinite(volume):
-            continue
-        first_bin = int(np.floor(min(low, high) / tick + 1e-9))
-        last_bin = int(np.floor(max(low, high) / tick + 1e-9))
-        bins = range(first_bin, last_bin + 1)
-        allocation = volume / max(last_bin - first_bin + 1, 1)
-        for price_bin in bins:
-            profile[price_bin] = profile.get(price_bin, 0.0) + allocation
-
-    if not profile or sum(profile.values()) <= 0:
-        return {"vp_poc": None, "vp_vah": None, "vp_val": None}
-
-    poc_bin = max(profile, key=lambda price_bin: (profile[price_bin], -price_bin))
-    lower_bin = upper_bin = poc_bin
-    accumulated = profile[poc_bin]
-    target = sum(profile.values()) * fraction
-    while accumulated < target:
-        lower_volume = profile.get(lower_bin - 1, 0.0)
-        upper_volume = profile.get(upper_bin + 1, 0.0)
-        if lower_volume <= 0 and upper_volume <= 0:
-            break
-        if upper_volume >= lower_volume:
-            upper_bin += 1
-            accumulated += upper_volume
-        else:
-            lower_bin -= 1
-            accumulated += lower_volume
-
-    return {
-        "vp_poc": round((poc_bin + 0.5) * tick, 2),
-        "vp_vah": round((upper_bin + 1) * tick, 2),
-        "vp_val": round(lower_bin * tick, 2),
-    }
-
-
 def calculate_tradeedge_signals(
     raw_candles: list[dict[str, Any]],
     instrument_key: str,
@@ -293,7 +240,6 @@ def calculate_tradeedge_signals(
                 "high": float(candle["high"]),
                 "low": float(candle["low"]),
                 "close": close_value,
-                "volume": float(candle.get("volume", 0) or 0),
             }
             if not all(np.isfinite(row[name]) for name in ("open", "high", "low", "close")):
                 continue
@@ -375,14 +321,6 @@ def calculate_tradeedge_signals(
         strong_sell = (not is_bull) and trend_value == -1
         # Keep direction machine-readable and independent from trend strength.
         signal_name = "BUY" if is_bull else "SELL"
-        session_frame = frame.iloc[:index + 1]
-        session_frame = session_frame[
-            session_frame["timestamp"].map(lambda value: value.date() == ts.date())
-        ]
-        profile = session_volume_profile(
-            session_frame, float(meta.get("tick_size") or 0.05)
-        )
-
         entry = float(close.iloc[index])
         stop = float(atr_stop[index])
         risk = entry - stop
@@ -418,7 +356,6 @@ def calculate_tradeedge_signals(
             "macd_histogram": _safe_float(macd_histogram.iloc[index]),
             "adx": _safe_float(adx.iloc[index]),
             "trend": trend_value,
-            **profile,
         })
 
     today_signal_count = 0
@@ -442,7 +379,5 @@ def calculate_tradeedge_signals(
         "adx": _safe_float(adx.iloc[-1]),
         "candle_count": len(frame),
         "today_signal_count": today_signal_count,
-        "volume_profile_method": "session_range_volume_70pct",
-        "volume_profile_tick_size": float(meta.get("tick_size") or 0.05),
     }
     return signals, state
