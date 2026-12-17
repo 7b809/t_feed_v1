@@ -154,6 +154,8 @@ def test_option_chain_api_calls_are_globally_paced(monkeypatch):
     config = SimpleNamespace(
         option_chain_max_workers=5,
         option_chain_api_min_interval_seconds=0.1,
+        refresh_retries=3,
+        retry_backoff_seconds=0,
         xm_tradeedgepro_state_path=Path("."),
         supertrend_state_path=Path("."),
     )
