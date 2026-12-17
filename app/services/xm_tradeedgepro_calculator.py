@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -196,6 +197,22 @@ def compute_trend_state(
     return pd.Series(trend, index=close.index), pd.Series(band, index=close.index)
 
 
+def _round_entry_to_ten(entry: float, signal: str) -> float:
+    """Round only the published entry to a 10-point level by signal direction."""
+    signal_name = str(signal).strip().upper().replace("_", " ")
+    rounding = (
+        ROUND_CEILING if signal_name in {"BUY", "STRONG BUY"}
+        else ROUND_FLOOR if signal_name in {"SELL", "STRONG SELL"}
+        else None
+    )
+    if rounding is None:
+        return round(float(entry), 2)
+    rounded = (Decimal(str(round(float(entry), 2))) / Decimal("10")).to_integral_value(
+        rounding=rounding
+    ) * Decimal("10")
+    return float(rounded)
+
+
 def _safe_float(value: Any) -> float | None:
     try:
         if value is None or pd.isna(value):
@@ -375,7 +392,7 @@ def calculate_tradeedge_signals(
             "time": ts.strftime("%d-%b-%Y %I:%M:%S %p") + " IST",
             "timestamp_iso": ts.isoformat(),
             "price": round(entry, 2),
-            "entry": round(entry, 2),
+            "entry": _round_entry_to_ten(entry, signal_name),
             "initial_sl": round(stop, 2),
             "tp1": round(tp1, 2),
             "tp2": round(tp2, 2),
