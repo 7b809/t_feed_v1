@@ -97,10 +97,44 @@ def test_options_type_returns_only_contracts_with_both_indicator_files(tmp_path)
 
     assert response["index"] == "NIFTY"
     assert response["type"] == "options"
+    assert response["status"] == "in_progress"
+    assert response["instrument_count"] == 2
+    assert response["processed_count"] == 1
+    assert response["failed_count"] == 0
     assert response["instruments"] == [{
         "instrument_key": "NSE_FO|58484",
         "trading_symbol": "NIFTY 24550 CE 22 DEC 26",
     }]
+
+
+def test_options_type_reports_completed_when_all_selected_instruments_are_ready(tmp_path):
+    today = datetime.now(ZoneInfo(settings.market_timezone)).date()
+    xm_a = _write_json(tmp_path / "xm" / "A.json", {"xm_tradeedgepro": {"signals": []}})
+    xm_b = _write_json(tmp_path / "xm" / "B.json", {"xm_tradeedgepro": {"signals": []}})
+    st_a = _write_json(tmp_path / "st" / "A.json", {"supertrend": {"1minute": {"signals": []}}})
+    st_b = _write_json(tmp_path / "st" / "B.json", {"supertrend": {"1minute": {"signals": []}}})
+    selected = [
+        {"instrument_key": "NSE_FO|A", "trading_symbol": "NIFTY A"},
+        {"instrument_key": "NSE_FO|B", "trading_symbol": "NIFTY B"},
+    ]
+    option_service = SimpleNamespace(
+        active_date=today,
+        selected=selected,
+        paths={"NSE_FO|A": xm_a, "NSE_FO|B": xm_b},
+        supertrend_paths={"NSE_FO|A": st_a, "NSE_FO|B": st_b},
+        metadata={"status": "success", "instrument_summary": {"processed": 2, "failed": 0}},
+        last_run={"status": "success"},
+    )
+
+    response = market_data_websocket_instruments(
+        _request(option_service=option_service), index="NIFTY", type="options"
+    )
+
+    assert response["status"] == "completed"
+    assert response["instrument_count"] == 2
+    assert response["processed_count"] == 2
+    assert response["failed_count"] == 0
+    assert len(response["instruments"]) == 2
 
 
 def test_options_type_requires_index():
