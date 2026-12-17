@@ -365,7 +365,7 @@ class NiftyOptionChainService:
             selection_time = time(self.config.option_chain_selection_hour,
                                   self.config.option_chain_selection_minute,
                                   self.config.option_chain_selection_second)
-            if (self.last_run.get("status") == "pending"
+            if (self.last_run.get("status") in {"pending", "not_started"}
                     and is_market_open(now, self.config)
                     and now.time().replace(tzinfo=None) >= selection_time):
                 return self.run_daily()
