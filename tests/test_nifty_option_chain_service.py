@@ -10,6 +10,7 @@ from app.services.nifty_option_chain_service import (
 )
 
 
+
 class FakeInstrumentStore:
     def __init__(self, records):
         self.records = records
@@ -133,3 +134,54 @@ def test_option_chain_writes_only_xm_signals_and_separate_supertrend_signals():
     assert xm_payload["instrument"] == supertrend_payload["instrument"]
     assert xm_payload["instrument"]["instrument_key"] == "NSE_FO|58621"
     assert xm_payload["instrument"]["expiry"] == "2026-12-22"
+
+
+
+def test_option_chain_api_calls_are_globally_paced(monkeypatch):
+    from app.services import nifty_option_chain_service as module
+
+    clock = [100.0]
+    waits = []
+
+    class FakeEvent:
+        def wait(self, delay):
+            waits.append(delay)
+            clock[0] += delay
+
+    monkeypatch.setattr(module.monotonic_time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module.threading, "Event", FakeEvent)
+
+    config = SimpleNamespace(
+        option_chain_max_workers=5,
+        option_chain_api_min_interval_seconds=0.1,
+    )
+    service = NiftyOptionChainService(config, FakeInstrumentStore([]), None)
+
+    assert service._api(lambda: "first") == "first"
+    assert service._api(lambda: "second") == "second"
+    assert service._api(lambda: "third") == "third"
+
+    assert len(waits) == 2
+    assert all(delay >= 0.099 for delay in waits)
+
+
+def test_option_chain_api_retries_after_failure_with_rate_gate(monkeypatch):
+    from app.services import nifty_option_chain_service as module
+
+    config = SimpleNamespace(
+        option_chain_max_workers=5,
+        option_chain_api_min_interval_seconds=0,
+        refresh_retries=2,
+        retry_backoff_seconds=0,
+    )
+    service = NiftyOptionChainService(config, FakeInstrumentStore([]), None)
+    attempts = [0]
+
+    def flaky_request():
+        attempts[0] += 1
+        if attempts[0] == 1:
+            raise RuntimeError("temporary API failure")
+        return "recovered"
+
+    assert service._api(flaky_request) == "recovered"
+    assert attempts[0] == 2
