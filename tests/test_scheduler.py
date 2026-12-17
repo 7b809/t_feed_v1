@@ -2,7 +2,6 @@ from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from services import readiness_service, isolation_service
 from importlib import import_module
 
 scheduler_module = import_module("scheduler")
@@ -28,11 +27,14 @@ def test_start_scheduler_registers_weekday_jobs(monkeypatch):
     monkeypatch.setattr(scheduler_module, "_scheduler", None)
     scheduler_module.start_scheduler()
     jobs = captured["jobs"]
-    assert [job[2] for job in jobs] == ["daily_readiness", "nifty_ohlc", "nifty_isolation"]
-    assert [job[0].kwargs["hour"] for job in jobs] == [9, 9, 9]
-    assert [job[0].kwargs["minute"] for job in jobs] == [0, 16, 18]
+    assert [job[2] for job in jobs] == ["daily_readiness", "nifty_ohlc", "nifty_isolation", "minute_candles"]
+    assert [job[0].kwargs["hour"] for job in jobs[:3]] == [9, 9, 9]
+    assert [job[0].kwargs["minute"] for job in jobs[:3]] == [0, 16, 18]
     assert jobs[1][0].kwargs["second"] == 10
     assert jobs[2][0].kwargs["second"] == 10
+    assert jobs[3][0].kwargs["second"] == 10
+    assert jobs[3][0].kwargs["hour"] == "9-15"
+    assert jobs[3][0].kwargs["minute"] == "*"
     scheduler_module._scheduler = None
 
 
