@@ -24,6 +24,7 @@ class WebSocketFeedManager:
         self._lock = threading.RLock()
         self._workers: dict[str, tuple[threading.Thread, threading.Event]] = {}
         self._ready_notified: set[str] = set()
+        self._session_date: str | None = None
 
     def _feed_url(self, indicator: str, instrument_key: str) -> str:
         base = EMA_WS_BASE_URL.rstrip("/")
@@ -50,14 +51,15 @@ class WebSocketFeedManager:
         )
 
     def _notify_ready_once(self, worker_key: str, indicator: str, symbol: str, instrument_key: str) -> None:
+        notification_key = f"{worker_key}:{datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()}"
         with self._lock:
-            if worker_key in self._ready_notified:
+            if notification_key in self._ready_notified:
                 return
         try:
             from services.telegram_service import TelegramService
             TelegramService().send_feed_ready(indicator, symbol, instrument_key)
             with self._lock:
-                self._ready_notified.add(worker_key)
+                self._ready_notified.add(notification_key)
             logger.info("%s | Feed-ready Telegram notification sent", worker_key)
         except Exception:
             # Notification failures must not tear down a healthy feed.
@@ -126,6 +128,14 @@ class WebSocketFeedManager:
         logger.info("%s | Feed worker stopped", worker_key)
 
     def start_for_isolation(self, isolation: dict) -> list[str]:
+        today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
+        with self._lock:
+            new_trading_day = self._session_date is not None and self._session_date != today
+        if new_trading_day:
+            logger.info("New trading date %s detected; restarting previous day's feed workers", today)
+            self.stop_all()
+        with self._lock:
+            self._session_date = today
         instruments = [{"trading_symbol": INDEX_SYMBOL, "instrument_key": INDEX_KEY}]
         for side in ("CE", "PE"):
             item = isolation.get("instruments", {}).get(side)
@@ -163,6 +173,7 @@ class WebSocketFeedManager:
             for _, (_, stop_event) in workers:
                 stop_event.set()
             self._workers.clear()
+            self._ready_notified.clear()
         for worker_key, (thread, _) in workers:
             thread.join(timeout=3)
             if thread.is_alive():
