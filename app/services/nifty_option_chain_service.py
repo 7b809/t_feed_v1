@@ -68,6 +68,54 @@ def _merge(*groups: list[dict]) -> list[dict]:
 def _today_signals(rows: list[dict], day: date, field: str) -> list[dict]:
     return [row for row in rows or [] if (stamp := _ts(row.get(field))) and stamp.date() == day]
 
+
+def _option_instrument_metadata(instrument: dict[str, Any], day: date) -> dict[str, Any]:
+    """Return catalog metadata only; never include market candles or indicator state."""
+    return {
+        "instrument_key": instrument.get("instrument_key"),
+        "trading_symbol": instrument.get("trading_symbol"),
+        "weekly": instrument.get("weekly"),
+        "segment": instrument.get("segment"),
+        "name": instrument.get("name"),
+        "exchange": instrument.get("exchange"),
+        "expiry": instrument.get("expiry_date") or instrument.get("expiry"),
+        "instrument_type": instrument.get("instrument_type"),
+        "asset_symbol": instrument.get("asset_symbol"),
+        "underlying_symbol": instrument.get("underlying_symbol"),
+        "asset_key": instrument.get("asset_key"),
+        "underlying_key": instrument.get("underlying_key"),
+        "strike_price": instrument.get("strike_price"),
+        "lot_size": instrument.get("lot_size"),
+        "minimum_lot": instrument.get("minimum_lot"),
+        "freeze_quantity": instrument.get("freeze_quantity"),
+        "exchange_token": instrument.get("exchange_token"),
+        "tick_size": instrument.get("tick_size"),
+        "qty_multiplier": instrument.get("qty_multiplier"),
+        "date": day.isoformat(),
+    }
+
+
+def _option_signal_payloads(
+    instrument: dict[str, Any], day: date, xm_signals: list[dict],
+    supertrend_1m: list[dict], supertrend_15m: list[dict],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build isolated XM-TradeEdgePro and Supertrend option signal documents."""
+    metadata = _option_instrument_metadata(instrument, day)
+    xm_payload = {
+        "date": day.isoformat(),
+        "instrument": metadata,
+        "xm_tradeedgepro": {"signals": xm_signals},
+    }
+    supertrend_payload = {
+        "date": day.isoformat(),
+        "instrument": metadata,
+        "supertrend": {
+            "1minute": {"signals": supertrend_1m},
+            "15minute": {"signals": supertrend_15m},
+        },
+    }
+    return xm_payload, supertrend_payload
+
 def _safe(value: Any) -> Any:
     if isinstance(value, dict): return {str(k): _safe(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)): return [_safe(v) for v in value]
@@ -91,13 +139,16 @@ class NiftyOptionChainService:
     def __init__(self, config, instruments, upstox, notifier=None):
         self.config, self.instruments, self.upstox, self.notifier = config, instruments, upstox, notifier
         self.base = config.xm_tradeedgepro_state_path / "option_chain" / "nifty"
+        self.supertrend_base = config.supertrend_state_path / "option_chain" / "nifty"
         self.lock = threading.Lock()
         self.cache_lock = threading.RLock()
         self.active_date = None
         self.selected = []
         self.history = {}
         self.paths = {}
+        self.supertrend_paths = {}
         self.day_dir = None
+        self.supertrend_day_dir = None
         self.metadata = {}
         self.last_run = {"status": "not_started"}
 
@@ -213,32 +264,17 @@ class NiftyOptionChainService:
         xm, xm_state = calculate_tradeedge_signals(
             all_1m, key, {**instrument, "underlying": "NIFTY",
                           "strike_type": instrument.get("instrument_type")}, day)
-        payload = {
-            "date": day.isoformat(), "instrument_key": key,
-            "trading_symbol": instrument.get("trading_symbol"),
-            "weekly": instrument.get("weekly"), "segment": instrument.get("segment"),
-            "name": instrument.get("name"), "exchange": instrument.get("exchange"),
-            "expiry": instrument.get("expiry_date"),
-            "instrument_type": instrument.get("instrument_type"),
-            "asset_symbol": instrument.get("asset_symbol"),
-            "underlying_symbol": instrument.get("underlying_symbol"),
-            "asset_key": instrument.get("asset_key"), "underlying_key": instrument.get("underlying_key"),
-            "strike_price": instrument.get("strike_price"), "lot_size": instrument.get("lot_size"),
-            "minimum_lot": instrument.get("minimum_lot"), "freeze_quantity": instrument.get("freeze_quantity"),
-            "exchange_token": instrument.get("exchange_token"), "tick_size": instrument.get("tick_size"),
-            "qty_multiplier": instrument.get("qty_multiplier"),
-            "candles": {"1minute": today_1m, "15minute": today_15m},
-            "indicators": {
-                "supertrend_1minute": {"signals": _today_signals(st1, day, "confirmed_time"), "state": st1_state},
-                "supertrend_15minute": {"signals": _today_signals(st15, day, "confirmed_time"), "state": st15_state},
-                "xm_tradeedgepro_1minute": {"signals": _today_signals(xm, day, "timestamp_iso"), "state": xm_state},
-            },
-            "calculation": {"historical_warmup_1m_candles": len(history["1m"]),
-                            "historical_warmup_15m_candles": len(history["15m"]),
-                            "historical_data_persisted": False, "data_scope": "today_only",
-                            "last_processed_at": now.isoformat()},
-        }
-        _atomic_json(self.paths[key], payload)
+        xm_payload, supertrend_payload = _option_signal_payloads(
+            instrument, day,
+            _today_signals(xm, day, "timestamp_iso"),
+            _today_signals(st1, day, "confirmed_time"),
+            _today_signals(st15, day, "confirmed_time"),
+        )
+        # XM-TradeEdgePro and Supertrend are persisted independently. The XM
+        # option document contains only instrument metadata and XM signals;
+        # Supertrend option signals live under data/supertrend/option_chain.
+        _atomic_json(self.paths[key], xm_payload)
+        _atomic_json(self.supertrend_paths[key], supertrend_payload)
         return {"instrument_key": key, "file": self.paths[key].name,
                 "candles_1m": len(today_1m), "candles_15m": len(today_15m)}
 
@@ -255,8 +291,11 @@ class NiftyOptionChainService:
                 or started.time().replace(tzinfo=None) < selection_time):
             return {"status": "outside_market_session"}
         if not self.lock.acquire(blocking=False): return {"status": "already_running"}
-        self.day_dir = self.base / day.strftime("%Y%m%d")
+        date_folder = day.strftime("%Y%m%d")
+        self.day_dir = self.base / date_folder
+        self.supertrend_day_dir = self.supertrend_base / date_folder
         self.day_dir.mkdir(parents=True, exist_ok=True)
+        self.supertrend_day_dir.mkdir(parents=True, exist_ok=True)
         try:
             logger.info("NSE NIFTY option-chain job started date=%s reference=%s",
                         day, self.config.option_chain_reference_instrument_key)
@@ -264,14 +303,17 @@ class NiftyOptionChainService:
             close, reference_ts, reference_attempts = self._nifty_reference_close(day)
             expiry, selected, stats, low, high = self._select(close, day)
             self.selected, self.active_date = selected, day
-            self.history.clear(); self.paths.clear()
+            self.history.clear(); self.paths.clear(); self.supertrend_paths.clear()
             used = set()
             for row in selected:
                 name = normalize_symbol_filename(row.get("trading_symbol", ""), row.get("instrument_key", ""))
                 if name in used:
                     suffix = re.sub(r"[^A-Za-z0-9]", "", row["instrument_key"])[-10:]
                     name = name[:-5] + "_" + suffix + ".json"
-                used.add(name); self.paths[row["instrument_key"]] = self.day_dir / name
+                used.add(name)
+                key = row["instrument_key"]
+                self.paths[key] = self.day_dir / name
+                self.supertrend_paths[key] = self.supertrend_day_dir / name
             self.metadata = {
                 "trade_date": day.isoformat(),
                 "scheduled_time": f"{selection_time.isoformat()} {self.config.market_timezone}",
