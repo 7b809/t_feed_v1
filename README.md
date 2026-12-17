@@ -9,7 +9,7 @@ FastAPI-based NIFTY option isolation, market-data collection and WebSocket feed 
 3. Run `run.bat` (it installs `requirements.txt` and starts Uvicorn).
 4. Configure a local `.env` from `.env.example`.
 
-VS Code is configured to prefer `myenv/Scripts/python.exe` on Windows. On Linux, select `myenv/bin/python` using **Python: Select Interpreter**. The repository root is included in Pylance's analysis paths so imports such as `from core.config import ...` resolve when the repository root is opened as the workspace.
+VS Code prefers `myenv/Scripts/python.exe` on Windows. On Linux, select `myenv/bin/python`. Open the repository root as the workspace for correct Pylance import resolution.
 
 ## Runtime data
 
@@ -18,7 +18,31 @@ The application writes persistent operational state to `storage/`:
 - `storage/isolated/candles_data/` — per-instrument completed-minute OHLC records.
 - `storage/websockets_feed/` — per-symbol WebSocket feed records.
 
-Normal startup and project updates must not clear this directory. Back it up before any manual cleanup. Logs may be rotated or backed up separately.
+Normal startup and project updates must not clear this directory.
+
+## Daily MEGA backup
+
+The application can create a daily ZIP backup of the entire `storage/` directory and upload it to MEGA. Default schedule: Monday-Friday at **16:05 Asia/Kolkata**.
+
+Configure these in the private server `.env`:
+
+```dotenv
+MEGA_ENABLED=true
+MEGA_EMAIL=
+MEGA_PASSWORD=
+MEGA_BACKUP_ROOT=consumer_agent_app
+```
+
+Optional schedule/retention settings:
+- `MEGA_BACKUP_HOUR=16`
+- `MEGA_BACKUP_MINUTE=5`
+- `MEGA_BACKUP_WEEKDAYS=mon-fri`
+- `MEGA_BACKUP_RETENTION=10`
+- `MEGA_BACKUP_STAGING_DIR=backups/mega`
+
+Archives are named `YYYYMMDD_storage.zip` and stored under MEGA folder `consumer_agent_app/`. ZIP includes the complete storage tree, skips symbolic links and `.tmp` files, adds a manifest, and is integrity-tested before upload. SHA-256 is calculated. Old dated archives are removed only after the new upload is verified; latest 10 are retained by default. Temporary local ZIPs are removed after each attempt. Backup creation does not intentionally modify or delete source storage files.
+
+If MEGA is enabled but credentials are empty, the app still starts and logs a warning; the backup job is not registered. If Telegram credentials are configured, backup start/success/failure notifications are sent. Install dependency `mega-sdk>=0.1.1` through requirements.txt.
 
 ## Run tests
 
@@ -27,10 +51,10 @@ python -m pip install -r requirements.txt
 python -m pytest -q
 ```
 
-## Services and schedule
+## Trading schedule
 
 The scheduler uses `TIMEZONE=Asia/Kolkata`: weekday readiness at 09:00, NIFTY OHLC at 09:16:10, option isolation at 09:18:10, then completed-minute OHLC collection at second 10 each minute while within the configured market window. The collector requires today's isolation snapshot.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and provide MongoDB, Upstox and Telegram settings. Never commit secrets.
+Copy `.env.example` to `.env` and provide MongoDB, Upstox, Telegram and MEGA settings as needed. Never commit secrets.
