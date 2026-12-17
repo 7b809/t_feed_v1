@@ -61,13 +61,15 @@ def test_index_type_with_index_returns_only_requested_index():
     }]
 
 
-def test_index_type_excludes_indexes_without_ready_indicator_runtimes():
+def test_index_type_returns_all_configured_indexes_even_before_runtime_initialization():
     response = market_data_websocket_instruments(
         _request(index_ready=False), type="index"
     )
 
-    assert response["instrument_count"] == 0
-    assert response["instruments"] == []
+    assert response["instrument_count"] == len(INDEX_METADATA)
+    assert {
+        item["instrument_key"] for item in response["instruments"]
+    } == set(INDEX_METADATA)
 
 
 def test_options_type_returns_only_contracts_with_both_indicator_files(tmp_path):
