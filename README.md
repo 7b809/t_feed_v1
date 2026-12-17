@@ -9,6 +9,10 @@ Daily NIFTY option isolation and live indicator-feed collector.
 - **09:18:10:** Fetch option instruments, retry incomplete processing, select the nearest complete CE/PE pair (same expiry and strike), and persist isolation.
 - **After successful isolation:** Start independent XM-TradeEdgePro and Supertrend 1-minute WebSocket clients for NIFTY and each available isolated option leg.
 
+## HTTP client policy
+
+All application-managed HTTP REST requests that do not use an official provider SDK must use the `requests` package. This includes EMA service API calls and Telegram Bot API calls. The official Upstox Python SDK is retained for Upstox REST endpoints. WebSocket connections continue to use `websocket-client`.
+
 ## Live feed collection
 
 WebSocket base URL is configured using `EMA_WS_BASE_URL=wss://ema.novag7.in`.

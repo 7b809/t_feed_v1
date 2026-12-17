@@ -1,6 +1,8 @@
 """Telegram bot connectivity checks and formatted notifications."""
-import httpx
+import requests
+
 from core.config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+
 
 class TelegramService:
     def __init__(self) -> None:
@@ -9,7 +11,7 @@ class TelegramService:
         self.base_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
 
     def validate(self) -> dict:
-        response = httpx.get(f"{self.base_url}/getMe", timeout=15)
+        response = requests.get(f"{self.base_url}/getMe", timeout=15)
         response.raise_for_status()
         payload = response.json()
         if not payload.get("ok"):
@@ -17,9 +19,14 @@ class TelegramService:
         return payload["result"]
 
     def send_message(self, text: str) -> None:
-        response = httpx.post(
+        response = requests.post(
             f"{self.base_url}/sendMessage",
-            data={"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True},
+            data={
+                "chat_id": TELEGRAM_CHAT_ID,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
             timeout=20,
         )
         response.raise_for_status()
@@ -29,7 +36,7 @@ class TelegramService:
 
     def send_feed_ready(self, indicator: str, trading_symbol: str, instrument_key: str) -> None:
         label = "XM-TradeEdgePro" if indicator == "xm_tradeedgepro" else "Supertrend 1-minute"
-        message = "\n".join([
+        message = "\\n".join([
             "✅ <b>LIVE WEBSOCKET FEED CONNECTED</b>",
             f"<b>Indicator:</b> {label}",
             f"<b>Trading symbol:</b> <code>{trading_symbol}</code>",
@@ -54,7 +61,7 @@ class TelegramService:
             lines += ["", "<b>Failed checks:</b> " + ", ".join(failures)]
         else:
             lines += ["", "<b>Application is ready for scheduled NIFTY processing.</b>"]
-        self.send_message("\n".join(lines))
+        self.send_message("\\n".join(lines))
 
     def send_isolation(self, result: dict) -> None:
         instruments = result["instruments"]
@@ -82,8 +89,9 @@ class TelegramService:
                 ]
             else:
                 lines += [f"<b>{side}:</b> Not available for the selected strike", ""]
+
         lines += [
             "✅ <b>Selected instruments saved successfully.</b>",
             "<code>storage/isolated/instruments_data.json</code>",
         ]
-        self.send_message("\n".join(lines))
+        self.send_message("\\n".join(lines))
