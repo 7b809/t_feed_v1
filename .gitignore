@@ -25,6 +25,8 @@ data/
 backups/
 storage/isolated/
 storage/isolated/*.tmp
+storage/websockets_feed/
+storage/websockets_feed/*.tmp
 
 # Build
 build/

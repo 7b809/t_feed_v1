@@ -27,6 +27,17 @@ class TelegramService:
         if not payload.get("ok"):
             raise RuntimeError(f"Telegram sendMessage failed: {payload}")
 
+    def send_feed_ready(self, indicator: str, trading_symbol: str, instrument_key: str) -> None:
+        label = "XM-TradeEdgePro" if indicator == "xm_tradeedgepro" else "Supertrend 1-minute"
+        message = "\n".join([
+            "✅ <b>LIVE WEBSOCKET FEED CONNECTED</b>",
+            f"<b>Indicator:</b> {label}",
+            f"<b>Trading symbol:</b> <code>{trading_symbol}</code>",
+            f"<b>Instrument key:</b> <code>{instrument_key}</code>",
+            "<b>Status:</b> Connected and receiving feed-ready confirmation.",
+        ])
+        self.send_message(message)
+
     def send_readiness(self, checks: dict, ready: bool, timestamp: str) -> None:
         status = "READY FOR EXECUTION" if ready else "NOT READY"
         icon = "✅" if ready else "❌"
