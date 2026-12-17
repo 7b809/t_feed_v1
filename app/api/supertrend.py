@@ -76,6 +76,9 @@ async def supertrend_unsubscribe(
 async def _serve_ws(
     websocket: WebSocket, instrument_key: str, service, interval: str = "1m"
 ) -> None:
+    raw_interval = str(interval).strip().lower()
+    interval_minutes = int(raw_interval[:-1] if raw_interval.endswith("m") else raw_interval)
+    premarket_connection = is_premarket_connection(service.config, interval_minutes)
     try:
         result = await service.subscribe(instrument_key, interval)
     except SupertrendFeedError as exc:
@@ -94,7 +97,7 @@ async def _serve_ws(
         "data_scope": "today_only", "today_ist_date": today,
     })
     monitor = None
-    if is_premarket_connection(service.config, int(interval[:-1])):
+    if premarket_connection:
         async def on_ready(state: dict[str, Any]) -> None:
             snapshot = service.snapshot(key, interval)
             if snapshot is not None:

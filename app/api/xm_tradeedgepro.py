@@ -6,7 +6,7 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -421,6 +421,39 @@ async def _subscribe_multi_instrument(
 
 
 @router.websocket("/ws/xm-tradeedgepro/multi")
+async def _multi_service_health_monitor(send, service: Any, interval_seconds: int = 30) -> None:
+    """Report processor-level health independently of per-instrument readiness."""
+    try:
+        while True:
+            await asyncio.sleep(max(5, interval_seconds))
+            status = service.status()
+            task = getattr(service, "_live_task", None)
+            running = task is not None and not task.done()
+            last_at = status.get("last_cycle_at")
+            next_at = None
+            if last_at:
+                try:
+                    next_at = (datetime.fromisoformat(last_at) + timedelta(
+                        seconds=max(5, service.config.xm_tradeedgepro_poll_seconds)
+                    )).isoformat()
+                except (TypeError, ValueError):
+                    next_at = None
+            await send({
+                "event": "health", "scope": "service", "indicator": "xm_tradeedgepro",
+                "status": "healthy" if running else "degraded",
+                "service_running": running, "connected": True,
+                "calculation_status": "running" if running else "unavailable",
+                "last_calculation_at": last_at, "next_calculation_at": next_at,
+                "active_instruments": status.get("subscription_count", 0),
+                "cycle_number": status.get("cycle_number", 0),
+                "timestamp": datetime.now(IST).isoformat(),
+            })
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("XM-TradeEdgePro multi service health monitor failed")
+
+
 async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
     """One client socket multiplexing independently managed instrument feeds."""
     service = websocket.app.state.xm_tradeedgepro_service
@@ -435,6 +468,10 @@ async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
     writer = asyncio.create_task(
         _multi_writer(websocket, queue),
         name=f"xm-tradeedgepro-multi-writer-{id(websocket)}",
+    )
+    health_task = asyncio.create_task(
+        _multi_service_health_monitor(queued_socket.send_json, service, 30),
+        name=f"xm-tradeedgepro-multi-service-health-{id(websocket)}",
     )
 
     async def emit(payload: dict[str, Any]) -> None:
@@ -582,6 +619,11 @@ async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
                     "XM-TradeEdgePro multi cleanup failed client=%s instrument=%s",
                     id(websocket), key,
                 )
+        health_task.cancel()
+        try:
+            await health_task
+        except asyncio.CancelledError:
+            pass
         writer.cancel()
         try:
             await writer
@@ -595,6 +637,7 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
     service = websocket.app.state.xm_tradeedgepro_service
     key = instrument_key.strip()
     channel = service._channel(key)
+    premarket_connection = is_premarket_connection(service.config, 1)
     await websocket.accept()
     socket = LockedWebSocket(websocket)
     acquired = False
@@ -611,7 +654,7 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
         result = await service.subscribe(key)
         acquired = True
         await service.broadcaster.register(channel, socket)
-        if is_premarket_connection(service.config, 1):
+        if premarket_connection:
             async def on_ready(state: dict[str, Any]) -> None:
                 snapshot = service.snapshot(key)
                 if snapshot is not None:

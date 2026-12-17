@@ -39,11 +39,8 @@ def first_calculation_at(config: Any, interval_minutes: int = 1) -> datetime:
     while day.weekday() >= 5:
         day += timedelta(days=1)
     target = _first_candle_target(config, interval_minutes, day)
-    if now >= target:
-        day += timedelta(days=1)
-        while day.weekday() >= 5:
-            day += timedelta(days=1)
-        target = _first_candle_target(config, interval_minutes, day)
+    # Preserve today's target if it has passed: an early socket may finish
+    # subscribing after the first-candle time and must check today's runtime.
     return target
 
 
@@ -102,11 +99,20 @@ async def run_premarket_monitor(
     next_health = loop.time() + max(5, health_interval_seconds)
     try:
         initial = get_status()
-        await send(countdown_payload(
-            indicator=indicator, instrument=instrument, interval=interval,
-            target=target, status="pending",
-            last_calculation_at=initial.get("last_calculation_at"),
-        ))
+        if initial.get("ready"):
+            await send(countdown_payload(
+                indicator=indicator, instrument=instrument, interval=interval,
+                target=target, status="completed",
+                last_calculation_at=initial.get("last_calculation_at"),
+            ))
+            await on_ready(initial)
+            ready_notified = True
+        else:
+            await send(countdown_payload(
+                indicator=indicator, instrument=instrument, interval=interval,
+                target=target, status="pending",
+                last_calculation_at=initial.get("last_calculation_at"),
+            ))
         while True:
             try:
                 state = get_status()
@@ -141,7 +147,10 @@ async def run_premarket_monitor(
                     next_at = target.isoformat()
                 await send({
                     "event": "health",
-                    "status": "degraded" if last_error else ("healthy" if ready_notified else "waiting"),
+                    "status": (
+                        "degraded" if last_error or (ready_notified and state.get("service_running") is False)
+                        else ("healthy" if ready_notified else "waiting")
+                    ),
                     "indicator": indicator,
                     "instrument_key": instrument,
                     "instrument": instrument,

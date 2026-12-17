@@ -537,3 +537,19 @@ For a deployed HTTPS site, use `wss://` instead of `ws://` and replace
 - `GET /api/v1/market-data/websocket-instruments?index=NIFTY&type=options`
   — currently prepared NIFTY option descriptors.
 
+
+
+## WebSocket readiness and pre-market health lifecycle
+
+The Supertrend (all supported intervals), XM-TradeEdgePro single-instrument, and XM-TradeEdgePro multi-instrument WebSockets expose an initial-calculation lifecycle when the socket is opened before the first completed candle of the session.
+
+- A pre-market connection receives `calculation_status` with `status: pending`, `next_calculation_at`, and `seconds_remaining`.
+- The server checks the actual indicator runtime. Historical warm-up candles from previous sessions do not count as today's readiness.
+- When the first confirmed candle has been calculated, the socket receives `calculation_status` with `status: completed`, followed by the usual snapshot and `feed_ready` (or `instrument_ready`) event.
+- While the early connection remains open, it receives `health` events every 30 seconds. XM multi sockets also receive an overall service health event with `scope: service`; each instrument has its own readiness/health stream.
+- If the expected calculation time passes without a confirmed current-day calculation, health reports `calculation_status: delayed`; a failed check or stopped processor is reported as degraded.
+- Connections opened after the first-candle threshold retain the regular snapshot and live-signal flow; they do not receive the pre-market countdown.
+
+The first-candle threshold is derived from `MARKET_TIMEZONE`, `MARKET_START_TIME`, and each indicator's candle interval. With the default 09:15 IST market open, a 1-minute feed targets 09:16:10 IST; a 5-minute Supertrend feed targets 09:20:10 IST. The NIFTY option-chain 09:17:10 schedule is independent and is not used as a generic WebSocket readiness time.
+
+The countdown is advisory; clients may animate the displayed seconds locally. The server remains authoritative for readiness and health. Existing signal event names and signal payloads are unchanged.

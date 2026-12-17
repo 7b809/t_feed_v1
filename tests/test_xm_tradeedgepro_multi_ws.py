@@ -69,3 +69,16 @@ def test_countdown_payload_clamps_seconds_to_zero():
     )
     assert payload["seconds_remaining"] == 0
     assert payload["status"] == "delayed"
+
+
+def test_first_candle_target_respects_supertrend_interval():
+    from datetime import date
+    from types import SimpleNamespace
+    from app.services.websocket_readiness import _first_candle_target
+    config = SimpleNamespace(
+        market_timezone="Asia/Kolkata",
+        market_start_time="09:15",
+        market_end_time="15:30",
+    )
+    target = _first_candle_target(config, 5, date(2026, 12, 18))
+    assert (target.hour, target.minute, target.second) == (9, 20, 10)
