@@ -8,8 +8,8 @@ echo ================================================
 echo.
 
 set "VENV_PATH="
-set DIRS_TO_CLEAR=data logs logs_text
-set DIRS_DISPLAY=data, logs, logs_text
+set DIRS_TO_CLEAR=storage logs logs_text
+set DIRS_DISPLAY=storage, logs, logs_text
 
 if exist "myenv\Scripts\python.exe" (
     set "VENV_PATH=%CD%\myenv"

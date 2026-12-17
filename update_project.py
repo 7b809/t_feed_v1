@@ -366,6 +366,10 @@ def main() -> None:
             ["git", "clean", "-fd", "-e", "meta_data/"],
             step_name="Git Clean",
         )
+        run_command(
+            ["rm", "-rf", "storage/*"],
+            step_name="Storage Cleanup",
+        )
 
         # 6. Pull latest code
         print("\nPulling latest code...")

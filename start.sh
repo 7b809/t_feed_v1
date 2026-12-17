@@ -1,10 +1,11 @@
 #!/bin/bash
 
-APP_NAME="control-agent"
+APP_NAME="consumer-agent"
 PORT=8001
 
 PID_FILE="${APP_NAME}.pid"
 LOG_DIR="logs"
+STORAGE_DIR="storage"
 VENV_DIR="myenv"
 REQUIREMENTS_FILE="requirements.txt"
 
