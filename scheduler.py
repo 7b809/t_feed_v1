@@ -54,7 +54,7 @@ def start_scheduler(mega_backup_service=None) -> None:
             minute=MEGA_BACKUP_MINUTE, second=0, timezone=TIMEZONE)
         callback = lambda: mega_backup_service.run_backup(reason="scheduled")
         _scheduler.add_job(_job_wrapper, trigger, args=["mega_daily_backup", callback],
-            id="mega_daily_backup", replace_existing=True)
+            id="mega_daily_backup", replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=3600)
         logger.info("MEGA backup scheduled weekdays=%s time=%02d:%02d timezone=%s root=%s retention=%d",
             MEGA_BACKUP_WEEKDAYS, MEGA_BACKUP_HOUR, MEGA_BACKUP_MINUTE,
             TIMEZONE, MEGA_BACKUP_ROOT, MEGA_BACKUP_RETENTION)

@@ -9,7 +9,7 @@ def _fake_scheduler(monkeypatch, captured):
     class FakeScheduler:
         running = False
         def __init__(self, **kwargs): self.jobs = []
-        def add_job(self, func, trigger, args, id, replace_existing):
+        def add_job(self, func, trigger, args, id, replace_existing, **kwargs):
             self.jobs.append((trigger, args, id, replace_existing))
         def start(self):
             self.running = True
@@ -47,6 +47,7 @@ def test_mega_backup_job_is_registered(monkeypatch):
     assert job[0].kwargs["day_of_week"] == "mon-fri"
     assert job[0].kwargs["hour"] == 16 and job[0].kwargs["minute"] == 5
     assert job[0].kwargs["timezone"] == scheduler_module.TIMEZONE
+    assert job[3] is True
     scheduler_module._scheduler = None
 
 def test_job_wrapper_records_readiness_result(monkeypatch):
