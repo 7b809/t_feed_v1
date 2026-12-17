@@ -1,57 +1,42 @@
 # Consumer Agent
 
-Clean infrastructure baseline. This branch intentionally contains no legacy business workflows. New business rules, processing pipelines, background jobs, and integrations must be introduced in separately scoped changes.
+Daily NIFTY option-instrument isolation service. Runs on weekdays using Asia/Kolkata time.
 
-## Included
-- FastAPI app and process health endpoint
-- Environment-backed configuration
-- Centralized console and rotating-file logging
-- Thread-safe MongoDB client lifecycle
-- Upstox access-token retrieval and optional profile validation
-- Linux and Windows launch scripts that do not delete runtime data
+## Daily workflow
 
-## Explicitly excluded
-Legacy isolation logic, Supertrend analysis, option selection, OR/pivot calculations, sandbox orders, Telegram notification workflows, MEGA backups, and legacy scheduled jobs.
+- **09:00:00:** Check MongoDB, retrieve and validate the Upstox access token, validate the Telegram bot, and send a readiness notification.
+- **09:16:10:** Fetch OHLC for only `NSE_INDEX|Nifty 50`, read `last_price`, and calculate the target strike using `ceil(last_price / 50) * 50`.
+- **09:18:10:** Request `{EMA_BASE_URL}/api/v1/market-data/websocket-instruments?index=NIFTY&type=options`. For `in_progress`, retry every 30 seconds for at most 10 total attempts. Select the nearest complete CE/PE pair with matching strike and expiry; prefer the higher strike on equal-distance ties. If no complete pair exists, select the nearest available group and preserve whichever side(s) exist.
 
-## Setup
+After isolation, the latest result is atomically written to `storage/isolated/instruments_data.json`, and Telegram receives a formatted notification.
 
-Linux:
+## MongoDB audit
+
+Database: `MONGO_DB_NAME` (default `UPSTOX_APP_V2`).
+
+Collection: `ISOLATION_EVENTS_COLLECTION` (default `isolation_events`).
+
+Exactly one daily document is maintained per trading date, with `_id` set to `YYYY-MM-DD`. Each stage updates the same document and appends timestamped entries to its `events` array. The document also stores readiness results, OHLC request/result, strike calculation, instrument API status/counts, isolated CE/PE details, JSON file path, workflow status, and errors.
+
+## Environment
+
+Copy `.env.example` to `.env` and set:
+- MongoDB URI/database/token collection/token document
+- `EMA_BASE_URL`
+- `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
+
+Do not commit `.env` or runtime isolation JSON.
+
+## Run
+
 ```bash
-python3 -m venv myenv
-source myenv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env
-./start.sh
+uvicorn main:app --host 0.0.0.0 --port 8001
 ```
 
-Windows:
-```bat
-python -m venv myenv
-myenv\Scripts\activate
-pip install -r requirements.txt
-copy .env.example .env
-run.bat
-```
-
-Configure local settings in `.env`. Never commit credentials or access tokens.
+The scheduler starts with the application process. Keep one application worker/instance active to avoid duplicate scheduled jobs. The weekday schedule does not currently query an NSE holiday calendar; on weekdays it will run even if the exchange is closed.
 
 ## Endpoints
-- `GET /` — application identity and status
-- `GET /health` — process-level health check
 
-Health does not imply MongoDB or Upstox connectivity.
-
-## Structure
-```text
-api/              HTTP routes
-core/             config and infrastructure
-jobs/             reserved for new jobs
-models/           reserved for new models
-repositories/     reserved for new persistence code
-services/         reserved for new business logic
-tests/            new tests
-main.py           FastAPI entry point
-scheduler.py      empty scheduler lifecycle placeholder
-```
-
-Configuration is loaded at process startup; restart after changing environment variables.
+- `GET /` — application identity/status
+- `GET /health` — process health only; it does not assert external dependency readiness

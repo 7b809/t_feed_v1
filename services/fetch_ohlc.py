@@ -1,63 +1,35 @@
-import upstox_client
-from upstox_client.rest import ApiException
+"""Fetch the NIFTY 50 index OHLC quote from Upstox."""
 from core.token_service import fetch_access_token
+from core.logger import get_logger
 
-configuration = upstox_client.Configuration()
-access_token = fetch_access_token()
-configuration.access_token = access_token
+logger = get_logger(__name__)
+NIFTY_INSTRUMENT_KEY = "NSE_INDEX|Nifty 50"
 
-api_instance = upstox_client.MarketQuoteV3Api(upstox_client.ApiClient(configuration))
-
-instruments = [
-    {"instrument_key": "NSE_INDEX|Nifty 50", "trading_symbol": "NIFTY"},
-    {"instrument_key": "NSE_FO|58620", "trading_symbol": "NIFTY 25600 CE 22 DEC 26"},
-]
-
-instrument_keys = ",".join(item["instrument_key"] for item in instruments)
-interval = "I1"  # 1-minute interval
-
-try:
-    response = api_instance.get_market_quote_ohlc(interval, instrument_key=instrument_keys)
-    print(response)
-
-    # Optional: inspect parsed dict / individual instrument data
-    if hasattr(response, "to_dict"):
-        data = response.to_dict().get("data", {})
-        for item in instruments:
-            key = item["instrument_key"]
-            symbol = item["trading_symbol"]
-            print(f"\n--- {symbol} ({key}) ---")
-            print(data.get(key))
-except ApiException as e:
-    print(f"Exception when calling MarketQuoteV3Api->get_market_quote_ohlc: {e}\n")
-
-
-# {'data': {'NSE_FO:NIFTY26D2225600CE': {'instrument_token': 'NSE_FO|58620',
-#                                        'last_price': 203.95,
-#                                        'live_ohlc': {'close': 203.95,
-#                                                      'high': 204.0,
-#                                                      'low': 200.65,
-#                                                      'open': 202.75,
-#                                                      'ts': 1797502440000,
-#                                                      'volume': 177320},
-#                                        'prev_ohlc': {'close': 202.25,
-#                                                      'high': 202.7,
-#                                                      'low': 197.75,
-#                                                      'open': 198.2,
-#                                                      'ts': 1797502380000,
-#                                                      'volume': 155415}},
-#           'NSE_INDEX:Nifty 50': {'instrument_token': 'NSE_INDEX|Nifty 50',
-#                                  'last_price': 25660.25,
-#                                  'live_ohlc': {'close': 25660.25,
-#                                                'high': 25660.25,
-#                                                'low': 25660.25,
-#                                                'open': 25660.25,
-#                                                'ts': 1797502200000,
-#                                                'volume': 0},
-#                                  'prev_ohlc': {'close': 25660.25,
-#                                                'high': 25662.55,
-#                                                'low': 25660.25,
-#                                                'open': 25662.55,
-#                                                'ts': 1797502140000,
-#                                                'volume': 0}}},
-#  'status': 'success'}
+def fetch_nifty_ohlc() -> dict:
+    import upstox_client
+    token = fetch_access_token()
+    configuration = upstox_client.Configuration()
+    configuration.access_token = token
+    client = upstox_client.ApiClient(configuration)
+    try:
+        api = upstox_client.MarketQuoteV3Api(client)
+        response = api.get_market_quote_ohlc("I1", instrument_key=NIFTY_INSTRUMENT_KEY)
+        payload = response.to_dict() if hasattr(response, "to_dict") else response
+        data = payload.get("data", {}) if isinstance(payload, dict) else {}
+        quote = data.get("NSE_INDEX:Nifty 50") or data.get(NIFTY_INSTRUMENT_KEY)
+        if not quote:
+            raise RuntimeError(f"NIFTY 50 quote missing from Upstox OHLC response: {list(data)}")
+        last_price = quote.get("last_price")
+        if last_price is None:
+            raise RuntimeError("Upstox NIFTY 50 OHLC response does not contain last_price")
+        result = {
+            "instrument_key": NIFTY_INSTRUMENT_KEY,
+            "last_price": float(last_price),
+            "ohlc": quote.get("live_ohlc"),
+            "previous_ohlc": quote.get("prev_ohlc"),
+            "raw_quote": quote,
+        }
+        logger.info("Fetched NIFTY 50 OHLC; last_price=%s", result["last_price"])
+        return result
+    finally:
+        client.close()

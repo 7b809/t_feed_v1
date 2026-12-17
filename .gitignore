@@ -23,6 +23,8 @@ logs_text/
 *.pid
 data/
 backups/
+storage/isolated/
+storage/isolated/*.tmp
 
 # Build
 build/

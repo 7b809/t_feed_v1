@@ -1,4 +1,4 @@
-"""Upstox access-token retrieval and optional validation."""
+"""Upstox access-token retrieval and validation."""
 from core.config import APP_TOKENS_COLLECTION, UPSTOX_API_VERSION, UPSTOX_TOKEN_DOCUMENT_ID
 from core.logger import get_logger
 from core.mongo_client import get_mongo_db
@@ -18,17 +18,18 @@ def fetch_access_token() -> str:
 def validate_access_token(token: str) -> bool:
     if not token or not token.strip():
         return False
+    client = None
     try:
         import upstox_client
         configuration = upstox_client.Configuration()
         configuration.access_token = token.strip()
         client = upstox_client.ApiClient(configuration)
-        try:
-            upstox_client.UserApi(client).get_profile(UPSTOX_API_VERSION)
-        finally:
-            client.close()
+        upstox_client.UserApi(client).get_profile(UPSTOX_API_VERSION)
         logger.info("Upstox access token validated")
         return True
     except Exception as exc:
         logger.warning("Upstox token validation failed: %s", type(exc).__name__)
         return False
+    finally:
+        if client is not None:
+            client.close()
