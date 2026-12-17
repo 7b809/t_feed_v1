@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
+import time as monotonic_time
 from zoneinfo import ZoneInfo
 from app.services.supertrend_calculator import calculate_supertrend
 from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, parse_ts
@@ -141,6 +142,9 @@ class NiftyOptionChainService:
         self.supertrend_base = config.supertrend_state_path / "option_chain" / "nifty"
         self.lock = threading.Lock()
         self.cache_lock = threading.RLock()
+        # A single process-wide request gate paces all option workers and retries.
+        self.api_rate_lock = threading.Lock()
+        self.next_api_request_at = 0.0
         self.active_date = None
         self.selected = []
         self.history = {}
@@ -165,9 +169,23 @@ class NiftyOptionChainService:
                 )
         except Exception: logger.exception("Option-chain Telegram notification failed")
 
+    def _wait_for_api_slot(self) -> None:
+        """Reserve a globally paced Upstox request slot across all option workers."""
+        interval = float(self.config.option_chain_api_min_interval_seconds)
+        if interval <= 0:
+            return
+        with self.api_rate_lock:
+            now = monotonic_time.monotonic()
+            scheduled = max(now, self.next_api_request_at)
+            self.next_api_request_at = scheduled + interval
+        delay = scheduled - now
+        if delay > 0:
+            threading.Event().wait(delay)
+
     def _api(self, method, *args):
         error = None
         for attempt in range(1, self.config.refresh_retries + 1):
+            self._wait_for_api_slot()
             try: return method(*args)
             except Exception as exc:
                 error = exc
@@ -346,7 +364,10 @@ class NiftyOptionChainService:
             }
             self._write_meta()
             results, errors = [], []
-            with ThreadPoolExecutor(max_workers=max(1, min(self.config.option_chain_max_workers, len(selected)))) as pool:
+            worker_count = max(1, min(self.config.option_chain_max_workers, len(selected)))
+            logger.info("NIFTY option-chain parallel processing started instruments=%d workers=%d api_min_interval=%.3fs",
+                        len(selected), worker_count, self.config.option_chain_api_min_interval_seconds)
+            with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="nifty-option") as pool:
                 futures = {pool.submit(self._process, row, day, datetime.now(IST)): row for row in selected}
                 for index, future in enumerate(as_completed(futures), 1):
                     row = futures[future]
@@ -423,7 +444,10 @@ class NiftyOptionChainService:
         if not self.lock.acquire(blocking=False): return {"status": "already_running"}
         try:
             results, errors = [], []
-            with ThreadPoolExecutor(max_workers=max(1, min(self.config.option_chain_max_workers, len(self.selected)))) as pool:
+            worker_count = max(1, min(self.config.option_chain_max_workers, len(self.selected)))
+            logger.info("NIFTY option-chain intraday parallel refresh started instruments=%d workers=%d",
+                        len(self.selected), worker_count)
+            with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="nifty-option-refresh") as pool:
                 futures = {pool.submit(self._process, row, now.date(), datetime.now(IST)): row for row in self.selected}
                 for future in as_completed(futures):
                     row = futures[future]
