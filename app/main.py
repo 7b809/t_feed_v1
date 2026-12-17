@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -18,7 +21,7 @@ from app.api.instrument_master import router as instrument_master_router
 from app.api.supertrend import router as supertrend_router
 from app.api.xm_tradeedgepro import router as xm_tradeedgepro_router
 from app.api.mega_backup import router as mega_backup_router
-from app.config import PROJECT_ROOT, settings
+from app.config import INDEX_METADATA, PROJECT_ROOT, settings
 from app.logging_config import configure_logging
 from app.scheduler.scheduler_service import SchedulerService
 from app.services.cleanup_service import clear_data_directory, cleanup_configured_dirs
@@ -69,12 +72,84 @@ def startup_step(number: int, total: int, title: str):
 TEMPLATES_DIR = PROJECT_ROOT / "templates"
 template_engine = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+
+def _validate_mandatory_index_snapshots(xm_state_store, supertrend_state_store) -> None:
+    """Fail startup unless every canonical index has persisted indicator state."""
+    for instrument_key, meta in INDEX_METADATA.items():
+        xm_path = xm_state_store.state_file(instrument_key, dict(meta))
+        if not xm_path.is_file():
+            raise RuntimeError(
+                f"Mandatory XM-TradeEdgePro index snapshot missing: {xm_path}"
+            )
+        try:
+            json.loads(xm_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"Mandatory XM-TradeEdgePro index snapshot is unreadable: {xm_path}"
+            ) from exc
+
+        for interval in settings.supertrend_intervals_list:
+            supertrend_path = supertrend_state_store.state_file(
+                instrument_key, dict(meta), interval
+            )
+            if not supertrend_path.is_file():
+                raise RuntimeError(
+                    f"Mandatory Supertrend index snapshot missing "
+                    f"instrument={instrument_key} interval={interval} path={supertrend_path}"
+                )
+            try:
+                json.loads(supertrend_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise RuntimeError(
+                    f"Mandatory Supertrend index snapshot is unreadable: {supertrend_path}"
+                ) from exc
+
+    logger.info(
+        "Mandatory index snapshots validated indexes=%d supertrend_intervals=%s",
+        len(INDEX_METADATA), settings.supertrend_intervals_list,
+    )
+
+
+def _startup_option_chain_recovery_due(now: datetime) -> bool:
+    """Option-chain snapshots become eligible after the configured selection time."""
+    selection_time = time(
+        settings.option_chain_selection_hour,
+        settings.option_chain_selection_minute,
+        settings.option_chain_selection_second,
+    )
+    return now.weekday() < 5 and now.time().replace(tzinfo=None) >= selection_time
+
+
+def _validate_mandatory_option_chain_outputs(option_chain_service, result: dict) -> None:
+    selected = int(result.get("selected_count") or 0)
+    processed = int(result.get("processed_count") or 0)
+    if result.get("status") != "success" or selected < 1 or processed != selected:
+        raise RuntimeError(
+            "Mandatory NIFTY option-chain regeneration did not complete: "
+            f"status={result.get('status')} selected={selected} processed={processed} "
+            f"failed={result.get('failed_count')}"
+        )
+
+    xm_files = list(option_chain_service.day_dir.glob("*.json"))
+    supertrend_files = list(option_chain_service.supertrend_day_dir.glob("*.json"))
+    # Each directory contains one meta_data.json plus one file per selected option.
+    if len(xm_files) != selected + 1 or len(supertrend_files) != selected:
+        raise RuntimeError(
+            "Mandatory option-chain file validation failed: "
+            f"expected_instruments={selected} xm_json_files={len(xm_files)} "
+            f"supertrend_json_files={len(supertrend_files)}"
+        )
+    logger.info(
+        "Mandatory option-chain outputs validated date=%s instruments=%d xm_files=%d supertrend_files=%d",
+        result.get("trade_date"), selected, len(xm_files) - 1, len(supertrend_files),
+    )
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Application startup initialization started")
     # Mandatory lifecycle invariant: runtime data/ starts empty on every launch.
     # Fail startup rather than run against a partially-cleared state directory.
-    with startup_step(1, 10, "Clear runtime data directory and configured temporary paths"):
+    with startup_step(1, 11, "Clear runtime data directory and configured temporary paths"):
         clear_data_directory(phase="startup")
         cleanup_configured_dirs(settings, phase="startup")
     mongo = None
@@ -89,12 +164,12 @@ async def lifespan(app: FastAPI):
     try:
         # Copy legacy indicator snapshots before initializing the new data/ stores.
         # The old tree is retained as a rollback backup.
-        with startup_step(2, 10, "Migrate legacy state and prepare XM-TradeEdgePro index directories"):
+        with startup_step(2, 11, "Migrate legacy state and prepare XM-TradeEdgePro index directories"):
             migrate_legacy_state_data(PROJECT_ROOT / "storage", settings.pivot_levels_path, settings.supertrend_state_path)
             XmTradeEdgeProStateStore(settings).ensure_index_directories()
 
         # Preserve the last known-good instrument catalog across restarts.
-        with startup_step(3, 10, "Initialize instrument store and Upstox instrument-master service"):
+        with startup_step(3, 11, "Initialize instrument store and Upstox instrument-master service"):
             instruments = InstrumentStore(
                 settings.instruments_file,
                 search_enabled=settings.instrument_search_enabled,
@@ -107,7 +182,7 @@ async def lifespan(app: FastAPI):
             instrument_master_service = UpstoxInstrumentMasterService(settings, instruments, notifier=notifier)
             app.state.instrument_master_service = instrument_master_service
 
-        with startup_step(4, 10, "Refresh, validate, publish and load the Upstox instrument master"):
+        with startup_step(4, 11, "Refresh, validate, publish and load the Upstox instrument master"):
             if settings.refresh_on_startup:
                 logger.info("Startup Upstox instrument-master refresh starting")
                 try:
@@ -120,7 +195,7 @@ async def lifespan(app: FastAPI):
             logger.info("Instrument lookup ready count=%d directory=%s",
                         instruments.count(), settings.instruments_file)
 
-        with startup_step(5, 10, "Initialize optional MongoDB and application services"):
+        with startup_step(5, 11, "Initialize optional MongoDB and application services"):
             # MongoDB is optional and is used only for Pivot Levels persistence.
             project_info = None
             if settings.mongo_url:
@@ -157,7 +232,7 @@ async def lifespan(app: FastAPI):
             else:
                 logger.info("MEGA backup disabled by MEGA_BACKUP_ENABLED=false")
 
-        with startup_step(6, 10, "Construct feed, indicator, option-chain and state services"):
+        with startup_step(6, 11, "Construct feed, indicator, option-chain and state services"):
             upstox = UpstoxService(settings)
             levels_store = LevelsStateStore(settings)
             levels_service = LevelsService(settings, upstox, levels_store,
@@ -180,23 +255,37 @@ async def lifespan(app: FastAPI):
                 settings, instruments, upstox, notifier=notifier)
             app.state.nifty_option_chain_service = option_chain_service
 
-        with startup_step(7, 10, "Bootstrap XM-TradeEdgePro indexes"):
-            try:
-                await xm_tradeedgepro_service.bootstrap_indexes()
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("XM-TradeEdgePro canonical index bootstrap failed; service will keep running")
-                await asyncio.to_thread(notifier.notify_exception,
-                    where="lifespan.xm_tradeedgepro_bootstrap", exc=exc)
+        with startup_step(7, 11, "Bootstrap mandatory XM-TradeEdgePro index state"):
+            if not settings.xm_tradeedgepro_enabled:
+                raise RuntimeError("XM_TRADEEDGEPRO_ENABLED must be true; canonical index data is mandatory")
+            await xm_tradeedgepro_service.bootstrap_indexes()
 
-        with startup_step(8, 10, "Bootstrap Supertrend state and feed"):
-            try:
-                await supertrend_service.bootstrap()
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("Supertrend bootstrap failed; service will keep running")
-                await asyncio.to_thread(notifier.notify_exception,
-                    where="lifespan.supertrend_bootstrap", exc=exc)
+        with startup_step(8, 11, "Bootstrap mandatory Supertrend index state"):
+            if not settings.supertrend_enabled:
+                raise RuntimeError("SUPERTREND_ENABLED must be true; canonical index data is mandatory")
+            await supertrend_service.bootstrap()
+            _validate_mandatory_index_snapshots(xm_state_store, supertrend_store)
 
-        with startup_step(9, 10, "Bootstrap Pivot Levels state"):
+        with startup_step(9, 11, "Recover and validate mandatory NIFTY option-chain data"):
+            if settings.option_chain_enabled:
+                now_ist = datetime.now(ZoneInfo(settings.market_timezone))
+                if _startup_option_chain_recovery_due(now_ist):
+                    logger.info(
+                        "Startup option-chain recovery required date=%s time=%s",
+                        now_ist.date(), now_ist.isoformat(),
+                    )
+                    result = await asyncio.to_thread(
+                        option_chain_service.run_daily, allow_after_market=True
+                    )
+                    _validate_mandatory_option_chain_outputs(option_chain_service, result)
+                else:
+                    logger.info(
+                        "Option-chain startup recovery deferred until scheduled selection time "
+                        "date=%s current_time=%s",
+                        now_ist.date(), now_ist.isoformat(),
+                    )
+
+        with startup_step(10, 11, "Bootstrap Pivot Levels state"):
             try:
                 await levels_service.bootstrap()
             except Exception as exc:  # noqa: BLE001
@@ -204,7 +293,7 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(notifier.notify_exception,
                     where="lifespan.levels_bootstrap", exc=exc)
 
-        with startup_step(10, 10, "Start scheduler and complete application startup"):
+        with startup_step(11, 11, "Start scheduler and complete application startup"):
             scheduler = SchedulerService(
                 settings, instrument_master_service, levels_service, option_chain_service,
                 mega_backup_service=mega_backup_service,
@@ -264,11 +353,9 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("Notifier close failed during shutdown")
         finally:
-            # Always attempt cleanup, even if a service failed to stop cleanly.
-            try:
-                clear_data_directory(phase="shutdown")
-            except Exception:
-                logger.exception("Mandatory runtime data cleanup failed during shutdown")
+            # Persistent indicator, instrument-master and option-chain snapshots
+            # must survive process restarts. Only configured temporary paths may
+            # be cleaned during shutdown.
             cleanup_configured_dirs(settings, phase="shutdown")
             logger.info("Application shutdown complete")
 
