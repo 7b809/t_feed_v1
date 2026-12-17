@@ -430,7 +430,7 @@ def info():
         "health": "/health",
         "dashboard": "/",
         "xm_tradeedgepro_dashboard": "/xm-tradeedgepro",
-        "market_data_latest": "/api/v1/market-data/latest",
+        "websocket_instruments": "/api/v1/market-data/websocket-instruments?index=NIFTY&type=options",
         "supertrend_status": "/api/v1/supertrend/status",
         "supertrend_ws": "/ws/supertrend/{instrument_key}",
         "xm_tradeedgepro_status": "/api/v1/xm-tradeedgepro/status",
