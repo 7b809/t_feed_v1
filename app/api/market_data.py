@@ -40,25 +40,12 @@ def _resolve_index(raw: str) -> tuple[str, dict[str, Any]]:
     return key, dict(metadata)
 
 
-def _index_instrument(request: Request, key: str, metadata: dict[str, Any]) -> list[dict[str, str]]:
-    supertrend = getattr(request.app.state, "supertrend_feed_service", None)
-    xm = getattr(request.app.state, "xm_tradeedgepro_service", None)
-    if supertrend is None or xm is None:
-        raise HTTPException(status_code=503, detail="Indicator services are not available")
-
-    xm_runtime = getattr(xm, "_runtime", {}).get(key)
-    supertrend_runtime = getattr(supertrend, "_runtime", {})
-    has_supertrend = any(
-        runtime_key == key and runtime is not None
-        for (runtime_key, _interval), runtime in supertrend_runtime.items()
-    )
-    if xm_runtime is None or not has_supertrend:
-        return []
-
-    return [{
+def _index_instrument(key: str, metadata: dict[str, Any]) -> dict[str, str]:
+    """Return the configured main-index descriptor independent of feed readiness."""
+    return {
         "instrument_key": key,
         "trading_symbol": str(metadata.get("trading_symbol") or ""),
-    }]
+    }
 
 
 def _option_instruments(request: Request, canonical_index: str) -> list[dict[str, str]]:
@@ -128,7 +115,7 @@ def market_data_websocket_instruments(
         )
         instruments: list[dict[str, str]] = []
         for key, metadata in selected_indexes:
-            instruments.extend(_index_instrument(request, key, metadata))
+            instruments.append(_index_instrument(key, metadata))
         canonical_index = metadata.get("canonical") if index else None
     else:
         if not index:
