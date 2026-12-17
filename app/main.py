@@ -267,9 +267,12 @@ async def lifespan(app: FastAPI):
             _validate_mandatory_index_snapshots(xm_state_store, supertrend_store)
 
         with startup_step(9, 11, "Recover and validate mandatory NIFTY option-chain data"):
-            if settings.option_chain_enabled:
-                now_ist = datetime.now(ZoneInfo(settings.market_timezone))
-                if _startup_option_chain_recovery_due(now_ist):
+            if not settings.option_chain_enabled:
+                raise RuntimeError(
+                    "OPTION_CHAIN_ENABLED must be true; NIFTY option-chain data is mandatory"
+                )
+            now_ist = datetime.now(ZoneInfo(settings.market_timezone))
+            if _startup_option_chain_recovery_due(now_ist):
                     logger.info(
                         "Startup option-chain recovery required date=%s time=%s",
                         now_ist.date(), now_ist.isoformat(),
@@ -279,6 +282,11 @@ async def lifespan(app: FastAPI):
                     )
                     _validate_mandatory_option_chain_outputs(option_chain_service, result)
                 else:
+                    if not settings.scheduler_enabled:
+                        raise RuntimeError(
+                            "Scheduler must be enabled to generate mandatory option-chain data "
+                            "at the configured selection time"
+                        )
                     logger.info(
                         "Option-chain startup recovery deferred until scheduled selection time "
                         "date=%s current_time=%s",
