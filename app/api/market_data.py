@@ -124,10 +124,49 @@ def market_data_websocket_instruments(
         canonical_index = str(metadata.get("canonical") or "").upper()
         instruments = _option_instruments(request, canonical_index)
 
-    return {
+    response = {
         "success": True,
+        "status": "completed",
         "type": instrument_type,
         **({"index": canonical_index} if canonical_index else {}),
         "instrument_count": len(instruments),
         "instruments": instruments,
     }
+
+    if instrument_type == "options":
+        service = getattr(request.app.state, "nifty_option_chain_service", None)
+        expected_count = len(getattr(service, "selected", []) or []) if service else 0
+        metadata = getattr(service, "metadata", {}) or {} if service else {}
+        last_run = getattr(service, "last_run", {}) or {} if service else {}
+        raw_status = str(metadata.get("status") or last_run.get("status") or "").lower()
+        summary = metadata.get("instrument_summary") or {}
+        processed_count = int(summary.get("processed", len(instruments)) or 0)
+        failed_count = int(summary.get("failed", 0) or 0)
+
+        if raw_status == "processing":
+            calculation_status = "in_progress"
+            # Files are atomically published only after both indicator calculations succeed.
+            processed_count = len(instruments)
+        elif raw_status == "success":
+            calculation_status = "completed"
+        elif raw_status == "partial_success":
+            calculation_status = "partial_success"
+        elif raw_status == "failed":
+            calculation_status = "failed"
+        elif raw_status in {"pending", "not_started", "outside_market_session", "not_active", ""}:
+            calculation_status = (
+                "completed" if expected_count and len(instruments) == expected_count
+                else "in_progress" if expected_count
+                else "pending"
+            )
+        else:
+            calculation_status = "in_progress" if expected_count else "pending"
+
+        response.update({
+            "status": calculation_status,
+            "instrument_count": expected_count,
+            "processed_count": processed_count,
+            "failed_count": failed_count,
+        })
+
+    return response
