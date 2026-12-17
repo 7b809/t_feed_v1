@@ -135,10 +135,21 @@ def market_data_websocket_instruments(
 
     if instrument_type == "options":
         service = getattr(request.app.state, "nifty_option_chain_service", None)
-        expected_count = len(getattr(service, "selected", []) or []) if service else 0
+        today = datetime.now(ZoneInfo(settings.market_timezone)).date()
+        active_today = bool(service and getattr(service, "active_date", None) == today)
+        expected_count = (
+            len(getattr(service, "selected", []) or []) if active_today else 0
+        )
         metadata = getattr(service, "metadata", {}) or {} if service else {}
         last_run = getattr(service, "last_run", {}) or {} if service else {}
-        raw_status = str(metadata.get("status") or last_run.get("status") or "").lower()
+        # Never leak yesterday's completed status into today's new calculation window.
+        metadata_is_today = str(metadata.get("trade_date") or "") == today.isoformat()
+        run_is_today = str(last_run.get("trade_date") or "") == today.isoformat()
+        raw_status = str(
+            (metadata.get("status") if metadata_is_today else None)
+            or (last_run.get("status") if run_is_today else None)
+            or ""
+        ).lower()
         summary = metadata.get("instrument_summary") or {}
         processed_count = int(summary.get("processed", len(instruments)) or 0)
         failed_count = int(summary.get("failed", 0) or 0)
