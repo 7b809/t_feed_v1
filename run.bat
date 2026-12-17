@@ -3,72 +3,45 @@ cls
 cd /d "%~dp0"
 
 echo ================================================
-echo      Market Data Foundation
+echo              Consumer Agent
 echo ================================================
 echo.
 
 set "VENV_PATH="
-set DIRS_TO_CLEAR=storage logs logs_text
-set DIRS_DISPLAY=storage, logs, logs_text
-
 if exist "myenv\Scripts\python.exe" (
     set "VENV_PATH=%CD%\myenv"
     echo Virtual environment found in current folder.
+) else if exist "..\myenv\Scripts\python.exe" (
+    set "VENV_PATH=%CD%\..\myenv"
+    echo Virtual environment found in parent folder.
 ) else (
-    if exist "..\myenv\Scripts\python.exe" (
-        set "VENV_PATH=%CD%\..\myenv"
-        echo Virtual environment found in parent folder.
-    ) else (
-        echo Virtual environment not found.
-        echo Creating virtual environment in current folder...
-        echo.
-
-        python -m venv myenv
-
-        if errorlevel 1 (
-            echo.
-            echo ERROR: Failed to create virtual environment.
-            echo Make sure Python is installed and available in PATH.
-            pause
-            exit /b 1
-        )
-
-        set "VENV_PATH=%CD%\myenv"
-        echo.
-        echo Virtual environment created successfully.
+    echo Virtual environment not found. Creating myenv...
+    python -m venv myenv
+    if errorlevel 1 (
+        echo ERROR: Failed to create virtual environment.
+        pause
+        exit /b 1
     )
+    set "VENV_PATH=%CD%\myenv"
 )
 
-echo.
-echo Using virtual environment:
-echo %VENV_PATH%
-echo.
-
-echo Activating virtual environment...
 call "%VENV_PATH%\Scripts\activate.bat"
-
 if errorlevel 1 (
-    echo.
     echo ERROR: Failed to activate virtual environment.
     pause
     exit /b 1
 )
 
-
-echo ================================================
-echo Starting Market Data Foundation with Uvicorn...
-echo ================================================
 echo.
-
-
-
-for %%d in (%DIRS_TO_CLEAR%) do (
-    if exist "%%d" rmdir /s /q "%%d"
+echo Runtime data in storage\ and logs\ will be preserved.
+echo Installing dependencies...
+python -m pip install -r requirements.txt
+if errorlevel 1 (
+    echo ERROR: Dependency installation failed.
+    pause
+    exit /b 1
 )
 
-echo ================================================
-echo Cleanup directories cleared: %DIRS_DISPLAY%
-echo ================================================
 echo.
-
+echo Starting Consumer Agent with Uvicorn...
 python -m uvicorn main:app --host 0.0.0.0 --port 8001
