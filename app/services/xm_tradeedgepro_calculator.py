@@ -206,11 +206,45 @@ def _safe_float(value: Any) -> float | None:
         return None
 
 
-def _symbol_label(meta: dict[str, Any]) -> str:
-    value = (
-        meta.get("canonical") or meta.get("folder")
-        or meta.get("underlying") or meta.get("trading_symbol") or "INSTRUMENT"
-    )
+def contract_type_for(meta: dict[str, Any], instrument_key: str = "") -> str:
+    """Return the normalized contract type shared by index and option signals."""
+    strike_type = str(
+        meta.get("strike_type") or meta.get("option_type")
+        or meta.get("instrument_type") or ""
+    ).strip().upper()
+    key = str(instrument_key or meta.get("instrument_key") or "")
+    if strike_type == "INDEX" or key.startswith(("NSE_INDEX|", "BSE_INDEX|")):
+        return "INDEX"
+    if strike_type in {"CE", "PE"}:
+        return strike_type
+
+    # Some instrument-master rows expose CE/PE only in the trading symbol.
+    symbol_parts = str(meta.get("trading_symbol") or "").replace("-", " ").split()
+    if symbol_parts and symbol_parts[-1].upper() in {"CE", "PE"}:
+        return symbol_parts[-1].upper()
+    return strike_type or "UNKNOWN"
+
+
+def _symbol_label(meta: dict[str, Any], instrument_key: str = "") -> str:
+    """Build a readable, instrument-unique trade-ID prefix."""
+    if contract_type_for(meta, instrument_key) == "INDEX":
+        value = (
+            meta.get("canonical") or meta.get("folder")
+            or meta.get("underlying") or meta.get("trading_symbol") or "INDEX"
+        )
+    else:
+        value = meta.get("trading_symbol")
+        if not value:
+            value = "_".join(str(part) for part in (
+                meta.get("underlying"), meta.get("strike_price"),
+                contract_type_for(meta, instrument_key), meta.get("expiry"),
+            ) if part not in (None, ""))
+        # Option contracts can share an underlying and timestamp. Include the
+        # Upstox token so every option instrument has a distinct trade ID.
+        key = str(instrument_key or meta.get("instrument_key") or "")
+        token = key.split("|", 1)[-1] if "|" in key else ""
+        if token:
+            value = f"{value}_{token}"
     return "".join(ch if ch.isalnum() else "_" for ch in str(value)).strip("_").upper()
 
 
@@ -295,11 +329,8 @@ def calculate_tradeedge_signals(
         else:
             atr_stop[index] = high.iloc[index] + stop_band.iloc[index]
 
-    symbol_label = _symbol_label(meta)
-    contract_label = (
-        "INDEX" if (meta.get("strike_type") or "").upper() == "INDEX"
-        else meta.get("underlying") or meta.get("trading_symbol")
-    )
+    symbol_label = _symbol_label(meta, instrument_key)
+    contract_label = contract_type_for(meta, instrument_key)
     expiry_label = meta.get("expiry")
     if expiry_label in ("", "—"):
         expiry_label = None
