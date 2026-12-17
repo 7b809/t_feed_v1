@@ -197,9 +197,21 @@ class SupertrendFeedService:
         return True
 
     async def warmup_all(self) -> None:
-        await asyncio.gather(
-            *(self._warm_up(key, interval) for key, interval in list(self._subscribed)),
+        identities = list(self._subscribed)
+        started = _now_ist()
+        logger.info(
+            "Supertrend warmup started instruments=%d intervals=%s",
+            len({key for key, _ in identities}), self.intervals,
+        )
+        results = await asyncio.gather(
+            *(self._warm_up(key, interval) for key, interval in identities),
             return_exceptions=True,
+        )
+        failures = sum(isinstance(result, BaseException) for result in results)
+        logger.info(
+            "Supertrend warmup complete instruments=%d subscriptions=%d failed=%d duration=%.2fs",
+            len({key for key, _ in identities}), len(identities), failures,
+            (_now_ist() - started).total_seconds(),
         )
 
     async def _fetch_candles(self, key: str, interval: str) -> list[dict]:
@@ -227,8 +239,9 @@ class SupertrendFeedService:
         try:
             candles = await self._fetch_candles(key, interval)
             if not candles:
-                logger.info("Supertrend warmup: no confirmed candles for %s interval=%s",
-                            key, interval)
+                if self.config.verbose_logging:
+                    logger.info("Supertrend warmup: no confirmed candles for %s interval=%s",
+                                key, interval)
                 return
             signals, state = calculate_supertrend(
                 candles, self.config.supertrend_period,
@@ -249,10 +262,11 @@ class SupertrendFeedService:
         runtime["signals"] = self._today_signals(signals, today)
         runtime["state"] = state
         self._persist(key, interval, runtime, today)
-        logger.info(
-            "Supertrend warmup complete %s interval=%s candles=%d today_signals=%d trend=%s",
-            key, interval, len(candles), len(runtime["signals"]), state.get("trend"),
-        )
+        if self.config.verbose_logging:
+            logger.info(
+                "Supertrend warmup instrument complete %s interval=%s candles=%d today_signals=%d trend=%s",
+                key, interval, len(candles), len(runtime["signals"]), state.get("trend"),
+            )
 
     def _persist(self, key: str, interval: str, runtime: dict, today) -> None:
         self.state_store.save(key, runtime["meta"], {
@@ -386,12 +400,13 @@ class SupertrendFeedService:
         reference_field = "enter_at" if signal.get("signal") == "sell" else "sell_at"
         reference_value = signal.get(reference_field)
         if reference_value is not None:
-            logger.info(
-                "Supertrend signal reference ready instrument=%s interval=%s "
-                "signal=%s %s=%.4f",
-                key, interval, signal.get("signal"), reference_field,
-                float(reference_value),
-            )
+            if self.config.verbose_logging:
+                logger.info(
+                    "Supertrend signal reference ready instrument=%s interval=%s "
+                    "signal=%s %s=%.4f",
+                    key, interval, signal.get("signal"), reference_field,
+                    float(reference_value),
+                )
         else:
             logger.warning(
                 "Supertrend signal has no reference value instrument=%s interval=%s "
