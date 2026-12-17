@@ -469,12 +469,10 @@ async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
         _multi_writer(websocket, queue),
         name=f"xm-tradeedgepro-multi-writer-{id(websocket)}",
     )
-    health_task = None
-    if premarket_connection:
-        health_task = asyncio.create_task(
-            _multi_service_health_monitor(queued_socket.send_json, service, 30),
-            name=f"xm-tradeedgepro-multi-service-health-{id(websocket)}",
-        )
+    health_task = asyncio.create_task(
+        _multi_service_health_monitor(queued_socket.send_json, service, 30),
+        name=f"xm-tradeedgepro-multi-service-health-{id(websocket)}",
+    )
 
     async def emit(payload: dict[str, Any]) -> None:
         await queue.put(payload)
@@ -621,12 +619,11 @@ async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
                     "XM-TradeEdgePro multi cleanup failed client=%s instrument=%s",
                     id(websocket), key,
                 )
-        if health_task is not None:
-            health_task.cancel()
-            try:
-                await health_task
-            except asyncio.CancelledError:
-                pass
+        health_task.cancel()
+        try:
+            await health_task
+        except asyncio.CancelledError:
+            pass
         writer.cancel()
         try:
             await writer

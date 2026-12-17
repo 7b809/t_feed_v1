@@ -98,10 +98,7 @@ def _option_instruments(request: Request, canonical_index: str) -> list[dict[str
 def market_data_websocket_instruments(
     request: Request,
     type: str = Query(..., alias="type", description="Instrument type: index or options."),
-    index: str | None = Query(
-        default=None,
-        description="Optional index filter for type=index; required for type=options.",
-    ),
+    index: str | None = None,
 ) -> dict[str, Any]:
     """Return WebSocket-ready descriptors for all indexes or one index's options."""
     instrument_type = type.strip().lower()
