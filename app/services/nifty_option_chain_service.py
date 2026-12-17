@@ -1,4 +1,4 @@
-"""Scheduled GIFT NIFTY anchored NIFTY option-chain snapshots."""
+"""Scheduled NSE NIFTY 09:15-candle anchored option-chain snapshots."""
 from __future__ import annotations
 import json, logging, math, re, threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -8,13 +8,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 from app.services.supertrend_calculator import calculate_supertrend
 from app.services.xm_tradeedgepro_calculator import calculate_tradeedge_signals, parse_ts
-from app.utils.time_utils import is_market_candle, is_market_open, market_open_plus_minutes
+from app.utils.time_utils import is_market_candle, is_market_open
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 
 class NoReferenceCandle(RuntimeError):
-    """No GIFT NIFTY candle is available, commonly because the market is closed."""
+    """The required NSE NIFTY reference candle is not available yet."""
 
 def normalize_symbol_filename(trading_symbol: str, instrument_key: str = "") -> str:
     """Normalize the Upstox trading_symbol into a safe JSON filename."""
@@ -47,6 +47,16 @@ def _confirmed_today(rows: list[dict], day: date, now: datetime, minutes: int, c
                 and is_market_candle(stamp, minutes, config)):
             unique[stamp.isoformat()] = dict(row)
     return sorted(unique.values(), key=lambda x: str(x.get("timestamp")))
+
+def _nifty_reference_candle(rows: list[dict], day: date, now: datetime, config) -> dict | None:
+    """Select only the configured 09:15-09:16 IST NIFTY candle."""
+    target = time(config.option_chain_reference_candle_hour,
+                  config.option_chain_reference_candle_minute)
+    for row in _confirmed_today(rows, day, now, 1, config):
+        stamp = _ts(row.get("timestamp"))
+        if stamp and stamp.time().replace(tzinfo=None) == target:
+            return row
+    return None
 
 def _merge(*groups: list[dict]) -> list[dict]:
     rows = {}
@@ -98,7 +108,7 @@ class NiftyOptionChainService:
                 telegram.send(
                     f"📊 <b>NIFTY Option Chain — {status.upper()}</b>\n"
                     f"Date: <code>{result.get('trade_date', '—')}</code>\n"
-                    f"GIFT NIFTY close: <code>{result.get('gift_nifty_close', '—')}</code>\n"
+                    f"NIFTY reference close: <code>{result.get('nifty_close', '—')}</code>\n"
                     f"Selected: <code>{result.get('selected_count', 0)}</code> "
                     f"Processed: <code>{result.get('processed_count', 0)}</code> "
                     f"Failed: <code>{result.get('failed_count', 0)}</code>"
@@ -117,14 +127,28 @@ class NiftyOptionChainService:
                 threading.Event().wait(delay)
         raise error
 
-    def _gift_close(self, day: date, now: datetime):
-        rows = self._api(self.upstox.intraday_minutes, self.config.option_chain_reference_instrument_key, 1)
-        completed = _confirmed_today(rows, day, now, 1, self.config)
-        if not completed: raise NoReferenceCandle(f"No completed GIFT NIFTY 1m candle for {day}; treating as non-trading day/no reference data")
-        last = completed[-1]
-        close = float(last["close"])
-        if not math.isfinite(close) or close <= 0: raise RuntimeError("Invalid GIFT NIFTY close")
-        return close, str(last["timestamp"])
+    def _nifty_reference_close(self, day: date):
+        """Fetch the exact 09:15-09:16 NIFTY candle, retrying Upstox exposure delays."""
+        interval = self.config.option_chain_reference_retry_interval_seconds
+        window = self.config.option_chain_reference_retry_window_seconds
+        attempts = max(1, (window + interval - 1) // interval + 1)
+        for attempt in range(1, attempts + 1):
+            now = datetime.now(IST)
+            rows = self._api(self.upstox.intraday_minutes,
+                             self.config.option_chain_reference_instrument_key, 1)
+            candle = _nifty_reference_candle(rows, day, now, self.config)
+            if candle is not None:
+                close = float(candle["close"])
+                if not math.isfinite(close) or close <= 0:
+                    raise RuntimeError("Invalid NSE NIFTY 09:15 reference close")
+                return close, str(candle["timestamp"]), attempt
+            if attempt < attempts:
+                logger.warning("NIFTY 09:15 candle not exposed date=%s attempt=%d/%d; retrying in %ss",
+                               day, attempt, attempts, interval)
+                threading.Event().wait(interval)
+        raise NoReferenceCandle(
+            f"NSE NIFTY 09:15-09:16 candle for {day} is unavailable after {attempts} fetch attempts"
+        )
 
     @staticmethod
     def _is_option(row: dict) -> bool:
@@ -223,18 +247,21 @@ class NiftyOptionChainService:
 
     def run_daily(self):
         if not self.config.option_chain_enabled: return {"status": "disabled"}
-        if not self.lock.acquire(blocking=False): return {"status": "already_running"}
         started, day = datetime.now(IST), datetime.now(IST).date()
-        selection_time = market_open_plus_minutes(self.config, 1)
+        selection_time = time(self.config.option_chain_selection_hour,
+                              self.config.option_chain_selection_minute,
+                              self.config.option_chain_selection_second)
         if (not is_market_open(started, self.config)
                 or started.time().replace(tzinfo=None) < selection_time):
             return {"status": "outside_market_session"}
+        if not self.lock.acquire(blocking=False): return {"status": "already_running"}
         self.day_dir = self.base / day.strftime("%Y%m%d")
         self.day_dir.mkdir(parents=True, exist_ok=True)
         try:
-            logger.info("GIFT NIFTY option-chain job started date=%s", day)
+            logger.info("NSE NIFTY option-chain job started date=%s reference=%s",
+                        day, self.config.option_chain_reference_instrument_key)
             self._notify("started", {"trade_date": day.isoformat()})
-            close, gift_ts = self._gift_close(day, datetime.now(IST))
+            close, reference_ts, reference_attempts = self._nifty_reference_close(day)
             expiry, selected, stats, low, high = self._select(close, day)
             self.selected, self.active_date = selected, day
             self.history.clear(); self.paths.clear()
@@ -246,11 +273,19 @@ class NiftyOptionChainService:
                     name = name[:-5] + "_" + suffix + ".json"
                 used.add(name); self.paths[row["instrument_key"]] = self.day_dir / name
             self.metadata = {
-                "trade_date": day.isoformat(), "scheduled_time": self.config.market_start_time + " + 1m " + self.config.market_timezone, "status": "processing",
+                "trade_date": day.isoformat(),
+                "scheduled_time": f"{selection_time.isoformat()} {self.config.market_timezone}",
+                "status": "processing",
                 "started_at": started.isoformat(),
-                "gift_nifty": {"instrument_key": self.config.option_chain_reference_instrument_key,
-                               "last_completed_candle_timestamp": gift_ts, "close": close},
-                "strike_range": {"minimum": low, "maximum": high, "basis": "GIFT_NIFTY_CLOSE"},
+                "nifty_reference": {
+                    "instrument_key": self.config.option_chain_reference_instrument_key,
+                    "candle_start_timestamp": reference_ts,
+                    "candle_interval": "09:15-09:16",
+                    "close": close,
+                    "fetch_attempts": reference_attempts,
+                    "fetched_at": datetime.now(IST).isoformat(),
+                },
+                "strike_range": {"minimum": low, "maximum": high, "basis": "NIFTY_09_15_CANDLE_CLOSE"},
                 "expiry": {"selected_nearest_expiry": expiry.isoformat()},
                 "filtering": {"segment": "NSE_FO", "underlying": "NIFTY", "option_types": ["CE", "PE"],
                               "strike_step": 50, "range_points_each_side": self.config.option_chain_range_points},
@@ -285,7 +320,8 @@ class NiftyOptionChainService:
                 "errors": errors, "files": {x["instrument_key"]: x["file"] for x in results},
             })
             self._write_meta()
-            result = {"status": status, "trade_date": day.isoformat(), "gift_nifty_close": close,
+            result = {"status": status, "trade_date": day.isoformat(), "nifty_close": close,
+                      "reference_candle_timestamp": reference_ts,
                       "selected_count": len(selected), "processed_count": len(results), "failed_count": len(errors)}
             self.last_run = result
             logger.info("NIFTY option-chain job complete status=%s selected=%d processed=%d failed=%d",
@@ -293,14 +329,20 @@ class NiftyOptionChainService:
             self._notify(status, result)
             return result
         except NoReferenceCandle as exc:
-            logger.warning("NIFTY option-chain job skipped: %s", exc)
-            self.last_run = {"status": "skipped", "trade_date": day.isoformat(), "reason": str(exc)}
-            self.metadata = {"trade_date": day.isoformat(), "status": "skipped",
-                             "started_at": started.isoformat(), "completed_at": datetime.now(IST).isoformat(),
-                             "skip_reason": str(exc), "errors": []}
+            logger.warning("NIFTY option-chain initialization remains pending: %s", exc)
+            self.last_run = {"status": "pending", "trade_date": day.isoformat(), "reason": str(exc)}
+            self.metadata = {
+                "trade_date": day.isoformat(), "status": "pending",
+                "reference_instrument_key": self.config.option_chain_reference_instrument_key,
+                "required_candle_start": f"{day.isoformat()}T09:15:00+05:30",
+                "scheduled_fetch_time": selection_time.isoformat(),
+                "started_at": started.isoformat(),
+                "last_attempt_at": datetime.now(IST).isoformat(),
+                "retry_on_next_scheduler_tick": True,
+                "pending_reason": str(exc), "errors": [],
+            }
             try: self._write_meta()
-            except Exception: logger.exception("Could not write skipped option-chain metadata")
-            self._notify("skipped", {"trade_date": day.isoformat()})
+            except Exception: logger.exception("Could not write pending option-chain metadata")
             return self.last_run
         except Exception as exc:
             self.last_run = {"status": "failed", "trade_date": day.isoformat(), "error": str(exc)}
@@ -317,7 +359,16 @@ class NiftyOptionChainService:
 
     def refresh_intraday(self):
         now = datetime.now(IST)
-        if not self.config.option_chain_enabled or self.active_date != now.date():
+        if not self.config.option_chain_enabled:
+            return {"status": "disabled"}
+        if self.active_date != now.date():
+            selection_time = time(self.config.option_chain_selection_hour,
+                                  self.config.option_chain_selection_minute,
+                                  self.config.option_chain_selection_second)
+            if (self.last_run.get("status") == "pending"
+                    and is_market_open(now, self.config)
+                    and now.time().replace(tzinfo=None) >= selection_time):
+                return self.run_daily()
             return {"status": "not_active"}
         if not is_market_open(now, self.config):
             return {"status": "outside_market_hours"}
