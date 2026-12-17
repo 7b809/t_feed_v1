@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -17,14 +17,11 @@ _INDEX_ALIASES = {
     str(meta.get("canonical") or "").upper(): (key, meta)
     for key, meta in INDEX_METADATA.items()
 }
-_INDEX_ALIASES.update({
-    key.upper(): (key, meta) for key, meta in INDEX_METADATA.items()
-})
+_INDEX_ALIASES.update({key.upper(): (key, meta) for key, meta in INDEX_METADATA.items()})
 
 
 def _resolve_index(raw: str) -> tuple[str, dict[str, Any]]:
     normalized = " ".join((raw or "").strip().upper().replace("_", " ").split())
-    # Preserve canonical symbols such as MIDCPNIFTY while accepting display aliases.
     normalized = normalized.replace(" ", "") if normalized in {"NIFTY 50", "NIFTY BANK"} else normalized
     aliases = {
         "NIFTY50": "NIFTY",
@@ -49,7 +46,6 @@ def _index_instrument(request: Request, key: str, metadata: dict[str, Any]) -> l
     if supertrend is None or xm is None:
         raise HTTPException(status_code=503, detail="Indicator services are not available")
 
-    # Only publish an index when both live indicator runtimes are ready.
     xm_runtime = getattr(xm, "_runtime", {}).get(key)
     supertrend_runtime = getattr(supertrend, "_runtime", {})
     has_supertrend = any(
@@ -66,8 +62,7 @@ def _index_instrument(request: Request, key: str, metadata: dict[str, Any]) -> l
 
 
 def _option_instruments(request: Request, canonical_index: str) -> list[dict[str, str]]:
-    # The scheduled persisted option-chain generator currently manages NIFTY.
-    # A contract is websocket-ready only after both indicator snapshots exist.
+    # The currently scheduled persisted option-chain generator manages NIFTY.
     if canonical_index != "NIFTY":
         return []
 
@@ -115,25 +110,40 @@ def _option_instruments(request: Request, canonical_index: str) -> list[dict[str
 @router.get("/websocket-instruments")
 def market_data_websocket_instruments(
     request: Request,
-    index: str = Query(..., description="Underlying index: NIFTY, BANKNIFTY, MIDCPNIFTY or SENSEX."),
     type: str = Query(..., alias="type", description="Instrument type: index or options."),
+    index: str | None = Query(
+        default=None,
+        description="Optional index filter for type=index; required for type=options.",
+    ),
 ) -> dict[str, Any]:
-    """Return WebSocket-ready instrument descriptors for one index and instrument type."""
-    _key, metadata = _resolve_index(index)
+    """Return WebSocket-ready descriptors for all indexes or one index's options."""
     instrument_type = type.strip().lower()
     if instrument_type not in {"index", "options"}:
         raise HTTPException(status_code=422, detail="type must be either 'index' or 'options'")
 
-    canonical = str(metadata.get("canonical") or "").upper()
     if instrument_type == "index":
-        instruments = _index_instrument(request, _key, metadata)
+        selected_indexes = (
+            [_resolve_index(index)] if index
+            else [(key, dict(meta)) for key, meta in INDEX_METADATA.items()]
+        )
+        instruments: list[dict[str, str]] = []
+        for key, metadata in selected_indexes:
+            instruments.extend(_index_instrument(request, key, metadata))
+        canonical_index = metadata.get("canonical") if index else None
     else:
-        instruments = _option_instruments(request, canonical)
+        if not index:
+            raise HTTPException(
+                status_code=422,
+                detail="index is required when type='options'",
+            )
+        _key, metadata = _resolve_index(index)
+        canonical_index = str(metadata.get("canonical") or "").upper()
+        instruments = _option_instruments(request, canonical_index)
 
     return {
         "success": True,
-        "index": canonical,
         "type": instrument_type,
+        **({"index": canonical_index} if canonical_index else {}),
         "instrument_count": len(instruments),
         "instruments": instruments,
     }
