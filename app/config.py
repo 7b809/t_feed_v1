@@ -138,9 +138,17 @@ class Settings:
     schedule_weekdays: str = os.getenv("SCHEDULE_WEEKDAYS", "mon-fri")
     refresh_on_startup: bool = _bool("REFRESH_ON_STARTUP", True)
 
-    # ---------- GIFT NIFTY anchored NIFTY option chain ----------
+    # ---------- NSE NIFTY 09:15 reference-candle option chain ----------
     option_chain_enabled: bool = _bool("OPTION_CHAIN_ENABLED", True)
-    option_chain_reference_instrument_key: str = os.getenv("OPTION_CHAIN_REFERENCE_INSTRUMENT_KEY", "GLOBAL_INDEX|SGX NIFTY").strip()
+    # Fixed instrument: ignore any legacy GIFT NIFTY .env override.
+    option_chain_reference_instrument_key: str = "NSE_INDEX|Nifty 50"
+    option_chain_reference_candle_hour: int = _int("OPTION_CHAIN_REFERENCE_CANDLE_HOUR", 9)
+    option_chain_reference_candle_minute: int = _int("OPTION_CHAIN_REFERENCE_CANDLE_MINUTE", 15)
+    option_chain_selection_hour: int = _int("OPTION_CHAIN_SELECTION_HOUR", 9)
+    option_chain_selection_minute: int = _int("OPTION_CHAIN_SELECTION_MINUTE", 17)
+    option_chain_selection_second: int = _int("OPTION_CHAIN_SELECTION_SECOND", 10)
+    option_chain_reference_retry_window_seconds: int = _int("OPTION_CHAIN_REFERENCE_RETRY_WINDOW_SECONDS", 60)
+    option_chain_reference_retry_interval_seconds: int = _int("OPTION_CHAIN_REFERENCE_RETRY_INTERVAL_SECONDS", 5)
     option_chain_range_points: int = _int("OPTION_CHAIN_RANGE_POINTS", 1000)
     option_chain_max_workers: int = _int("OPTION_CHAIN_MAX_WORKERS", 3)
     option_chain_poll_seconds: int = _int("OPTION_CHAIN_POLL_SECONDS", 60)
@@ -299,6 +307,23 @@ class Settings:
             raise ValueError("OPTION_CHAIN_MAX_WORKERS must be >= 1")
         if self.option_chain_poll_seconds < 30:
             raise ValueError("OPTION_CHAIN_POLL_SECONDS must be >= 30")
+        for name, value, upper in (
+            ("OPTION_CHAIN_REFERENCE_CANDLE_HOUR", self.option_chain_reference_candle_hour, 24),
+            ("OPTION_CHAIN_SELECTION_HOUR", self.option_chain_selection_hour, 24),
+            ("OPTION_CHAIN_REFERENCE_CANDLE_MINUTE", self.option_chain_reference_candle_minute, 60),
+            ("OPTION_CHAIN_SELECTION_MINUTE", self.option_chain_selection_minute, 60),
+            ("OPTION_CHAIN_SELECTION_SECOND", self.option_chain_selection_second, 60),
+        ):
+            if not 0 <= value < upper:
+                raise ValueError(f"{name} must be between 0 and {upper - 1}")
+        if self.option_chain_reference_retry_window_seconds < 0:
+            raise ValueError("OPTION_CHAIN_REFERENCE_RETRY_WINDOW_SECONDS must be >= 0")
+        if self.option_chain_reference_retry_interval_seconds < 1:
+            raise ValueError("OPTION_CHAIN_REFERENCE_RETRY_INTERVAL_SECONDS must be >= 1")
+        reference_start = dtime(self.option_chain_reference_candle_hour, self.option_chain_reference_candle_minute)
+        selection_clock = dtime(self.option_chain_selection_hour, self.option_chain_selection_minute, self.option_chain_selection_second)
+        if selection_clock <= reference_start:
+            raise ValueError("Option-chain selection time must be after the reference candle start")
         levels_compute = dtime(self.levels_compute_hour, self.levels_compute_minute)
         if not market_start < levels_compute < market_end:
             raise ValueError("LEVELS_COMPUTE_HOUR/MINUTE must fall inside the configured market session")
