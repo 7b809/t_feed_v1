@@ -1,38 +1,30 @@
 import json
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
 
-from app.api.market_data import build_market_data_response
-from app.config import INDEX_METADATA
+from app.api.market_data import market_data_websocket_instruments
+from app.config import INDEX_METADATA, settings
 
 
-class FakeInstrumentStore:
-    def get(self, key):
-        return {"instrument_key": key, "trading_symbol": INDEX_METADATA[key]["trading_symbol"]}
-
-
-class FakeSupertrendService:
-    intervals = ["1m", "5m"]
-
-    def snapshot(self, key, interval):
-        return {"instrument_key": key, "interval": interval, "signals": []}
-
-
-class FakeXmService:
-    def snapshot(self, key):
-        return {"instrument": key, "signals": []}
-
-
-def _request(option_chain_service):
+def _request(*, option_service=None, index_ready=True):
+    index_keys = list(INDEX_METADATA)
+    supertrend_runtime = {
+        (key, "1m"): {"meta": INDEX_METADATA[key]}
+        for key in index_keys
+    } if index_ready else {}
+    xm_runtime = {
+        key: {"meta": INDEX_METADATA[key]}
+        for key in index_keys
+    } if index_ready else {}
     state = SimpleNamespace(
-        instrument_store=FakeInstrumentStore(),
-        supertrend_feed_service=FakeSupertrendService(),
-        xm_tradeedgepro_service=FakeXmService(),
-        nifty_option_chain_service=option_chain_service,
+        supertrend_feed_service=SimpleNamespace(_runtime=supertrend_runtime),
+        xm_tradeedgepro_service=SimpleNamespace(_runtime=xm_runtime),
+        nifty_option_chain_service=option_service,
     )
     return SimpleNamespace(app=SimpleNamespace(state=state))
 
@@ -43,97 +35,86 @@ def _write_json(path: Path, payload: dict) -> Path:
     return path
 
 
-def test_market_data_response_contains_all_index_indicator_snapshots(monkeypatch):
-    today = date(2026, 12, 17)
-    monkeypatch.setattr("app.api.market_data._today", lambda: today)
-    option_service = SimpleNamespace(active_date=None, selected=[], metadata={})
-
-    response = build_market_data_response(_request(option_service))
+def test_index_type_returns_only_requested_ready_index():
+    response = market_data_websocket_instruments(
+        _request(), index="nifty", type="index"
+    )
 
     assert response["success"] is True
-    assert response["data_scope"] == "today_only"
-    assert len(response["indexes"]) == len(INDEX_METADATA)
-    nifty = next(item for item in response["indexes"] if item["index"] == "NIFTY")
-    assert set(nifty["supertrend"]["intervals"]) == {"1m", "5m"}
-    assert nifty["xm_tradeedgepro"]["instrument"] == "NSE_INDEX|Nifty 50"
-    assert nifty["option_chain"]["status"] == "not_ready"
-    assert {
+    assert response["index"] == "NIFTY"
+    assert response["type"] == "index"
+    assert response["instruments"] == [{
         "instrument_key": "NSE_INDEX|Nifty 50",
-        "trading_symbol": INDEX_METADATA["NSE_INDEX|Nifty 50"]["trading_symbol"],
-    } in response["websocket_instruments"]
-    banknifty = next(item for item in response["indexes"] if item["index"] == "BANKNIFTY")
-    assert banknifty["option_chain"]["status"] == "not_configured"
+        "trading_symbol": "NIFTY",
+    }]
 
 
-def test_market_data_response_includes_every_nifty_option_instrument(tmp_path, monkeypatch):
-    today = date(2026, 12, 17)
-    monkeypatch.setattr("app.api.market_data._today", lambda: today)
-    option_a_xm = _write_json(tmp_path / "xm" / "NIFTY_A.json", {
-        "instrument": {"instrument_key": "NSE_FO|A", "trading_symbol": "NIFTY_A"},
-        "xm_tradeedgepro": {"signals": [{"signal": "buy"}]},
-    })
-    option_a_st = _write_json(tmp_path / "st" / "NIFTY_A.json", {
-        "supertrend": {"1minute": {"signals": [{"signal": "sell"}]}},
-    })
-    option_b_xm = _write_json(tmp_path / "xm" / "NIFTY_B.json", {
-        "instrument": {"instrument_key": "NSE_FO|B", "trading_symbol": "NIFTY_B"},
+def test_index_type_returns_empty_when_indicator_runtimes_are_not_ready():
+    response = market_data_websocket_instruments(
+        _request(index_ready=False), index="SENSEX", type="index"
+    )
+
+    assert response["index"] == "SENSEX"
+    assert response["instrument_count"] == 0
+    assert response["instruments"] == []
+
+
+def test_options_type_returns_only_contracts_with_both_indicator_files(tmp_path):
+    today = datetime.now(ZoneInfo(settings.market_timezone)).date()
+    ready_xm = _write_json(tmp_path / "xm" / "NIFTY_A.json", {
         "xm_tradeedgepro": {"signals": []},
     })
-    option_b_st = _write_json(tmp_path / "st" / "NIFTY_B.json", {
+    ready_st = _write_json(tmp_path / "st" / "NIFTY_A.json", {
         "supertrend": {"1minute": {"signals": []}},
     })
+    missing_st = tmp_path / "st" / "NIFTY_B.json"
     option_service = SimpleNamespace(
         active_date=today,
         selected=[
-            {"instrument_key": "NSE_FO|A", "trading_symbol": "NIFTY_A"},
-            {"instrument_key": "NSE_FO|B", "trading_symbol": "NIFTY_B"},
+            {"instrument_key": "NSE_FO|58484", "trading_symbol": "NIFTY_24550_CE_22_DEC_26"},
+            {"instrument_key": "NSE_FO|58486", "trading_symbol": "NIFTY_24600_CE_22_DEC_26"},
         ],
-        paths={"NSE_FO|A": option_a_xm, "NSE_FO|B": option_b_xm},
-        supertrend_paths={"NSE_FO|A": option_a_st, "NSE_FO|B": option_b_st},
-        metadata={
-            "status": "success",
-            "expiry": {"selected_nearest_expiry": "2026-12-24"},
-            "files": {"NSE_FO|A": "NIFTY_A.json", "NSE_FO|B": "NIFTY_B.json"},
-        },
+        paths={"NSE_FO|58484": ready_xm, "NSE_FO|58486": ready_xm},
+        supertrend_paths={"NSE_FO|58484": ready_st, "NSE_FO|58486": missing_st},
     )
 
-    response = build_market_data_response(_request(option_service), index="NIFTY")
-
-    assert len(response["indexes"]) == 1
-    chain = response["indexes"][0]["option_chain"]
-    assert chain["instrument_count"] == 2
-    assert chain["ready_count"] == 2
-    assert chain["expiry"] == "2026-12-24"
-    assert "files" not in chain["metadata"]
-    assert chain["websocket_instruments"] == [
-        {"instrument_key": "NSE_FO|A", "trading_symbol": "NIFTY_A"},
-        {"instrument_key": "NSE_FO|B", "trading_symbol": "NIFTY_B"},
-    ]
-    assert all(
-        set(item) == {"instrument_key", "trading_symbol"}
-        for item in chain["websocket_instruments"]
+    response = market_data_websocket_instruments(
+        _request(option_service=option_service), index="NIFTY", type="options"
     )
-    assert [item["instrument_key"] for item in chain["instruments"]] == [
-        "NSE_FO|A", "NSE_FO|B"
-    ]
-    assert chain["instruments"][0]["xm_tradeedgepro"]["signals"][0]["signal"] == "buy"
-    assert chain["instruments"][0]["supertrend"]["1minute"]["signals"][0]["signal"] == "sell"
-    assert {"instrument_key": "NSE_FO|A", "trading_symbol": "NIFTY_A"} in response["websocket_instruments"]
+
+    assert response["index"] == "NIFTY"
+    assert response["type"] == "options"
+    assert response["instruments"] == [{
+        "instrument_key": "NSE_FO|58484",
+        "trading_symbol": "NIFTY_24550_CE_22_DEC_26",
+    }]
 
 
-def test_market_data_response_accepts_index_alias(monkeypatch):
-    monkeypatch.setattr("app.api.market_data._today", lambda: date(2026, 12, 17))
-    option_service = SimpleNamespace(active_date=None, selected=[], metadata={})
+def test_options_type_returns_empty_for_index_without_scheduled_option_chain():
+    response = market_data_websocket_instruments(
+        _request(), index="SENSEX", type="options"
+    )
 
-    response = build_market_data_response(_request(option_service), index="banknifty")
+    assert response["index"] == "SENSEX"
+    assert response["instrument_count"] == 0
+    assert response["instruments"] == []
 
-    assert [item["index"] for item in response["indexes"]] == ["BANKNIFTY"]
 
-
-def test_market_data_response_rejects_unknown_index():
-    option_service = SimpleNamespace(active_date=None, selected=[], metadata={})
-
+def test_rejects_unsupported_index():
     with pytest.raises(HTTPException) as exc:
-        build_market_data_response(_request(option_service), index="UNKNOWN")
-
+        market_data_websocket_instruments(_request(), index="UNKNOWN", type="index")
     assert exc.value.status_code == 422
+
+
+def test_rejects_unsupported_type():
+    with pytest.raises(HTTPException) as exc:
+        market_data_websocket_instruments(_request(), index="NIFTY", type="all")
+    assert exc.value.status_code == 422
+
+
+def test_latest_market_data_api_is_removed():
+    from app.api.market_data import router
+
+    paths = {route.path for route in router.routes}
+    assert "/api/v1/market-data/latest" not in paths
+    assert "/api/v1/market-data/websocket-instruments" in paths
