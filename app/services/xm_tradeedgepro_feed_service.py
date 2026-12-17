@@ -67,6 +67,8 @@ class XmTradeEdgeProFeedService:
             return
         self.state_store.ensure_index_directories()
 
+        failures: list[tuple[str, Exception]] = []
+
         async def warm_index(key: str, meta: dict[str, Any]) -> None:
             try:
                 runtime = await self._build_runtime(key, dict(meta))
@@ -75,10 +77,16 @@ class XmTradeEdgeProFeedService:
                     self._subscribed.add(key)
                 logger.info("XM-TradeEdgePro canonical index ready index=%s signals=%d",
                             meta.get("canonical"), len(runtime.get("signals") or []))
-            except Exception:
-                logger.exception("XM-TradeEdgePro canonical index bootstrap failed instrument=%s; other indexes continue", key)
+            except Exception as exc:
+                failures.append((key, exc))
+                logger.exception("XM-TradeEdgePro canonical index bootstrap failed instrument=%s", key)
 
-        await asyncio.gather(*(warm_index(key, meta) for key, meta in INDEX_METADATA.items()), return_exceptions=True)
+        await asyncio.gather(*(warm_index(key, meta) for key, meta in INDEX_METADATA.items()))
+        if failures:
+            failed = ", ".join(key for key, _ in failures)
+            raise XmTradeEdgeProError(
+                f"Mandatory XM-TradeEdgePro index bootstrap failed for: {failed}"
+            )
         if self._subscribed and (self._live_task is None or self._live_task.done()):
             self._live_task = asyncio.create_task(self._live_loop(), name="xm-tradeedgepro-live-loop")
 
