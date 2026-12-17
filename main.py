@@ -6,7 +6,7 @@ from core.config import APP_ENV, APP_NAME
 from core.logger import get_logger
 from core.mongo_client import close_mongo_client
 from scheduler import start_scheduler, stop_scheduler
-from services.websocket_feed_service import stop_websocket_feeds
+from services.websocket_feed_service import resume_feeds_from_daily_isolation, stop_websocket_feeds
 
 logger = get_logger(__name__)
 
@@ -14,6 +14,7 @@ logger = get_logger(__name__)
 async def lifespan(_: FastAPI):
     logger.info("Starting %s (%s)", APP_NAME, APP_ENV)
     start_scheduler()
+    resume_feeds_from_daily_isolation()
     yield
     stop_scheduler()
     stop_websocket_feeds()

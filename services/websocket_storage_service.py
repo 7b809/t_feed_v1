@@ -96,7 +96,8 @@ def get_symbol_storage(trading_symbol: str, instrument_key: str) -> SymbolFeedSt
     key = _safe_filename(trading_symbol)
     with _registry_lock:
         storage = _storages.get(key)
-        if storage is None:
+        today = _now().date().isoformat()
+        if storage is None or storage.data.get("trading_date") != today:
             storage = SymbolFeedStorage(trading_symbol, instrument_key)
             _storages[key] = storage
         elif storage.instrument_key != instrument_key:

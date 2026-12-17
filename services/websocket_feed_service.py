@@ -2,12 +2,15 @@
 import json
 import threading
 import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
 from urllib.parse import quote
 import websocket
 
 from core.config import (
     EMA_WS_BASE_URL, SUPERTREND_INTERVAL, WEBSOCKET_RECONNECT_SECONDS,
-    WEBSOCKET_RECEIVE_TIMEOUT_SECONDS,
+    WEBSOCKET_RECEIVE_TIMEOUT_SECONDS, ISOLATED_STORAGE_FILE, TIMEZONE,
 )
 from core.logger import get_logger
 from services.websocket_storage_service import get_symbol_storage
@@ -171,6 +174,26 @@ def start_isolated_instrument_feeds(isolation: dict) -> list[str]:
     if not EMA_WS_BASE_URL:
         raise RuntimeError("EMA_WS_BASE_URL is not configured")
     return _feed_manager.start_for_isolation(isolation)
+
+def resume_feeds_from_daily_isolation() -> list[str]:
+    """Resume today's persisted feed set after an application process restart."""
+    path: Path = ISOLATED_STORAGE_FILE
+    if not path.exists():
+        logger.info("No saved isolation file found; live feed resume skipped")
+        return []
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            isolation = json.load(handle)
+        today = datetime.now(ZoneInfo(TIMEZONE)).date().isoformat()
+        if isolation.get("trading_date") != today:
+            logger.info("Saved isolation belongs to %s; today's feed resume skipped", isolation.get("trading_date"))
+            return []
+        workers = start_isolated_instrument_feeds(isolation)
+        logger.info("Resumed %s websocket feed workers from today's isolation file", len(workers))
+        return workers
+    except Exception:
+        logger.exception("Could not resume websocket feeds from today's isolation file")
+        return []
 
 def stop_websocket_feeds() -> None:
     _feed_manager.stop_all()
