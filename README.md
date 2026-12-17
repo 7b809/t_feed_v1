@@ -141,8 +141,8 @@ candle is accepted only if its complete interval fits inside the session.
 Pivot Levels, Supertrend, XM-TradeEdgePro and NIFTY option-chain selection and
 refresh now share these rules. The instrument-master refresh intentionally
 remains pre-open because it updates the catalog, not live market data. NIFTY
-option-chain selection runs one minute after market open to allow the first
-completed one-minute reference candle to become available.
+option-chain selection runs at 09:17:10 IST and uses the exact completed
+09:15-09:16 NIFTY 50 candle.
 
 
 ## Daily MEGA data backup
