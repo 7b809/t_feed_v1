@@ -192,3 +192,348 @@ Endpoints:
 
 If MEGA credentials are missing, the app still starts normally and the MEGA
 job is not registered. Set credentials and restart the app to enable it.
+
+---
+
+## WebSocket API guide — Supertrend and XM-TradeEdgePro
+
+This section documents the WebSocket connection URLs, subscription behavior, initial
+messages, and live event payloads for index and option instruments. The examples use
+port `8002`; replace the host with the deployed API hostname when connecting remotely.
+
+### 1. Get the instrument keys before connecting
+
+Use the instrument catalog to retrieve the supported main-index descriptors:
+
+```http
+GET http://localhost:8002/api/v1/market-data/websocket-instruments?type=index
+```
+
+To retrieve the option contracts currently prepared for NIFTY:
+
+```http
+GET http://localhost:8002/api/v1/market-data/websocket-instruments?index=NIFTY&type=options
+```
+
+The response contains descriptors with exactly these fields:
+
+```json
+{
+  "instrument_key": "NSE_FO|58484",
+  "trading_symbol": "NIFTY 24550 CE 22 DEC 26"
+}
+```
+
+Use the returned `instrument_key` in the WebSocket URL. Do not construct an Upstox
+instrument key from a trading symbol.
+
+**ATM option selection:** the options catalog returns the contracts selected by the
+configured option-chain job; it does not itself label a contract as ATM. To connect
+to an ATM CE or PE, determine the current underlying spot/ATM strike in your client,
+choose the matching strike and option side from the returned option descriptors,
+then use that descriptor's `instrument_key`. The current scheduled persisted
+option-chain catalog is NIFTY-only. Other underlyings require their option-chain
+generation to be configured before their option descriptors can be returned.
+
+### 2. Supertrend WebSocket
+
+Supertrend supports index and direct option-instrument subscriptions. The interval
+is part of the URL. Supported interval values are `1m`, `2m`, `3m`, `5m`,
+`10m`, `15m`, and `30m`; the configured `SUPERTREND_INTERVALS` must include
+`1m`.
+
+#### Index connection URLs
+
+Connect to a main index by its canonical name:
+
+| Index | 1-minute WebSocket URL |
+|---|---|
+| NIFTY | `ws://localhost:8002/ws/supertrend/interval/1m/index/NIFTY` |
+| BANKNIFTY | `ws://localhost:8002/ws/supertrend/interval/1m/index/BANKNIFTY` |
+| MIDCPNIFTY | `ws://localhost:8002/ws/supertrend/interval/1m/index/MIDCPNIFTY` |
+| SENSEX | `ws://localhost:8002/ws/supertrend/interval/1m/index/SENSEX` |
+
+Change `1m` to another configured interval to receive that interval's feed.
+For example:
+
+```text
+ws://localhost:8002/ws/supertrend/interval/5m/index/NIFTY
+```
+
+#### Option-instrument connection URL
+
+Use the `instrument_key` returned by the option catalog. For example, for
+`NSE_FO|58484`:
+
+```text
+ws://localhost:8002/ws/supertrend/interval/1m/NSE_FO%7C58484
+```
+
+The same URL pattern works for any supported direct instrument key. The legacy
+`/ws/supertrend/{instrument_key}` route is retained as a 1-minute connection:
+
+```text
+ws://localhost:8002/ws/supertrend/NSE_FO%7C58484
+```
+
+#### What Supertrend sends after connection
+
+No subscription JSON is required. The server resolves and subscribes the instrument
+and interval from the URL. A successful connection sends:
+
+1. `connection_ack` — confirms the instrument, indicator, interval, and today's
+   IST date.
+2. `snapshot` — the current snapshot when a runtime snapshot is available. It
+   includes the instrument metadata, Supertrend parameters, current trend/state,
+   latest completed candle information, and today's confirmed signals.
+3. `supertrend_signal` — emitted when a new confirmed signal is generated.
+4. `heartbeat` — periodic state updates containing the current trend, Supertrend
+   value, ATR, latest completed candle timestamp/close, cycle number, and today's
+   signal count.
+
+Example connection acknowledgement:
+
+```json
+{
+  "event": "connection_ack",
+  "status": "connected",
+  "instrument_key": "NSE_FO|58484",
+  "indicator": "supertrend",
+  "interval": "1m",
+  "data_scope": "today_only",
+  "today_ist_date": "2026-12-17"
+}
+```
+
+Example live signal envelope (signal-specific fields are included in addition to
+these common fields):
+
+```json
+{
+  "event": "supertrend_signal",
+  "indicator": "supertrend",
+  "instrument_key": "NSE_FO|58484",
+  "interval": "1m",
+  "trading_symbol": "NIFTY 24550 CE 22 DEC 26",
+  "confirmed": true,
+  "data_scope": "today_only",
+  "today_ist_date": "2026-12-17"
+}
+```
+
+The signal object also carries the calculator's signal direction, confirmation
+timestamp, Supertrend/reference values, and any configured stop-loss/reference
+metadata. Exact signal fields can evolve with the calculator output.
+
+### 3. XM-TradeEdgePro WebSocket
+
+XM-TradeEdgePro provides a single-instrument connection and a multi-instrument
+multiplexed connection. Both use direct Upstox instrument keys.
+
+#### Single-instrument URL — index or option
+
+```text
+ws://localhost:8002/ws/xm-tradeedgepro/NSE_INDEX%7CNifty%2050
+```
+
+For an option contract, replace the path with the URL-encoded key from the
+instrument catalog. Example:
+
+```text
+ws://localhost:8002/ws/xm-tradeedgepro/NSE_FO%7C58484
+```
+
+On a successful single-instrument connection, the server sends:
+
+1. `connection_ack` with status `connecting` while it prepares today's feed.
+2. `snapshot` containing today's existing XM-TradeEdgePro signals and current
+   strategy state, when a snapshot is available.
+3. `feed_ready` with status `connected` after subscription initialization.
+4. `signal` messages for newly confirmed XM-TradeEdgePro signals.
+
+Example acknowledgement:
+
+```json
+{
+  "event": "connection_ack",
+  "status": "connecting",
+  "indicator": "xm_tradeedgepro",
+  "instrument": "NSE_FO|58484",
+  "data_scope": "today_only"
+}
+```
+
+The snapshot includes `instrument`, `contract`, `expiry`, `today_ist_date`,
+`signal_count`, `today_signal_count`, `signals`, and `state`. Each signal
+contains fields such as `signal` (BUY/SELL), `side` (LONG/SHORT), `trade_id`,
+`signal_no`, `timestamp_iso`, `price`, `entry`, `initial_sl`, `tp1`,
+`tp2`, `tp3`, `rsi`, `ema150`, `ema250`, `hma55`, `macd_histogram`,
+`adx`, and `trend`.
+
+Example live signal envelope:
+
+```json
+{
+  "event": "signal",
+  "indicator": "xm_tradeedgepro",
+  "instrument": "NSE_FO|58484",
+  "signal": "BUY",
+  "side": "LONG",
+  "trade_id": "example-trade-id",
+  "timestamp_iso": "2026-12-17T10:30:00+05:30",
+  "entry": 250.0,
+  "initial_sl": 235.0,
+  "tp1": 265.0,
+  "tp2": 280.0,
+  "tp3": 295.0
+}
+```
+
+The numeric values above are illustrative only, not live market data.
+
+#### Multi-instrument URL — subscribe to multiple ATM/option contracts
+
+Use one socket for multiple index and option instruments:
+
+```text
+ws://localhost:8002/ws/xm-tradeedgepro/multi
+```
+
+The server first sends a `connection_ack` with `mode: multi_instrument`
+and `max_instruments`. Then send a JSON subscribe message containing the
+instrument descriptors obtained from the catalog:
+
+```json
+{
+  "action": "subscribe",
+  "instruments": [
+    {
+      "instrument_key": "NSE_FO|58484",
+      "trading_symbol": "NIFTY 24550 CE 22 DEC 26"
+    },
+    {
+      "instrument_key": "NSE_FO|58485",
+      "trading_symbol": "NIFTY 24550 PE 22 DEC 26"
+    }
+  ]
+}
+```
+
+For every successfully initialized instrument, the server sends:
+
+- `instrument_snapshot` — that instrument's initial snapshot in the `data`
+  property.
+- `instrument_ready` — confirms that instrument is connected.
+- `signal` — live signal events from the subscribed instrument.
+- `subscription_ack` — summarizes the results of the subscribe request.
+
+You can subscribe to additional instruments on the same connection by sending
+another `subscribe` message. To remove subscriptions, send:
+
+```json
+{
+  "action": "unsubscribe",
+  "instrument_keys": ["NSE_FO|58484"]
+}
+```
+
+The server responds with `unsubscription_ack`. A client may send
+`{"action":"ping"}`; the server responds with `{"event":"pong"}`.
+Invalid JSON or unsupported actions produce `protocol_error` messages.
+Per-instrument subscription failures are reported without automatically
+discarding other successful instruments. The configured per-connection
+instrument limit is enforced.
+
+### 4. JavaScript connection examples
+
+Supertrend (one socket per instrument and interval):
+
+```javascript
+const ws = new WebSocket(
+  "ws://localhost:8002/ws/supertrend/interval/1m/NSE_FO%7C58484"
+);
+
+ws.onmessage = (event) => {
+  const message = JSON.parse(event.data);
+
+  switch (message.event) {
+    case "connection_ack":
+    case "snapshot":
+    case "supertrend_signal":
+    case "heartbeat":
+      console.log("Supertrend:", message);
+      break;
+    default:
+      console.log("Supertrend event:", message);
+  }
+};
+
+ws.onclose = (event) => console.log("Supertrend closed:", event.code, event.reason);
+ws.onerror = (event) => console.error("Supertrend WebSocket error:", event);
+```
+
+XM-TradeEdgePro multi-instrument:
+
+```javascript
+const ws = new WebSocket("ws://localhost:8002/ws/xm-tradeedgepro/multi");
+
+ws.onopen = () => {
+  ws.send(JSON.stringify({
+    action: "subscribe",
+    instruments: [
+      {
+        instrument_key: "NSE_FO|58484",
+        trading_symbol: "NIFTY 24550 CE 22 DEC 26"
+      },
+      {
+        instrument_key: "NSE_FO|58485",
+        trading_symbol: "NIFTY 24550 PE 22 DEC 26"
+      }
+    ]
+  }));
+};
+
+ws.onmessage = (event) => {
+  const message = JSON.parse(event.data);
+  console.log("XM-TradeEdgePro:", message);
+};
+
+ws.onerror = (event) => console.error("XM-TradeEdgePro WebSocket error:", event);
+ws.onclose = (event) => console.log("XM-TradeEdgePro closed:", event.code, event.reason);
+```
+
+For a deployed HTTPS site, use `wss://` instead of `ws://` and replace
+`localhost:8002` with the public API hostname.
+
+### 5. Important connection and data behavior
+
+- **Confirmed candles only:** both indicators process completed market candles;
+  a signal is not sent as a provisional signal while its candle is still open.
+- **Today-only snapshots:** the WebSocket snapshots expose the current IST
+  trading day's signal set. The XM-TradeEdgePro strategy may use historical
+  warm-up candles internally, but the WebSocket snapshot is scoped to today.
+- **Live updates:** Supertrend publishes new confirmed signal events and
+  heartbeats. XM-TradeEdgePro publishes newly detected signal events on its
+  configured polling cycle.
+- **Automatic subscription:** Supertrend and XM-TradeEdgePro single-instrument
+  sockets initialize their instrument from the URL. XM-TradeEdgePro multi mode
+  requires an explicit JSON `subscribe` message.
+- **Disconnect cleanup:** the server unregisters the client socket and releases
+  its subscription reference when the connection closes.
+- **Instrument validity:** the instrument must exist in the loaded Upstox
+  instrument master (or be one of the configured canonical indexes). Invalid
+  or unavailable instruments can be rejected during connection initialization.
+- **WebSocket transport:** use `ws://` for local HTTP development and
+  `wss://` for TLS-enabled deployments.
+
+### 6. Useful status endpoints
+
+- `GET /api/v1/supertrend/status` — Supertrend subscriptions, instruments,
+  intervals, and active channels.
+- `GET /api/v1/xm-tradeedgepro/status` — XM-TradeEdgePro subscriptions,
+  instrument descriptors, client counts, and active channels.
+- `GET /api/v1/market-data/websocket-instruments?type=index` — configured
+  main-index instrument descriptors.
+- `GET /api/v1/market-data/websocket-instruments?index=NIFTY&type=options`
+  — currently prepared NIFTY option descriptors.
+
