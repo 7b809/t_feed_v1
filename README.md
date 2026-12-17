@@ -90,13 +90,23 @@ newer modification time. Legacy files are deliberately retained as a rollback
 backup; the application no longer writes new state there.
 
 
-## GIFT NIFTY anchored NIFTY option chain
+## NSE NIFTY 09:15 reference-candle option chain
 
-On weekdays, the scheduled 09:00 IST instrument-master refresh runs first,
-followed by NIFTY option selection. The job reads the latest completed
-one-minute candle for `GLOBAL_INDEX|SGX NIFTY`, selects the nearest unexpired
-NSE_FO NIFTY CE/PE expiry, and retains 50-point strikes within the configured
-range around the GIFT NIFTY close.
+On weekdays, the option-chain job runs at 09:17:10 Asia/Kolkata. It fetches
+Upstox one-minute candles for the fixed reference instrument
+`NSE_INDEX|Nifty 50` and selects only the candle starting at 09:15 IST
+(09:15:00-09:16:00). The candle must belong to the current trading date, be
+fully completed, pass the configured NSE market-session validation, and have
+a positive close. The job does not substitute a later candle, an older candle,
+or previous-day data. It selects the nearest unexpired NSE_FO NIFTY CE/PE
+expiry and retains 50-point strikes within the configured range around this
+09:15 NIFTY candle close.
+
+The first fetch is delayed until 09:17:10 to allow Upstox to expose the
+completed candle. If it is not yet available, the service retries at the
+configured interval for the configured retry window. If still unavailable,
+initialization remains `pending`; the regular option-chain scheduler retries
+initialization on its next tick rather than permanently skipping the day.
 
 Selected contracts are written beneath
 `data/xm_tradeedgepro/option_chain/nifty/YYYYMMDD/`. Each filename is derived
@@ -114,8 +124,8 @@ therefore create files before NIFTY options begin trading, and subsequent
 refreshes populate today's candles as they become available.
 
 Configure with `OPTION_CHAIN_ENABLED`,
-`OPTION_CHAIN_REFERENCE_INSTRUMENT_KEY`, `OPTION_CHAIN_RANGE_POINTS`,
-`OPTION_CHAIN_MAX_WORKERS`, and `OPTION_CHAIN_POLL_SECONDS`.
+`OPTION_CHAIN_RANGE_POINTS`,
+`OPTION_CHAIN_MAX_WORKERS`, `OPTION_CHAIN_POLL_SECONDS`, `OPTION_CHAIN_REFERENCE_CANDLE_HOUR/MINUTE`, `OPTION_CHAIN_SELECTION_HOUR/MINUTE/SECOND`, `OPTION_CHAIN_REFERENCE_RETRY_WINDOW_SECONDS`, and `OPTION_CHAIN_REFERENCE_RETRY_INTERVAL_SECONDS`. Defaults are 09:15 candle start, 09:17:10 fetch, 60-second retry window, and 5-second retry interval.
 
 
 ## Central market-session configuration (mandatory)
