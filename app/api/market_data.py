@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.config import INDEX_METADATA
+from app.config import INDEX_METADATA, settings
 
 router = APIRouter(prefix="/api/v1/market-data", tags=["market-data"])
 
@@ -73,7 +75,7 @@ def _option_instruments(request: Request, canonical_index: str) -> list[dict[str
     if service is None:
         raise HTTPException(status_code=503, detail="Option-chain service is not available")
 
-    today = __import__("datetime").date.today()
+    today = datetime.now(ZoneInfo(settings.market_timezone)).date()
     if getattr(service, "active_date", None) != today:
         return []
 
