@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from app.services.nifty_option_chain_service import (
     NiftyOptionChainService, normalize_symbol_filename, _nifty_reference_candle,
+    _option_signal_payloads,
 )
 
 
@@ -85,3 +86,50 @@ def test_reference_rejects_incomplete_and_previous_day_candles():
     ]
     before_completion = datetime(2026, 12, 17, 9, 15, 59, tzinfo=ZoneInfo("Asia/Kolkata"))
     assert _nifty_reference_candle(rows, day, before_completion, _reference_config()) is None
+
+
+
+def test_option_chain_writes_only_xm_signals_and_separate_supertrend_signals():
+    day = date(2026, 12, 17)
+    instrument = {
+        "instrument_key": "NSE_FO|58621",
+        "trading_symbol": "NIFTY 25600 PE 22 DEC 26",
+        "weekly": True,
+        "segment": "NSE_FO",
+        "name": "NIFTY",
+        "exchange": "NSE",
+        "expiry_date": "2026-12-22",
+        "instrument_type": "PE",
+        "asset_symbol": "NIFTY",
+        "underlying_symbol": "NIFTY",
+        "asset_key": "NSE_INDEX|Nifty 50",
+        "underlying_key": "NSE_INDEX|Nifty 50",
+        "strike_price": 25600.0,
+        "lot_size": 65,
+        "minimum_lot": 65,
+        "freeze_quantity": 1755.0,
+        "exchange_token": "58621",
+        "tick_size": 5.0,
+        "qty_multiplier": 1.0,
+    }
+    xm_signals = [{"signal": "BUY", "trade_id": "NIFTY_25600_PE_58621_LONG_1"}]
+    st_1m = [{"signal": "buy", "confirmed_time": "2026-12-17T09:16:00+05:30"}]
+    st_15m = [{"signal": "sell", "confirmed_time": "2026-12-17T09:30:00+05:30"}]
+
+    xm_payload, supertrend_payload = _option_signal_payloads(
+        instrument, day, xm_signals, st_1m, st_15m
+    )
+
+    assert set(xm_payload) == {"date", "instrument", "xm_tradeedgepro"}
+    assert xm_payload["xm_tradeedgepro"]["signals"] == xm_signals
+    assert "candles" not in xm_payload
+    assert "supertrend" not in xm_payload
+    assert "calculation" not in xm_payload
+    assert set(supertrend_payload) == {"date", "instrument", "supertrend"}
+    assert supertrend_payload["supertrend"]["1minute"]["signals"] == st_1m
+    assert supertrend_payload["supertrend"]["15minute"]["signals"] == st_15m
+    assert "candles" not in supertrend_payload
+    assert "xm_tradeedgepro" not in supertrend_payload
+    assert xm_payload["instrument"] == supertrend_payload["instrument"]
+    assert xm_payload["instrument"]["instrument_key"] == "NSE_FO|58621"
+    assert xm_payload["instrument"]["expiry"] == "2026-12-22"
