@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
 from app.services.supertrend_feed_service import SupertrendFeedError
+from app.services.websocket_readiness import LockedWebSocket, is_premarket_connection, run_premarket_monitor
 
 logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -83,17 +84,37 @@ async def _serve_ws(
     key, interval = result["instrument_key"], result["interval"]
     channel = service._channel(key, interval)
     await websocket.accept()
-    await service.broadcaster.register(channel, websocket)
+    socket = LockedWebSocket(websocket)
+    await service.broadcaster.register(channel, socket)
     today = datetime.now(IST).date().isoformat()
-    await websocket.send_json({
+    await socket.send_json({
         "event": "connection_ack", "status": "connected",
         "message": "Supertrend feed connected successfully",
         "instrument_key": key, "indicator": "supertrend", "interval": interval,
         "data_scope": "today_only", "today_ist_date": today,
     })
-    snapshot = service.snapshot(key, interval)
-    if snapshot is not None:
-        await websocket.send_json({"event": "snapshot", **snapshot})
+    monitor = None
+    if is_premarket_connection(service.config, int(interval[:-1])):
+        async def on_ready(state: dict[str, Any]) -> None:
+            snapshot = service.snapshot(key, interval)
+            if snapshot is not None:
+                await socket.send_json({"event": "snapshot", **snapshot})
+            await socket.send_json({
+                "event": "feed_ready", "status": "connected",
+                "indicator": "supertrend", "instrument_key": key,
+                "interval": interval, "today_ist_date": today,
+                "data_scope": "today_only",
+            })
+        monitor = asyncio.create_task(run_premarket_monitor(
+            send=socket.send_json,
+            get_status=lambda: service.websocket_readiness(key, interval),
+            on_ready=on_ready, config=service.config, indicator="supertrend",
+            instrument=key, interval=interval, interval_minutes=int(interval[:-1]),
+        ), name=f"supertrend-ws-health-{key}-{interval}")
+    else:
+        snapshot = service.snapshot(key, interval)
+        if snapshot is not None:
+            await socket.send_json({"event": "snapshot", **snapshot})
     try:
         while True:
             await websocket.receive_text()
@@ -102,7 +123,13 @@ async def _serve_ws(
     except Exception:
         logger.exception("Supertrend WS closed unexpectedly for %s interval=%s", key, interval)
     finally:
-        await service.broadcaster.unregister(channel, websocket)
+        if monitor is not None:
+            monitor.cancel()
+            try:
+                await monitor
+            except asyncio.CancelledError:
+                pass
+        await service.broadcaster.unregister(channel, socket)
 
 
 # Register interval routes before the legacy path catch-all.

@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from app.services.xm_tradeedgepro_feed_service import XmTradeEdgeProError
+from app.services.websocket_readiness import LockedWebSocket, countdown_payload, first_calculation_at, is_premarket_connection, run_premarket_monitor
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["xm-tradeedgepro"])
@@ -325,6 +326,9 @@ async def _subscribe_multi_instrument(
     queued_socket: _QueuedSocket,
     item: dict[str, str],
     subscribed: set[str],
+    *,
+    premarket_connection: bool = False,
+    monitor_tasks: dict[str, asyncio.Task] | None = None,
 ) -> dict[str, Any]:
     key = item["instrument_key"]
     if key in subscribed:
@@ -337,37 +341,43 @@ async def _subscribe_multi_instrument(
         # Register before reading the snapshot so subsequent live events are queued.
         await service.broadcaster.register(channel, queued_socket)
         subscribed.add(key)
-        snapshot = service.snapshot(key)
-        if snapshot is not None:
+        async def send_snapshot_and_ready(state: dict[str, Any] | None = None) -> None:
+            snapshot = service.snapshot(key)
+            if snapshot is not None:
+                await queued_socket.send_json({
+                    "event": "instrument_snapshot", "instrument_key": key,
+                    "trading_symbol": (snapshot.get("signals") or [{}])[0].get("trading_symbol")
+                        or item.get("trading_symbol") or None, "data": snapshot,
+                })
+            else:
+                await queued_socket.send_json({
+                    "event": "instrument_snapshot", "instrument_key": key,
+                    "trading_symbol": item.get("trading_symbol") or None,
+                    "data": {"event": "snapshot", "indicator": "xm_tradeedgepro",
+                        "instrument": key, "data_scope": "today_only", "signals": [], "signal_count": 0},
+                })
             await queued_socket.send_json({
-                "event": "instrument_snapshot",
-                "instrument_key": key,
-                "trading_symbol": (
-                    (snapshot.get("signals") or [{}])[0].get("trading_symbol")
-                    or item.get("trading_symbol") or None
-                ),
-                "data": snapshot,
+                "event": "instrument_ready", "instrument_key": key,
+                "status": "connected", "today_ist_date": result.get("today_ist_date"),
             })
+
+        if premarket_connection:
+            target = first_calculation_at(service.config, 1)
+            readiness = service.websocket_readiness(key)
+            await queued_socket.send_json(countdown_payload(
+                indicator="xm_tradeedgepro", instrument=key, interval="1m",
+                target=target, status="pending",
+                last_calculation_at=readiness.get("last_calculation_at"),
+            ))
+            if monitor_tasks is not None:
+                monitor_tasks[key] = asyncio.create_task(run_premarket_monitor(
+                    send=queued_socket.send_json,
+                    get_status=lambda: service.websocket_readiness(key),
+                    on_ready=send_snapshot_and_ready, config=service.config,
+                    indicator="xm_tradeedgepro", instrument=key, interval="1m",
+                ), name=f"xm-tradeedgepro-ws-health-{key}")
         else:
-            await queued_socket.send_json({
-                "event": "instrument_snapshot",
-                "instrument_key": key,
-                "trading_symbol": item.get("trading_symbol") or None,
-                "data": {
-                    "event": "snapshot",
-                    "indicator": "xm_tradeedgepro",
-                    "instrument": key,
-                    "data_scope": "today_only",
-                    "signals": [],
-                    "signal_count": 0,
-                },
-            })
-        await queued_socket.send_json({
-            "event": "instrument_ready",
-            "instrument_key": key,
-            "status": "connected",
-            "today_ist_date": result.get("today_ist_date"),
-        })
+            await send_snapshot_and_ready()
         logger.info(
             "XM-TradeEdgePro multi instrument subscribed client=%s instrument=%s",
             id(websocket), key,
@@ -420,6 +430,8 @@ async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
     queued_socket = _QueuedSocket(queue)
     subscribed: set[str] = set()
+    monitor_tasks: dict[str, asyncio.Task] = {}
+    premarket_connection = is_premarket_connection(service.config, 1)
     writer = asyncio.create_task(
         _multi_writer(websocket, queue),
         name=f"xm-tradeedgepro-multi-writer-{id(websocket)}",
@@ -474,7 +486,9 @@ async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
                 results = await asyncio.gather(
                     *(
                         _subscribe_multi_instrument(
-                            websocket, service, queued_socket, item, subscribed
+                            websocket, service, queued_socket, item, subscribed,
+                            premarket_connection=premarket_connection,
+                            monitor_tasks=monitor_tasks,
                         )
                         for item in new_items
                     ),
@@ -519,6 +533,9 @@ async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
                     channel = service._channel(key)
                     await service.broadcaster.unregister(channel, queued_socket)
                     subscribed.discard(key)
+                    task = monitor_tasks.pop(key, None)
+                    if task is not None:
+                        task.cancel()
                     await service.unsubscribe(key)
                     removed.append(key)
                 await emit({
@@ -548,6 +565,14 @@ async def ws_xm_tradeedgepro_multi(websocket: WebSocket) -> None:
         except Exception:
             logger.debug("XM-TradeEdgePro multi socket already closed", exc_info=True)
     finally:
+        for task in list(monitor_tasks.values()):
+            task.cancel()
+        for task in list(monitor_tasks.values()):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        monitor_tasks.clear()
         for key in list(subscribed):
             try:
                 await service.broadcaster.unregister(service._channel(key), queued_socket)
@@ -571,9 +596,11 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
     key = instrument_key.strip()
     channel = service._channel(key)
     await websocket.accept()
+    socket = LockedWebSocket(websocket)
     acquired = False
+    monitor = None
     try:
-        await websocket.send_json({
+        await socket.send_json({
             "event": "connection_ack",
             "status": "connecting",
             "indicator": "xm_tradeedgepro",
@@ -583,19 +610,34 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
         })
         result = await service.subscribe(key)
         acquired = True
-        await service.broadcaster.register(channel, websocket)
-        snapshot = service.snapshot(key)
-        if snapshot is not None:
-            await websocket.send_json(snapshot)
-        await websocket.send_json({
-            "event": "feed_ready",
-            "status": "connected",
-            "indicator": "xm_tradeedgepro",
-            "instrument": key,
-            "message": "XM-TradeEdgePro feed connected successfully",
-            "today_ist_date": result["today_ist_date"],
-            "data_scope": "today_only",
-        })
+        await service.broadcaster.register(channel, socket)
+        if is_premarket_connection(service.config, 1):
+            async def on_ready(state: dict[str, Any]) -> None:
+                snapshot = service.snapshot(key)
+                if snapshot is not None:
+                    await socket.send_json(snapshot)
+                await socket.send_json({
+                    "event": "feed_ready", "status": "connected",
+                    "indicator": "xm_tradeedgepro", "instrument": key,
+                    "message": "XM-TradeEdgePro first-candle calculation completed",
+                    "today_ist_date": result["today_ist_date"], "data_scope": "today_only",
+                })
+            monitor = asyncio.create_task(run_premarket_monitor(
+                send=socket.send_json,
+                get_status=lambda: service.websocket_readiness(key),
+                on_ready=on_ready, config=service.config,
+                indicator="xm_tradeedgepro", instrument=key, interval="1m",
+            ), name=f"xm-tradeedgepro-ws-health-{key}")
+        else:
+            snapshot = service.snapshot(key)
+            if snapshot is not None:
+                await socket.send_json(snapshot)
+            await socket.send_json({
+                "event": "feed_ready", "status": "connected",
+                "indicator": "xm_tradeedgepro", "instrument": key,
+                "message": "XM-TradeEdgePro feed connected successfully",
+                "today_ist_date": result["today_ist_date"], "data_scope": "today_only",
+            })
         while True:
             await websocket.receive_text()
     except XmTradeEdgeProError as exc:
@@ -620,8 +662,14 @@ async def ws_xm_tradeedgepro(websocket: WebSocket, instrument_key: str) -> None:
         except Exception:
             logger.debug("Single-feed socket already closed", exc_info=True)
     finally:
+        if monitor is not None:
+            monitor.cancel()
+            try:
+                await monitor
+            except asyncio.CancelledError:
+                pass
         try:
-            await service.broadcaster.unregister(channel, websocket)
+            await service.broadcaster.unregister(channel, socket)
             if acquired:
                 await service.unsubscribe(key)
         except Exception:

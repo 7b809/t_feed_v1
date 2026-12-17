@@ -417,6 +417,36 @@ class XmTradeEdgeProFeedService:
                 for signal in new_signals
             ]
 
+    def websocket_readiness(self, instrument_key: str) -> dict[str, Any]:
+        """Readiness is based on today's confirmed candles, not historical warm-up rows."""
+        runtime = self._runtime.get(instrument_key) or {}
+        today = _now_ist().date()
+        has_today_candle = False
+        for candle in runtime.get("candles") or []:
+            timestamp = parse_ts(candle.get("timestamp"))
+            if timestamp is None:
+                continue
+            local = timestamp.astimezone(IST) if timestamp.tzinfo else timestamp.replace(tzinfo=IST)
+            if local.date() == today:
+                has_today_candle = True
+                break
+        last_at = runtime.get("updated_at") if has_today_candle else None
+        next_at = None
+        if last_at:
+            try:
+                next_at = (datetime.fromisoformat(last_at) + timedelta(
+                    seconds=max(5, self.config.xm_tradeedgepro_poll_seconds)
+                )).isoformat()
+            except ValueError:
+                next_at = None
+        return {
+            "ready": has_today_candle,
+            "last_calculation_at": last_at,
+            "next_calculation_at": next_at,
+            "cycle_number": self._cycle_number,
+            "service_running": self._live_task is not None and not self._live_task.done(),
+        }
+
     def snapshot(self, instrument_key: str) -> dict[str, Any] | None:
         runtime = self._runtime.get(instrument_key)
         if runtime is None:

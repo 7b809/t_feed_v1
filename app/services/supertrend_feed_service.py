@@ -259,6 +259,7 @@ class SupertrendFeedService:
             return False
         today = _now_ist().date()
         runtime["history"] = candles
+        runtime["updated_at"] = _now_ist().isoformat()
         runtime["signals"] = self._today_signals(signals, today)
         runtime["state"] = state
         self._persist(key, interval, runtime, today)
@@ -394,6 +395,7 @@ class SupertrendFeedService:
             for signal in current if signal_identity(signal) not in known
         ]
         runtime["history"], runtime["signals"], runtime["state"] = candles, current, state
+        runtime["updated_at"] = _now_ist().isoformat()
         self._persist(key, interval, runtime, today)
         return {"signals": emissions, "heartbeat": self._heartbeat(key, interval, runtime)}
 
@@ -434,6 +436,38 @@ class SupertrendFeedService:
             "signal_count_today": len(runtime.get("signals") or []),
             "cycle": self._cycle_number, "data_scope": "today_only",
             "today_ist_date": _now_ist().date().isoformat(),
+        }
+
+    def websocket_readiness(self, instrument_key: str, interval: str | int = "1m") -> dict[str, Any]:
+        """Readiness means at least one confirmed candle from today's session was calculated."""
+        key = self.canonical_key(instrument_key)
+        normalized = _normalize_interval(interval)
+        runtime = self._runtime.get((key, normalized)) or {}
+        today = _now_ist().date()
+        has_today_candle = False
+        for candle in runtime.get("history") or []:
+            timestamp = parse_ts(candle.get("timestamp"))
+            if timestamp is None:
+                continue
+            local = timestamp.replace(tzinfo=IST) if timestamp.tzinfo is None else timestamp.astimezone(IST)
+            if local.date() == today:
+                has_today_candle = True
+                break
+        last_at = runtime.get("updated_at") if has_today_candle else None
+        next_at = None
+        if last_at:
+            try:
+                next_at = (datetime.fromisoformat(last_at) + timedelta(
+                    seconds=max(5, self.config.supertrend_poll_seconds)
+                )).isoformat()
+            except ValueError:
+                next_at = None
+        return {
+            "ready": has_today_candle,
+            "last_calculation_at": last_at,
+            "next_calculation_at": next_at,
+            "cycle_number": self._cycle_number,
+            "service_running": self._live_task is not None and not self._live_task.done(),
         }
 
     def snapshot(
