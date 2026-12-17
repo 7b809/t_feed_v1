@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -150,7 +151,8 @@ class Settings:
     option_chain_reference_retry_window_seconds: int = _int("OPTION_CHAIN_REFERENCE_RETRY_WINDOW_SECONDS", 60)
     option_chain_reference_retry_interval_seconds: int = _int("OPTION_CHAIN_REFERENCE_RETRY_INTERVAL_SECONDS", 5)
     option_chain_range_points: int = _int("OPTION_CHAIN_RANGE_POINTS", 1000)
-    option_chain_max_workers: int = _int("OPTION_CHAIN_MAX_WORKERS", 3)
+    option_chain_max_workers: int = _int("OPTION_CHAIN_MAX_WORKERS", 5)
+    option_chain_api_min_interval_seconds: float = _float("OPTION_CHAIN_API_MIN_INTERVAL_SECONDS", 0.10)
     option_chain_poll_seconds: int = _int("OPTION_CHAIN_POLL_SECONDS", 60)
 
     # ---------- Cleanup ----------
@@ -305,6 +307,9 @@ class Settings:
             raise ValueError("OPTION_CHAIN_RANGE_POINTS must be >= 50")
         if self.option_chain_max_workers < 1:
             raise ValueError("OPTION_CHAIN_MAX_WORKERS must be >= 1")
+        if (not math.isfinite(self.option_chain_api_min_interval_seconds)
+                or self.option_chain_api_min_interval_seconds < 0):
+            raise ValueError("OPTION_CHAIN_API_MIN_INTERVAL_SECONDS must be a finite number >= 0")
         if self.option_chain_poll_seconds < 30:
             raise ValueError("OPTION_CHAIN_POLL_SECONDS must be >= 30")
         for name, value, upper in (
