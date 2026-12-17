@@ -395,7 +395,11 @@ class NiftyOptionChainService:
                     row = futures[future]
                     try:
                         results.append(future.result())
-                        logger.info("NIFTY option-chain progress %d/%d key=%s", index, len(selected), row["instrument_key"])
+                        if self.config.verbose_logging:
+                            logger.info(
+                                "NIFTY option-chain progress %d/%d key=%s",
+                                index, len(selected), row["instrument_key"],
+                            )
                     except Exception as exc:
                         logger.exception("Option instrument processing failed key=%s", row.get("instrument_key"))
                         errors.append({"instrument_key": row.get("instrument_key"), "trading_symbol": row.get("trading_symbol"), "error": str(exc)[:500]})
@@ -466,14 +470,23 @@ class NiftyOptionChainService:
         if not self.lock.acquire(blocking=False): return {"status": "already_running"}
         try:
             results, errors = [], []
+            started = datetime.now(IST)
             worker_count = max(1, min(self.config.option_chain_max_workers, len(self.selected)))
-            logger.info("NIFTY option-chain intraday parallel refresh started instruments=%d workers=%d",
-                        len(self.selected), worker_count)
+            logger.info(
+                "NIFTY option-chain intraday refresh started instruments=%d workers=%d",
+                len(self.selected), worker_count,
+            )
             with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="nifty-option-refresh") as pool:
                 futures = {pool.submit(self._process, row, now.date(), datetime.now(IST)): row for row in self.selected}
-                for future in as_completed(futures):
+                for index, future in enumerate(as_completed(futures), 1):
                     row = futures[future]
-                    try: results.append(future.result())
+                    try:
+                        results.append(future.result())
+                        if self.config.verbose_logging:
+                            logger.info(
+                                "NIFTY option-chain intraday progress %d/%d key=%s",
+                                index, len(self.selected), row.get("instrument_key"),
+                            )
                     except Exception as exc:
                         logger.warning("Option refresh failed instrument=%s error=%s", row.get("instrument_key"), exc)
                         errors.append({"instrument_key": row.get("instrument_key"), "error": str(exc)[:300]})
@@ -483,7 +496,13 @@ class NiftyOptionChainService:
                                   "last_intraday_refresh_failed": len(errors),
                                   "last_intraday_refresh_errors": errors})
             self._write_meta()
-            return {"status": self.metadata["status"], "processed": len(results), "failed": len(errors)}
+            result = {"status": self.metadata["status"], "processed": len(results), "failed": len(errors)}
+            logger.info(
+                "NIFTY option-chain intraday refresh complete status=%s selected=%d processed=%d failed=%d duration=%.2fs",
+                result["status"], len(self.selected), len(results), len(errors),
+                (datetime.now(IST) - started).total_seconds(),
+            )
+            return result
         finally: self.lock.release()
 
     def status(self):
