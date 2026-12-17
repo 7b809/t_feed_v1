@@ -320,10 +320,7 @@ Both the initial WebSocket snapshot's `data.signals[]` and subsequent live
   "hma55": 25673.19,
   "macd_histogram": -1.81,
   "adx": 11.81,
-  "trend": -1,
-  "vp_poc": 25675.42,
-  "vp_vah": 25698.25,
-  "vp_val": 25655.64
+  "trend": -1
 }
 ```
 
