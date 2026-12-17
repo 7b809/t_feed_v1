@@ -470,11 +470,24 @@ class SupertrendFeedService:
         }
 
     def status(self) -> dict[str, Any]:
+        websocket_instruments = []
+        seen_keys: set[str] = set()
+        for key, interval in sorted(self._subscribed):
+            if key in seen_keys:
+                continue
+            runtime = self._runtime.get((key, interval)) or {}
+            meta = runtime.get("meta") or {}
+            websocket_instruments.append({
+                "instrument_key": key,
+                "trading_symbol": str(meta.get("trading_symbol") or ""),
+            })
+            seen_keys.add(key)
         return {
             "enabled": self.config.supertrend_enabled,
             "intervals": self.intervals,
             "subscription_count": len(self._subscribed),
-            "instrument_count": len({key for key, _ in self._subscribed}),
+            "instrument_count": len(seen_keys),
+            "websocket_instruments": websocket_instruments,
             "subscriptions": [
                 {"instrument_key": key, "interval": interval}
                 for key, interval in sorted(self._subscribed)
