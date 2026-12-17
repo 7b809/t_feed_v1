@@ -550,10 +550,19 @@ class XmTradeEdgeProFeedService:
         )
 
     def status(self) -> dict[str, Any]:
+        websocket_instruments = []
+        for key in sorted(self._subscribed):
+            runtime = self._runtime.get(key) or {}
+            meta = runtime.get("meta") or {}
+            websocket_instruments.append({
+                "instrument_key": key,
+                "trading_symbol": str(meta.get("trading_symbol") or ""),
+            })
         return {
             "enabled": self.config.xm_tradeedgepro_enabled,
             "subscription_count": len(self._subscribed),
             "subscriptions": sorted(self._subscribed),
+            "websocket_instruments": websocket_instruments,
             "subscriber_clients": dict(self._subscriber_refs),
             "cycle_number": self._cycle_number,
             "last_cycle_at": self._last_cycle_at.isoformat() if self._last_cycle_at else None,
