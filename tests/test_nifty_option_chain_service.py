@@ -1,8 +1,12 @@
-from datetime import date
+from datetime import date, datetime
 from types import SimpleNamespace
 from pathlib import Path
 
-from app.services.nifty_option_chain_service import NiftyOptionChainService, normalize_symbol_filename
+from zoneinfo import ZoneInfo
+
+from app.services.nifty_option_chain_service import (
+    NiftyOptionChainService, normalize_symbol_filename, _nifty_reference_candle,
+)
 
 
 class FakeInstrumentStore:
@@ -38,3 +42,46 @@ def test_selects_nearest_expiry_and_50_point_strikes():
     assert expiry == date(2026, 12, 22)
     assert [item["instrument_key"] for item in selected] == ["NSE_FO|1"]
     assert counts["selected"] == 1
+
+
+def _reference_config():
+    return SimpleNamespace(
+        market_timezone="Asia/Kolkata",
+        market_start_time="09:15",
+        market_end_time="15:30",
+        option_chain_reference_candle_hour=9,
+        option_chain_reference_candle_minute=15,
+    )
+
+
+def test_reference_selects_exact_0915_candle_not_latest_candle():
+    day = date(2026, 12, 17)
+    now = datetime(2026, 12, 17, 9, 17, 10, tzinfo=ZoneInfo("Asia/Kolkata"))
+    rows = [
+        {"timestamp": "2026-12-17T09:16:00+05:30", "close": 25610.0},
+        {"timestamp": "2026-12-17T09:15:00+05:30", "close": 25600.0},
+        {"timestamp": "2026-12-17T09:14:00+05:30", "close": 25590.0},
+    ]
+    candle = _nifty_reference_candle(rows, day, now, _reference_config())
+    assert candle["timestamp"] == "2026-12-17T09:15:00+05:30"
+    assert candle["close"] == 25600.0
+
+
+def test_reference_rejects_missing_0915_candle_even_when_later_candle_exists():
+    day = date(2026, 12, 17)
+    now = datetime(2026, 12, 17, 9, 17, 10, tzinfo=ZoneInfo("Asia/Kolkata"))
+    rows = [
+        {"timestamp": "2026-12-17T09:16:00+05:30", "close": 25610.0},
+        {"timestamp": "2026-12-17T09:14:00+05:30", "close": 25590.0},
+    ]
+    assert _nifty_reference_candle(rows, day, now, _reference_config()) is None
+
+
+def test_reference_rejects_incomplete_and_previous_day_candles():
+    day = date(2026, 12, 17)
+    rows = [
+        {"timestamp": "2026-12-17T09:15:00+05:30", "close": 25600.0},
+        {"timestamp": "2026-12-16T09:15:00+05:30", "close": 25500.0},
+    ]
+    before_completion = datetime(2026, 12, 17, 9, 15, 59, tzinfo=ZoneInfo("Asia/Kolkata"))
+    assert _nifty_reference_candle(rows, day, before_completion, _reference_config()) is None
