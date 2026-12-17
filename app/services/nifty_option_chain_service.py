@@ -91,7 +91,6 @@ def _option_instrument_metadata(instrument: dict[str, Any], day: date) -> dict[s
         "exchange_token": instrument.get("exchange_token"),
         "tick_size": instrument.get("tick_size"),
         "qty_multiplier": instrument.get("qty_multiplier"),
-        "date": day.isoformat(),
     }
 
 
@@ -257,11 +256,11 @@ class NiftyOptionChainService:
         today_1m = _confirmed_today(self._api(self.upstox.intraday_minutes, key, 1), day, now, 1, self.config)
         today_15m = _confirmed_today(self._api(self.upstox.intraday_minutes, key, 15), day, now, 15, self.config)
         all_1m, all_15m = _merge(history["1m"], today_1m), _merge(history["15m"], today_15m)
-        st1, st1_state = calculate_supertrend(all_1m, self.config.supertrend_period,
-                                               self.config.supertrend_multiplier, self.config.supertrend_change_atr)
-        st15, st15_state = calculate_supertrend(all_15m, self.config.supertrend_period,
-                                                 self.config.supertrend_multiplier, self.config.supertrend_change_atr)
-        xm, xm_state = calculate_tradeedge_signals(
+        st1, _ = calculate_supertrend(all_1m, self.config.supertrend_period,
+                                         self.config.supertrend_multiplier, self.config.supertrend_change_atr)
+        st15, _ = calculate_supertrend(all_15m, self.config.supertrend_period,
+                                       self.config.supertrend_multiplier, self.config.supertrend_change_atr)
+        xm, _ = calculate_tradeedge_signals(
             all_1m, key, {**instrument, "underlying": "NIFTY",
                           "strike_type": instrument.get("instrument_type")}, day)
         xm_payload, supertrend_payload = _option_signal_payloads(
