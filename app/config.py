@@ -246,6 +246,7 @@ class Settings:
     mega_backup_collection: str = os.getenv("MEGA_BACKUP_COLLECTION", "daily_data_backup_state").strip()
 
     # ---------- Logging ----------
+    verbose_logging: bool = _bool("VERBOSE_LOGGING", False)
     logs_dir: Path = Path(os.getenv("LOGS_DIR", "./logs"))
 
     # ---------- Telegram notifications ----------
