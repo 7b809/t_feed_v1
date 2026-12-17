@@ -64,14 +64,57 @@ def test_tradeedge_signals_keep_indicator_payload_across_sessions_without_volume
         "tp1", "tp2", "tp3", "rsi", "ema150", "ema250", "hma55",
         "macd_histogram", "adx", "trend",
     }
-    assert required.issubset(signals[0])
-    assert signals[0]["contract"] == "NIFTY"
+    assert set(signals[0]) == required
+    assert all(set(item) == required for item in signals)
+    assert all(item["contract"] == "CE" for item in signals)
+    assert all("_52791_" in item["trade_id"] for item in signals)
+
+    # Same underlying and timestamp must still produce distinct option IDs.
+    pe_meta = {
+        **meta,
+        "strike_type": "PE",
+        "trading_symbol": "NIFTY 25650 PE 29 OCT 26",
+    }
+    pe_signals, _ = calculate_tradeedge_signals(
+        candles, "NSE_FO|52792", pe_meta, today
+    )
+    assert pe_signals
+    assert all(item["contract"] == "PE" for item in pe_signals)
+    assert all("_52792_" in item["trade_id"] for item in pe_signals)
+    assert {item["trade_id"] for item in signals}.isdisjoint(
+        {item["trade_id"] for item in pe_signals}
+    )
     assert all(item["signal"] in {"BUY", "SELL"} for item in signals)
     assert all(item["side"] == ("LONG" if item["signal"] == "BUY" else "SHORT") for item in signals)
     removed_volume_profile_fields = {"vp_poc", "vp_vah", "vp_val"}
     assert all(removed_volume_profile_fields.isdisjoint(item) for item in signals)
     assert not ({"volume_profile_method", "volume_profile_tick_size"} & state.keys())
     assert state["candle_count"] == 800
+
+
+
+def test_index_signal_uses_global_contract_fields():
+    today = date(2026, 12, 14)
+    start = datetime(2026, 12, 14, 9, 15, tzinfo=IST)
+    candles = _synthetic_candles(start, 500)
+    meta = {
+        "instrument_key": "NSE_INDEX|Nifty 50",
+        "canonical": "NIFTY",
+        "underlying": "NIFTY",
+        "trading_symbol": "NIFTY",
+        "strike_type": "INDEX",
+        "expiry": None,
+    }
+
+    signals, _ = calculate_tradeedge_signals(
+        candles, "NSE_INDEX|Nifty 50", meta, today
+    )
+
+    assert signals
+    assert all(item["instrument"] == "NSE_INDEX|Nifty 50" for item in signals)
+    assert all(item["contract"] == "INDEX" for item in signals)
+    assert all(item["expiry"] is None for item in signals)
+    assert all(item["trade_id"].startswith("NIFTY_") for item in signals)
 
 
 def test_confirmed_candle_filter_excludes_forming_and_future_candles():
