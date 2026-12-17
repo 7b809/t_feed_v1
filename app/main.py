@@ -273,25 +273,25 @@ async def lifespan(app: FastAPI):
                 )
             now_ist = datetime.now(ZoneInfo(settings.market_timezone))
             if _startup_option_chain_recovery_due(now_ist):
-                    logger.info(
-                        "Startup option-chain recovery required date=%s time=%s",
-                        now_ist.date(), now_ist.isoformat(),
+                logger.info(
+                    "Startup option-chain recovery required date=%s time=%s",
+                    now_ist.date(), now_ist.isoformat(),
+                )
+                result = await asyncio.to_thread(
+                    option_chain_service.run_daily, allow_after_market=True
+                )
+                _validate_mandatory_option_chain_outputs(option_chain_service, result)
+            else:
+                if not settings.scheduler_enabled:
+                    raise RuntimeError(
+                        "Scheduler must be enabled to generate mandatory option-chain data "
+                        "at the configured selection time"
                     )
-                    result = await asyncio.to_thread(
-                        option_chain_service.run_daily, allow_after_market=True
-                    )
-                    _validate_mandatory_option_chain_outputs(option_chain_service, result)
-                else:
-                    if not settings.scheduler_enabled:
-                        raise RuntimeError(
-                            "Scheduler must be enabled to generate mandatory option-chain data "
-                            "at the configured selection time"
-                        )
-                    logger.info(
-                        "Option-chain startup recovery deferred until scheduled selection time "
-                        "date=%s current_time=%s",
-                        now_ist.date(), now_ist.isoformat(),
-                    )
+                logger.info(
+                    "Option-chain startup recovery deferred until scheduled selection time "
+                    "date=%s current_time=%s",
+                    now_ist.date(), now_ist.isoformat(),
+                )
 
         with startup_step(10, 11, "Bootstrap Pivot Levels state"):
             try:
