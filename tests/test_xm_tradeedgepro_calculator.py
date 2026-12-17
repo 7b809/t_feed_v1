@@ -1,5 +1,6 @@
 """Tests for XM-TradeEdgePro Pine-compatible calculations and confirmed feed candles."""
 from datetime import date, datetime, timedelta
+import math
 from zoneinfo import ZoneInfo
 
 from app.services.xm_tradeedgepro_calculator import (
@@ -49,6 +50,13 @@ def test_tradeedge_signals_keep_indicator_payload_across_sessions_without_volume
     )
 
     assert signals
+    for item in signals:
+        expected_entry = (
+            math.ceil(item["price"] / 10) * 10
+            if item["signal"] in {"BUY", "STRONG BUY"}
+            else math.floor(item["price"] / 10) * 10
+        )
+        assert item["entry"] == expected_entry
     assert all(item["instrument"] == "NSE_FO|52791" for item in signals)
     assert any(item["timestamp_iso"].startswith("2026-12-13") for item in signals)
     assert any(item["timestamp_iso"].startswith("2026-12-14") for item in signals)
