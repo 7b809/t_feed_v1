@@ -1,4 +1,4 @@
-"""Lifecycle cleanup for runtime data and configured temporary directories.
+"""Startup data reset and cleanup for configured temporary directories.
 
 Every path handled by this module is expressed **relative to PROJECT_ROOT**.
 Absolute paths coming from configuration are converted to project-relative
@@ -70,7 +70,8 @@ def _to_project_relative(path: Path, root: Path) -> Path:
 def clear_data_directory(*, phase: str) -> None:
     """Empty the project's ``data/`` directory without deleting the directory itself.
 
-    Mandatory at application startup and shutdown. The ``data/`` root and
+    This destructive reset is intended for application startup only. Shutdown
+    must preserve generated indicator, instrument-master and option-chain data. The ``data/`` root and
     every child are handled explicitly:
 
     * If ``data/`` itself is a symlink, it is **unlinked**, never followed.
