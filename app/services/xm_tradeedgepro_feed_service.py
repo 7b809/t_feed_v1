@@ -66,6 +66,11 @@ class XmTradeEdgeProFeedService:
             logger.info("XM-TradeEdgePro disabled; canonical index bootstrap skipped")
             return
         self.state_store.ensure_index_directories()
+        bootstrap_started = _now_ist()
+        logger.info(
+            "XM-TradeEdgePro index bootstrap started indexes=%d",
+            len(INDEX_METADATA),
+        )
 
         failures: list[tuple[str, Exception]] = []
 
@@ -75,8 +80,9 @@ class XmTradeEdgeProFeedService:
                 async with self._locks[key]:
                     self._runtime[key] = runtime
                     self._subscribed.add(key)
-                logger.info("XM-TradeEdgePro canonical index ready index=%s signals=%d",
-                            meta.get("canonical"), len(runtime.get("signals") or []))
+                if self.config.verbose_logging:
+                    logger.info("XM-TradeEdgePro canonical index ready index=%s signals=%d",
+                                meta.get("canonical"), len(runtime.get("signals") or []))
             except Exception as exc:
                 failures.append((key, exc))
                 logger.exception("XM-TradeEdgePro canonical index bootstrap failed instrument=%s", key)
@@ -87,6 +93,11 @@ class XmTradeEdgeProFeedService:
             raise XmTradeEdgeProError(
                 f"Mandatory XM-TradeEdgePro index bootstrap failed for: {failed}"
             )
+        logger.info(
+            "XM-TradeEdgePro index bootstrap complete indexes=%d failed=%d duration=%.2fs",
+            len(INDEX_METADATA), len(failures),
+            (_now_ist() - bootstrap_started).total_seconds(),
+        )
         if self._subscribed and (self._live_task is None or self._live_task.done()):
             self._live_task = asyncio.create_task(self._live_loop(), name="xm-tradeedgepro-live-loop")
 
@@ -160,12 +171,13 @@ class XmTradeEdgeProFeedService:
                     timeout=self.config.xm_tradeedgepro_fetch_timeout_seconds,
                 )
             collected.extend(batch)
-            logger.info(
-                "XM-TradeEdgePro history fetched instrument=%s range=%s..%s candles=%d first_ts=%s last_ts=%s",
-                instrument_key, cursor.isoformat(), batch_end.isoformat(), len(batch),
-                batch[0].get("timestamp") if batch else None,
-                batch[-1].get("timestamp") if batch else None,
-            )
+            if self.config.verbose_logging:
+                logger.info(
+                    "XM-TradeEdgePro history batch fetched instrument=%s range=%s..%s candles=%d first_ts=%s last_ts=%s",
+                    instrument_key, cursor.isoformat(), batch_end.isoformat(), len(batch),
+                    batch[0].get("timestamp") if batch else None,
+                    batch[-1].get("timestamp") if batch else None,
+                )
             cursor = batch_end + timedelta(days=1)
         return collected
 
@@ -205,15 +217,16 @@ class XmTradeEdgeProFeedService:
             "updated_at": now.isoformat(),
         }
         self._persist_runtime(instrument_key, runtime)
-        logger.info(
-            "XM-TradeEdgePro warmup complete instrument=%s history=%d confirmed=%d "
-            "total_signals=%d today_signals=%d history_last_ts=%s intraday_last_ts=%s last_ts=%s",
-            instrument_key, len(history), len(candles), len(signals),
-            state.get("today_signal_count", 0),
-            history[-1].get("timestamp") if history else None,
-            intraday[-1].get("timestamp") if intraday else None,
-            state.get("last_ts"),
-        )
+        if self.config.verbose_logging:
+            logger.info(
+                "XM-TradeEdgePro warmup instrument complete instrument=%s history=%d confirmed=%d "
+                "total_signals=%d today_signals=%d history_last_ts=%s intraday_last_ts=%s last_ts=%s",
+                instrument_key, len(history), len(candles), len(signals),
+                state.get("today_signal_count", 0),
+                history[-1].get("timestamp") if history else None,
+                intraday[-1].get("timestamp") if intraday else None,
+                state.get("last_ts"),
+            )
         return runtime
 
     async def subscribe(self, instrument_key: str) -> dict[str, Any]:
@@ -301,6 +314,10 @@ class XmTradeEdgeProFeedService:
             return
         self._cycle_number += 1
         self._last_cycle_at = _now_ist()
+        logger.info(
+            "XM-TradeEdgePro cycle=%d started instruments=%d",
+            self._cycle_number, len(keys),
+        )
         results = await asyncio.gather(
             *(self._poll_instrument(key) for key in keys),
             return_exceptions=True,
@@ -317,13 +334,14 @@ class XmTradeEdgeProFeedService:
                 continue
             ok += 1
             for payload in result:
-                logger.info(
-                    "XM-TradeEdgePro signal_generated instrument=%s trade_id=%s signal=%s side=%s "
-                    "signal_no=%s timestamp=%s entry=%s stop=%s targets=%s/%s/%s",
-                    key, payload.get("trade_id"), payload.get("signal"), payload.get("side"),
-                    payload.get("signal_no"), payload.get("timestamp_iso"), payload.get("entry"),
-                    payload.get("initial_sl"), payload.get("tp1"), payload.get("tp2"), payload.get("tp3"),
-                )
+                if self.config.verbose_logging:
+                    logger.info(
+                        "XM-TradeEdgePro signal_generated instrument=%s trade_id=%s signal=%s side=%s "
+                        "signal_no=%s timestamp=%s entry=%s stop=%s targets=%s/%s/%s",
+                        key, payload.get("trade_id"), payload.get("signal"), payload.get("side"),
+                        payload.get("signal_no"), payload.get("timestamp_iso"), payload.get("entry"),
+                        payload.get("initial_sl"), payload.get("tp1"), payload.get("tp2"), payload.get("tp3"),
+                    )
                 await self.broadcaster.broadcast(payload, [self._channel(key)])
                 emitted += 1
         logger.info(
