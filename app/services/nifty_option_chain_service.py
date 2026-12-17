@@ -280,14 +280,21 @@ class NiftyOptionChainService:
     def _write_meta(self):
         _atomic_json(self.day_dir / "meta_data.json", self.metadata)
 
-    def run_daily(self):
+    def run_daily(self, *, allow_after_market: bool = False):
+        """Generate today's option-chain snapshots.
+
+        Startup recovery may run after the market closes because the exact
+        09:15 reference candle and completed intraday candles remain available.
+        The normal scheduled invocation remains restricted to market hours.
+        """
         if not self.config.option_chain_enabled: return {"status": "disabled"}
         started, day = datetime.now(IST), datetime.now(IST).date()
         selection_time = time(self.config.option_chain_selection_hour,
                               self.config.option_chain_selection_minute,
                               self.config.option_chain_selection_second)
-        if (not is_market_open(started, self.config)
-                or started.time().replace(tzinfo=None) < selection_time):
+        if (day.weekday() >= 5
+                or started.time().replace(tzinfo=None) < selection_time
+                or (not allow_after_market and not is_market_open(started, self.config))):
             return {"status": "outside_market_session"}
         if not self.lock.acquire(blocking=False): return {"status": "already_running"}
         date_folder = day.strftime("%Y%m%d")
