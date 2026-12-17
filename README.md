@@ -68,9 +68,11 @@ data/
 ├── pivot_levels/
 │   └── index/<index>/levels.json
 ├── supertrend/
-│   └── index/<index>/supertrend*.json
+│   ├── index/<index>/supertrend*.json
+│   └── option_chain/nifty/YYYYMMDD/<contract>.json
 └── xm_tradeedgepro/
-    └── index/<index>/xm_tradeedgepro.json
+    ├── index/<index>/xm_tradeedgepro.json
+    └── option_chain/nifty/YYYYMMDD/<contract>.json
 ```
 
 The four canonical indexes (NIFTY, BANKNIFTY, MIDCPNIFTY and SENSEX) are
@@ -111,17 +113,25 @@ initialization on its next tick rather than permanently skipping the day.
 Selected contracts are written beneath
 `data/xm_tradeedgepro/option_chain/nifty/YYYYMMDD/`. Each filename is derived
 from the instrument record's `trading_symbol` after filesystem-safe
-normalization (for example, `NIFTY 27350 CE 22 DEC 26` becomes
-`NIFTY_27350_CE_22_DEC_26.json`). The original instrument metadata remains
-inside the JSON. `meta_data.json` records the reference candle, strike range,
-nearest expiry, filtering counts, warm-up counts, processing results and errors.
+normalization (for example, `NIFTY 25600 PE 22 DEC 26` becomes
+`NIFTY_25600_PE_22_DEC_26.json`). Each XM-TradeEdgePro contract JSON contains
+only the date, instrument metadata, and today's XM-TradeEdgePro signals. It
+does not contain candles, Supertrend data, or calculation/warm-up state.
+`meta_data.json` remains a separate daily job summary containing the reference
+candle, strike range, nearest expiry, filtering counts, processing results and
+errors.
 
-Historical 1-minute and 15-minute candles are calculation-only warm-up data.
-Only today's confirmed candles and today's Supertrend (1m/15m) and
-XM-TradeEdgePro (1m) signals are persisted in each daily contract file. The
-scheduler refreshes today's data during market hours; the 09:00 selection can
-therefore create files before NIFTY options begin trading, and subsequent
-refreshes populate today's candles as they become available.
+Supertrend option signals are persisted separately, using the same contract
+filenames, beneath
+`data/supertrend/option_chain/nifty/YYYYMMDD/`. Each Supertrend contract JSON
+contains only the date, instrument metadata, and today's confirmed Supertrend
+signals for the 1-minute and 15-minute intervals. This keeps option
+XM-TradeEdgePro and Supertrend signal histories independent.
+
+Historical 1-minute and 15-minute candles remain calculation-only warm-up
+data and are not persisted in either indicator contract file. The scheduler
+refreshes both indicator snapshots during market hours so newly confirmed
+signals are written to their respective folders.
 
 Configure with `OPTION_CHAIN_ENABLED`,
 `OPTION_CHAIN_RANGE_POINTS`,
