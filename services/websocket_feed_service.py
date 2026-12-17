@@ -50,10 +50,12 @@ class WebSocketFeedManager:
         with self._lock:
             if worker_key in self._ready_notified:
                 return
-            self._ready_notified.add(worker_key)
         try:
             from services.telegram_service import TelegramService
             TelegramService().send_feed_ready(indicator, symbol, instrument_key)
+            with self._lock:
+                self._ready_notified.add(worker_key)
+            logger.info("%s | Feed-ready Telegram notification sent", worker_key)
         except Exception:
             # Notification failures must not tear down a healthy feed.
             logger.exception("%s | Feed is ready but Telegram notification failed", worker_key)
