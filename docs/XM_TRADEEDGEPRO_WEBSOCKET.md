@@ -206,8 +206,8 @@ The existing calculator and single-instrument feed are reused without duplicatin
 - Snapshots are scoped to the current IST date; warm-up history is not returned.
 - Signal deduplication and numbering remain independent per instrument/day.
 - Signal direction is normalized to `BUY` or `SELL`; `side` remains `LONG` or `SHORT`, and `trend` remains the independent trend-state value.
-- Every signal includes `vp_poc`, `vp_vah`, and `vp_val` from a session-only volume profile. Candle volume is distributed evenly over the tick-sized bins touched by its low-high range; POC is the highest-volume bin and VAH/VAL expand from POC to include 70% of session volume.
-- Each signal's volume profile uses only completed candles from that same IST trading session up to and including its own candle. No future candles and no prior-session candles contribute. Tick size comes from instrument metadata `tick_size`, defaulting to 0.05.
+- Index signals use `contract: "INDEX"` and `expiry: null`; option signals use `contract: "CE"` or `"PE"` and the actual contract expiry.
+- Every signal uses the same global field schema, with indicator values calculated from its own instrument's candles. Option trade IDs include the option symbol and Upstox token to prevent collisions between contracts.
 - Historical warm-up candles remain calculation-only; persisted snapshots and WebSocket initial history contain today's signals only.
 
 ## Persistence and environment
@@ -326,6 +326,7 @@ Both the initial WebSocket snapshot's `data.signals[]` and subsequent live
 
 `signal` expresses direction only (`BUY`/`SELL`); `side` expresses
 position direction (`LONG`/`SHORT`). `trend` is an independent indicator
-state and must not be inferred from the signal label. Volume-profile fields are
-computed as-of each signal candle using the current session's cumulative
-completed-candle volume profile.
+state and must not be inferred from the signal label. The `contract` field is
+`INDEX` for indexes and `CE`/`PE` for options. Option trade IDs include the
+contract symbol and Upstox instrument token so different option instruments
+cannot collide. All other signal fields use the same schema for both types.
