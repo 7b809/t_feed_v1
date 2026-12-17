@@ -37,7 +37,7 @@ def test_selects_nearest_expiry_and_50_point_strikes():
          "instrument_type": "CE", "expiry": "2026-12-22", "strike_price": 27350,
          "trading_symbol": "BANKNIFTY 27350 CE 22 DEC 26"},
     ]
-    config = SimpleNamespace(option_chain_range_points=1000, xm_tradeedgepro_state_path=Path('.'))
+    config = SimpleNamespace(option_chain_range_points=1000, xm_tradeedgepro_state_path=Path("."), supertrend_state_path=Path("."))
     service = NiftyOptionChainService(config, FakeInstrumentStore(records), None)
     expiry, selected, counts, low, high = service._select(27350, date(2026, 12, 16))
     assert expiry == date(2026, 12, 22)
