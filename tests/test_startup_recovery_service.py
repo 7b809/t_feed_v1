@@ -56,7 +56,7 @@ def test_startup_revalidates_readiness_and_reuses_completed_stages(monkeypatch):
     monkeypatch.setattr(service, "run_ohlc_stage", lambda: calls.append("ohlc"))
     monkeypatch.setattr(service, "run_isolation_stage", lambda: calls.append("isolation"))
     monkeypatch.setattr(service, "resume_feeds_from_daily_isolation", lambda: calls.append("resume") or ["worker"])
-    monkeypatch.setattr(service, "backfill_today_candles", lambda now: calls.append("backfill") or {"status": "completed"})
+    monkeypatch.setattr(service, "backfill_today_candles", lambda now=None: calls.append("backfill") or {"status": "completed"})
 
     result = service.run_startup_recovery(NOW)
 
@@ -69,7 +69,7 @@ def test_startup_stops_when_readiness_is_not_ready(monkeypatch):
     monkeypatch.setattr(service, "run_readiness_check", lambda: {"ready": False, "checks": {"upstox_token": False}})
     monkeypatch.setattr(service, "run_ohlc_stage", lambda: calls.append("ohlc"))
     monkeypatch.setattr(service, "run_isolation_stage", lambda: calls.append("isolation"))
-    monkeypatch.setattr(service, "backfill_today_candles", lambda now: calls.append("backfill"))
+    monkeypatch.setattr(service, "backfill_today_candles", lambda now=None: calls.append("backfill"))
     result = service.run_startup_recovery(NOW)
     assert result["status"] == "not_ready"
     assert calls == []
