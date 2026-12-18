@@ -5,6 +5,7 @@ from core.mongo_client import get_mongo_db
 
 logger = get_logger(__name__)
 
+
 def fetch_access_token() -> str:
     doc = get_mongo_db()[APP_TOKENS_COLLECTION].find_one({"_id": UPSTOX_TOKEN_DOCUMENT_ID})
     token = (doc or {}).get("access_token")
@@ -15,12 +16,19 @@ def fetch_access_token() -> str:
     logger.debug("Upstox access token retrieved from MongoDB")
     return token.strip()
 
+
 def validate_access_token(token: str) -> bool:
+    """Validate the token using Upstox's profile endpoint.
+
+    The generated Upstox ApiClient does not expose a public close() method.
+    Do not call unsupported cleanup methods after the request.
+    """
     if not token or not token.strip():
         return False
-    client = None
+
     try:
         import upstox_client
+
         configuration = upstox_client.Configuration()
         configuration.access_token = token.strip()
         client = upstox_client.ApiClient(configuration)
@@ -30,6 +38,3 @@ def validate_access_token(token: str) -> bool:
     except Exception as exc:
         logger.warning("Upstox token validation failed: %s", type(exc).__name__)
         return False
-    finally:
-        if client is not None:
-            client.close()
