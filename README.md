@@ -20,6 +20,14 @@ The application writes persistent operational state to `storage/`:
 
 Normal startup and project updates must not clear this directory.
 
+## Intraday startup recovery and backfill
+
+When the application starts on a weekday after 09:00 IST, it checks the current trading date's persisted workflow state and runs only missing stages in order: readiness, NIFTY OHLC/strike calculation (after 09:16:10), and option isolation/feed startup (after 09:18:10). Existing successful stages are reused rather than intentionally repeated. A readiness failure blocks the dependent market-data stages.
+
+After today's option isolation is available, the application uses Upstox History V3 one-minute intraday candles to backfill completed candles from market open through the latest completed minute for NIFTY and the selected CE/PE instruments. Candle records are deduplicated by candle-end timestamp, so restart recovery does not create duplicate minute entries. The regular minute quote collector continues at second 10, and the regular isolation job also performs the history backfill once after isolation completes.
+
+This is a same-day intraday backfill; it does not recreate WebSocket messages or historical feed events from the period when the process was offline.
+
 ## Daily MEGA backup
 
 The application can create a daily ZIP backup of the entire `storage/` directory and upload it to MEGA. Default schedule: Monday-Friday at **16:05 Asia/Kolkata**.

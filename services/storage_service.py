@@ -37,18 +37,7 @@ def _candle_file_path(trading_symbol: str):
     return CANDLES_STORAGE_DIR / f"{safe_name}.json"
 
 
-def save_instrument_candle(
-    trading_symbol: str,
-    instrument_key: str,
-    trading_date: str,
-    candle_start: datetime,
-    candle_end: datetime,
-    requested_at: datetime,
-    quote: dict,
-) -> str:
-    """Append one completed-minute quote to that symbol's daily JSON file."""
-    path = _candle_file_path(trading_symbol)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _load_daily_candle_document(path, trading_symbol: str, instrument_key: str, trading_date: str) -> dict:
     document = {
         "trading_date": trading_date,
         "trading_symbol": trading_symbol,
@@ -62,7 +51,30 @@ def save_instrument_candle(
         if isinstance(existing, dict) and existing.get("trading_date") == trading_date:
             document = existing
             document.setdefault("candles", [])
+    return document
 
+
+def _write_candle_document(path, document) -> None:
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(document, handle, ensure_ascii=False, indent=2, default=_json_default)
+        handle.write("\n")
+    os.replace(temporary, path)
+
+
+def save_instrument_candle(
+    trading_symbol: str,
+    instrument_key: str,
+    trading_date: str,
+    candle_start: datetime,
+    candle_end: datetime,
+    requested_at: datetime,
+    quote: dict,
+) -> str:
+    """Append one completed-minute quote to that symbol's daily JSON file."""
+    path = _candle_file_path(trading_symbol)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = _load_daily_candle_document(path, trading_symbol, instrument_key, trading_date)
     candle_end_text = candle_end.isoformat()
     if any(item.get("candle_end") == candle_end_text for item in document["candles"]):
         return str(path)
@@ -81,9 +93,45 @@ def save_instrument_candle(
         "raw_quote": quote,
     }
     document["candles"].append(candle)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(document, handle, ensure_ascii=False, indent=2, default=_json_default)
-        handle.write("\n")
-    os.replace(temporary, path)
+    _write_candle_document(path, document)
+    return str(path)
+
+
+def save_historical_candle(
+    trading_symbol: str,
+    instrument_key: str,
+    trading_date: str,
+    candle_start: datetime,
+    requested_at: datetime,
+    ohlc: dict,
+    volume=None,
+    open_interest=None,
+) -> str:
+    """Idempotently persist one completed candle returned by Upstox History V3."""
+    path = _candle_file_path(trading_symbol)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = _load_daily_candle_document(path, trading_symbol, instrument_key, trading_date)
+    candle_end = candle_start.replace(second=0, microsecond=0)
+    # Upstox timestamps label the candle's start; the stored key is its end.
+    from datetime import timedelta
+    candle_end += timedelta(minutes=1)
+    candle_end_text = candle_end.isoformat()
+    if any(item.get("candle_end") == candle_end_text for item in document["candles"]):
+        return str(path)
+
+    document["candles"].append({
+        "candle_start": candle_start.isoformat(),
+        "candle_end": candle_end_text,
+        "requested_at": requested_at.isoformat(),
+        "completed_ohlc": ohlc,
+        "completed_ohlc_source": "upstox_intraday_history",
+        "live_ohlc": None,
+        "previous_ohlc": None,
+        "last_price": ohlc.get("close"),
+        "volume": volume,
+        "open_interest": open_interest,
+        "raw_quote": {"source": "upstox_intraday_history", "ohlc": ohlc},
+    })
+    document["candles"].sort(key=lambda item: item.get("candle_start", ""))
+    _write_candle_document(path, document)
     return str(path)

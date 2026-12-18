@@ -8,11 +8,12 @@ from core.config import (TIMEZONE, CANDLE_FETCH_SECOND, MEGA_ENABLED, MEGA_BACKU
 from core.logger import get_logger
 from repositories.isolation_repository import record_event
 from services.isolation_service import run_isolation_stage, run_ohlc_stage
-from services.candle_collection_service import run_candles_stage
+from services.candle_collection_service import run_candles_stage, backfill_today_candles
 from services.readiness_service import run_readiness_check
 
 logger = get_logger(__name__)
 _scheduler = None
+
 
 def _job_wrapper(name: str, function) -> None:
     now = datetime.now(ZoneInfo(TIMEZONE))
@@ -26,12 +27,18 @@ def _job_wrapper(name: str, function) -> None:
         else:
             result = function()
             logger.info("Scheduled job %s completed: %s", name, result)
+            # If isolation runs at its regular time (rather than startup catch-up),
+            # backfill all completed minutes since market open before minute polling continues.
+            if name == "nifty_isolation":
+                backfill_result = backfill_today_candles()
+                logger.info("Post-isolation minute candle backfill: %s", backfill_result)
     except Exception as exc:
         logger.exception("Scheduled job %s failed", name)
         try:
             record_event(trading_date, f"{name}_failed", datetime.now(ZoneInfo(TIMEZONE)), {"error": str(exc)})
         except Exception:
             logger.exception("Could not persist scheduled job failure")
+
 
 def start_scheduler(mega_backup_service=None) -> None:
     global _scheduler
@@ -62,6 +69,7 @@ def start_scheduler(mega_backup_service=None) -> None:
         logger.warning("MEGA enabled but credentials/service unavailable; backup job not registered")
     _scheduler.start()
     logger.info("Scheduler started: weekday readiness, isolation, minute OHLC and optional MEGA backup")
+
 
 def stop_scheduler() -> None:
     global _scheduler

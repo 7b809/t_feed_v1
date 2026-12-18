@@ -9,8 +9,7 @@ def _mock_upstox(monkeypatch, payload):
     class ApiClient:
         def __init__(self, config):
             pass
-        def close(self):
-            pass
+        # Deliberately no close(): matches the generated SDK ApiClient interface.
     class QuoteApi:
         def __init__(self, client):
             pass
@@ -25,13 +24,12 @@ def _mock_upstox(monkeypatch, payload):
     monkeypatch.setattr(service, "fetch_access_token", lambda: "token")
 
 
-def test_fetch_nifty_ohlc_normalizes_quote_and_closes_client(monkeypatch):
+def test_fetch_nifty_ohlc_works_with_sdk_client_without_close(monkeypatch):
     calls = {}
     class ApiClient:
         def __init__(self, config):
             calls["token"] = config.access_token
-        def close(self):
-            calls["closed"] = True
+        # Deliberately no close().
     class QuoteApi:
         def __init__(self, client):
             pass
@@ -56,7 +54,6 @@ def test_fetch_nifty_ohlc_normalizes_quote_and_closes_client(monkeypatch):
     assert result["instrument_key"] == "NSE_INDEX|Nifty 50"
     assert result["ohlc"] == {"open": 25600}
     assert calls["request"] == ("I1", "NSE_INDEX|Nifty 50")
-    assert calls["closed"] is True
 
 
 @pytest.mark.parametrize(
@@ -85,8 +82,7 @@ def test_fetch_instruments_ohlc_batches_and_matches_upstox_response_keys(monkeyp
     class ApiClient:
         def __init__(self, config):
             calls["token"] = config.access_token
-        def close(self):
-            calls["closed"] = True
+        # Deliberately no close().
     class QuoteApi:
         def __init__(self, client):
             pass
@@ -114,7 +110,31 @@ def test_fetch_instruments_ohlc_batches_and_matches_upstox_response_keys(monkeyp
         "NSE_FO|CE1": {"last_price": 100},
         "NSE_FO|PE1": {"last_price": 90},
     }
-    assert calls["closed"] is True
+
+
+def test_fetch_intraday_candles_uses_history_v3_one_minute_api(monkeypatch):
+    calls = {}
+    class ApiClient:
+        def __init__(self, config):
+            calls["token"] = config.access_token
+    class HistoryApi:
+        def __init__(self, client):
+            pass
+        def get_intra_day_candle_data(self, instrument_key, unit, interval):
+            calls["request"] = (instrument_key, unit, interval)
+            return SimpleNamespace(to_dict=lambda: {"data": {"candles": [
+                ["2026-12-18T09:15:00+05:30", 100, 105, 99, 103, 1200, 0]
+            ]}})
+    sdk = SimpleNamespace(
+        Configuration=lambda: SimpleNamespace(access_token=None),
+        ApiClient=ApiClient,
+        HistoryV3Api=HistoryApi,
+    )
+    monkeypatch.setitem(__import__("sys").modules, "upstox_client", sdk)
+    monkeypatch.setattr(service, "fetch_access_token", lambda: "token")
+    candles = service.fetch_intraday_candles("NSE_INDEX|Nifty 50")
+    assert calls["request"] == ("NSE_INDEX|Nifty 50", "minutes", "1")
+    assert candles[0][4] == 103
 
 
 def test_fetch_instruments_ohlc_requires_at_least_one_key():

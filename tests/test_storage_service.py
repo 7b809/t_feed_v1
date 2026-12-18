@@ -59,3 +59,29 @@ def test_save_instrument_candle_resets_when_trading_date_changes(tmp_path, monke
     saved = json.loads((tmp_path / "NIFTY.json").read_text(encoding="utf-8"))
     assert saved["trading_date"] == "2026-12-18"
     assert len(saved["candles"]) == 1
+
+
+def test_save_historical_candle_is_idempotent_and_uses_history_source(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    monkeypatch.setattr(storage_service, "CANDLES_STORAGE_DIR", tmp_path)
+    start = datetime(2026, 12, 18, 9, 15, tzinfo=ZoneInfo("Asia/Kolkata"))
+    args = dict(
+        trading_symbol="NIFTY",
+        instrument_key="NSE_INDEX|Nifty 50",
+        trading_date="2026-12-18",
+        candle_start=start,
+        requested_at=datetime(2026, 12, 18, 10, 5, tzinfo=ZoneInfo("Asia/Kolkata")),
+        ohlc={"open": 100, "high": 105, "low": 99, "close": 103},
+        volume=1200,
+        open_interest=0,
+    )
+    path = storage_service.save_historical_candle(**args)
+    storage_service.save_historical_candle(**args)
+    with open(path, encoding="utf-8") as handle:
+        document = json.load(handle)
+    assert len(document["candles"]) == 1
+    candle = document["candles"][0]
+    assert candle["candle_end"] == "2026-12-18T09:16:00+05:30"
+    assert candle["completed_ohlc_source"] == "upstox_intraday_history"
+    assert candle["completed_ohlc"]["close"] == 103

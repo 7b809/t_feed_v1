@@ -10,9 +10,11 @@ from core.mongo_client import close_mongo_client
 from scheduler import start_scheduler, stop_scheduler
 from services.mega_backup_service import DailyMegaBackupService
 from services.telegram_service import TelegramService
-from services.websocket_feed_service import resume_feeds_from_daily_isolation, stop_websocket_feeds
+from services.websocket_feed_service import stop_websocket_feeds
+from services.startup_recovery_service import run_startup_recovery
 
 logger = get_logger(__name__)
+
 
 def _build_mega_backup_service():
     if not MEGA_ENABLED:
@@ -37,12 +39,19 @@ def _build_mega_backup_service():
         telegram_sender=sender,
     )
 
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logger.info("Starting %s (%s)", APP_NAME, APP_ENV)
     mega_backup_service = _build_mega_backup_service()
+    # Recover before starting cron jobs to avoid racing a due scheduled stage at startup.
+    try:
+        recovery = run_startup_recovery()
+        logger.info("Startup trading workflow recovery result: %s", recovery)
+    except Exception:
+        # Recovery failures must be visible, but must not prevent health/API startup.
+        logger.exception("Startup trading workflow recovery failed; scheduled jobs remain active")
     start_scheduler(mega_backup_service=mega_backup_service)
-    resume_feeds_from_daily_isolation()
     try:
         yield
     finally:
@@ -53,8 +62,10 @@ async def lifespan(_: FastAPI):
         close_mongo_client()
         logger.info("%s stopped", APP_NAME)
 
+
 app = FastAPI(title=APP_NAME, version="0.4.0", lifespan=lifespan)
 app.include_router(health_router)
+
 
 @app.get("/", tags=["system"])
 async def root() -> dict[str, str]:

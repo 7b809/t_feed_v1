@@ -61,6 +61,12 @@ def test_job_wrapper_records_readiness_result(monkeypatch):
     scheduler_module._job_wrapper("daily_readiness", lambda: {"ready": True})
     assert recorded[0][1] == "daily_readiness"
 
+def test_isolation_job_runs_intraday_candle_backfill_after_stage(monkeypatch):
+    calls = []
+    monkeypatch.setattr(scheduler_module, "backfill_today_candles", lambda: calls.append("backfill") or {"status": "completed"})
+    scheduler_module._job_wrapper("nifty_isolation", lambda: calls.append("isolation") or {"status": "isolated"})
+    assert calls == ["isolation", "backfill"]
+
 def test_stop_scheduler_shuts_down_running_scheduler(monkeypatch):
     calls = []
     fake = SimpleNamespace(running=True, shutdown=lambda wait: calls.append(wait))
