@@ -13,8 +13,10 @@ from services.websocket_feed_service import start_isolated_instrument_feeds
 
 logger = get_logger(__name__)
 
+
 def _now() -> datetime:
     return datetime.now(ZoneInfo(TIMEZONE))
+
 
 def _require_readiness(trading_date: str) -> dict:
     daily = get_daily(trading_date)
@@ -23,30 +25,55 @@ def _require_readiness(trading_date: str) -> dict:
         raise RuntimeError("Today's 09:00 readiness checks did not pass; market-data workflow is blocked")
     return daily
 
-def run_ohlc_stage() -> dict:
+
+def run_ohlc_stage(quote_override: dict | None = None) -> dict:
+    """Calculate the target strike from the live quote or a supplied recovery quote."""
     now = _now()
     trading_date = now.date().isoformat()
     try:
         _require_readiness(trading_date)
-        quote = fetch_nifty_ohlc()
+        quote = quote_override if quote_override is not None else fetch_nifty_ohlc()
         target = calculate_target_strike(quote["last_price"])
+        price_source = quote.get("price_source", "live_market_quote")
         update_daily(trading_date, {
             "index": "NIFTY",
-            "ohlc": {"requested_at": now, "instrument_key": quote["instrument_key"], "last_price": quote["last_price"],
-                     "live_ohlc": quote.get("ohlc"), "previous_ohlc": quote.get("previous_ohlc")},
-            "strike_calculation": {"calculated_at": now, "last_price": quote["last_price"], "rounding_step": 50,
-                                   "rule": "ceil(last_price / 50) * 50", "calculated_strike": target},
+            "ohlc": {
+                "requested_at": now,
+                "instrument_key": quote["instrument_key"],
+                "last_price": quote["last_price"],
+                "live_ohlc": quote.get("ohlc"),
+                "previous_ohlc": quote.get("previous_ohlc"),
+                "price_source": price_source,
+            },
+            "strike_calculation": {
+                "calculated_at": now,
+                "last_price": quote["last_price"],
+                "rounding_step": 50,
+                "rule": "ceil(last_price / 50) * 50",
+                "calculated_strike": target,
+                "price_source": price_source,
+            },
             "workflow_status": "strike_calculated",
         }, now)
         record_event(trading_date, "nifty_ohlc_fetched_and_strike_calculated", now, {
-            "instrument_key": quote["instrument_key"], "last_price": quote["last_price"], "calculated_strike": target})
-        logger.info("NIFTY target strike calculated: %s from %s", target, quote["last_price"])
-        return {"trading_date": trading_date, "last_price": quote["last_price"], "calculated_strike": target}
+            "instrument_key": quote["instrument_key"],
+            "last_price": quote["last_price"],
+            "calculated_strike": target,
+            "price_source": price_source,
+        })
+        logger.info("NIFTY target strike calculated: %s from %s (%s)", target, quote["last_price"], price_source)
+        return {
+            "trading_date": trading_date,
+            "last_price": quote["last_price"],
+            "calculated_strike": target,
+            "price_source": price_source,
+        }
     except Exception as exc:
         logger.exception("NIFTY OHLC stage failed")
         update_daily(trading_date, {"workflow_status": "ohlc_failed", "ohlc_error": str(exc)}, now)
         record_event(trading_date, "ohlc_stage_failed", now, {"error": str(exc)})
         raise
+
 
 def run_isolation_stage() -> dict:
     now = _now()
@@ -94,15 +121,13 @@ def run_isolation_stage() -> dict:
         }, _now())
         record_event(trading_date, "websocket_feed_workers_started", _now(), {"workers": feed_workers})
 
-        # Keep the existing isolation confirmation; feed-ready notifications are sent separately
-        # by each worker only after its server-side ready acknowledgement.
         try:
             TelegramService().send_isolation(document)
             record_event(trading_date, "telegram_isolation_notification_sent", _now(), {
                 "isolated_strike": selection["isolated_strike"], "storage_file": file_path})
-        except Exception as notification_error:
+        except Exception:
             logger.exception("Isolation saved, but Telegram isolation notification failed")
-            update_daily(trading_date, {"telegram_isolation_notification_error": str(notification_error)}, _now())
+            update_daily(trading_date, {"telegram_isolation_notification_error": "notification_failed"}, _now())
         logger.info("NIFTY instruments isolated; launched %s websocket workers", len(feed_workers))
         return {**document, "websocket_workers": feed_workers}
     except Exception as exc:

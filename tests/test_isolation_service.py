@@ -25,8 +25,27 @@ def test_ohlc_stage_requires_readiness_and_persists_strike(monkeypatch):
     monkeypatch.setattr(service, "record_event", lambda *args: events.append(args))
     result = service.run_ohlc_stage()
     assert result["calculated_strike"] == 25700
+    assert result["price_source"] == "live_market_quote"
     assert updates[0][1]["workflow_status"] == "strike_calculated"
     assert events[0][1] == "nifty_ohlc_fetched_and_strike_calculated"
+
+
+def test_ohlc_stage_accepts_historical_recovery_quote(monkeypatch):
+    monkeypatch.setattr(service, "_now", lambda: NOW)
+    monkeypatch.setattr(service, "_require_readiness", lambda date: {"readiness": {"ready": True}})
+    monkeypatch.setattr(service, "fetch_nifty_ohlc", lambda: (_ for _ in ()).throw(AssertionError("live quote must not be used")))
+    updates = []
+    monkeypatch.setattr(service, "update_daily", lambda *args: updates.append(args))
+    monkeypatch.setattr(service, "record_event", lambda *args: None)
+    result = service.run_ohlc_stage(quote_override={
+        "instrument_key": "NSE_INDEX|Nifty 50",
+        "last_price": 25661.2,
+        "ohlc": {"open": 25600, "high": 25670, "low": 25590, "close": 25661.2},
+        "price_source": "upstox_history_v3_09:15_1m_close",
+    })
+    assert result["calculated_strike"] == 25700
+    assert result["price_source"] == "upstox_history_v3_09:15_1m_close"
+    assert updates[0][1]["ohlc"]["price_source"] == "upstox_history_v3_09:15_1m_close"
 
 
 def test_ohlc_stage_records_failure_and_reraises(monkeypatch):

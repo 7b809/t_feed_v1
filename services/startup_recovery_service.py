@@ -1,4 +1,5 @@
 """Recover missed daily trading stages when the application starts intraday."""
+import math
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -10,6 +11,7 @@ from core.logger import get_logger
 from repositories.isolation_repository import get_daily
 from services.readiness_service import run_readiness_check
 from services.isolation_service import run_ohlc_stage, run_isolation_stage
+from services.fetch_ohlc import NIFTY_INSTRUMENT_KEY, fetch_intraday_candles
 from services.storage_service import load_isolated_instruments
 from services.candle_collection_service import backfill_today_candles
 from services.websocket_feed_service import resume_feeds_from_daily_isolation
@@ -17,8 +19,44 @@ from services.websocket_feed_service import resume_feeds_from_daily_isolation
 logger = get_logger(__name__)
 
 
+def _parse_timestamp(value) -> datetime:
+    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo(TIMEZONE))
+    return parsed.astimezone(ZoneInfo(TIMEZONE))
+
+
+def _historical_opening_quote(trading_date: str, market_open: datetime) -> dict:
+    """Recreate the missed 09:16 strike input from the completed 09:15 one-minute candle."""
+    candles = fetch_intraday_candles(NIFTY_INSTRUMENT_KEY)
+    for raw in candles:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 5:
+            continue
+        candle_start = _parse_timestamp(raw[0])
+        if candle_start.date().isoformat() != trading_date or candle_start != market_open:
+            continue
+        try:
+            close = float(raw[4])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise RuntimeError("Historical NIFTY opening candle has an invalid close") from exc
+        if not math.isfinite(close) or close <= 0:
+            raise RuntimeError("Historical NIFTY opening candle has an invalid close")
+        ohlc = {"open": raw[1], "high": raw[2], "low": raw[3], "close": raw[4]}
+        return {
+            "instrument_key": NIFTY_INSTRUMENT_KEY,
+            "last_price": close,
+            "ohlc": ohlc,
+            "previous_ohlc": None,
+            "price_source": "upstox_history_v3_09:15_1m_close",
+        }
+    raise RuntimeError(
+        f"Upstox History V3 did not return the {trading_date} 09:15 NIFTY one-minute candle; "
+        "refusing to calculate the missed 09:16 strike from a later live price"
+    )
+
+
 def run_startup_recovery(now: datetime | None = None) -> dict:
-    """Catch up readiness, NIFTY strike, option isolation, feeds and missed candles.
+    """Catch up readiness, 09:16 strike, option isolation, feeds and missed candles.
 
     Readiness is revalidated on every intraday process start. Persisted successful
     market stages are reused, while candle files deduplicate by candle_end.
@@ -45,7 +83,8 @@ def run_startup_recovery(now: datetime | None = None) -> dict:
     if current >= ohlc_due:
         daily = get_daily(trading_date) or {}
         if not daily.get("ohlc") or not daily.get("strike_calculation"):
-            result = run_ohlc_stage()
+            opening_quote = _historical_opening_quote(trading_date, market_open)
+            result = run_ohlc_stage(quote_override=opening_quote)
             completed.append({"stage": "nifty_ohlc", "result": result})
 
     if current >= isolation_due:
