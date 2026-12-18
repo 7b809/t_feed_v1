@@ -146,26 +146,49 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
 .chart-card { position: relative; width: 100%; height: clamp(320px, calc(100dvh - 140px), 920px); min-height: 320px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
 #chart { width: 100%; height: 100%; }
 
-.chart-loading-overlay { position: absolute; inset: 0; z-index: 500; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: radial-gradient(circle at center, rgba(19,23,34,0.92), rgba(19,23,34,0.98)); backdrop-filter: blur(6px); transition: opacity 0.35s ease, visibility 0.35s ease; color: var(--text); pointer-events: all; }
+.chart-loading-overlay {
+  position: absolute; inset: 0; z-index: 500;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(19, 23, 34, 0.94);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  transition: opacity 0.3s ease, visibility 0.3s ease;
+  color: var(--text); pointer-events: all;
+}
 .chart-loading-overlay.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
-.loader-ring-wrap { position: relative; width: 108px; height: 108px; display: flex; align-items: center; justify-content: center; }
-.loader-ring { width: 108px; height: 108px; transform: rotate(-90deg); }
-.loader-ring .ring-track { fill: none; stroke: rgba(120,123,134,0.18); stroke-width: 5; }
-.loader-ring .ring-progress { fill: none; stroke: url(#loaderRingGradient); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 283; stroke-dashoffset: 283; transition: stroke-dashoffset 0.35s ease; }
-.loader-ring .ring-glow { fill: none; stroke: rgba(41,98,255,0.35); stroke-width: 9; stroke-linecap: round; stroke-dasharray: 283; stroke-dashoffset: 283; filter: blur(6px); transition: stroke-dashoffset 0.35s ease; }
-.loader-spinner { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
-.loader-spinner::before { content: ""; width: 40px; height: 40px; border-radius: 50%; border: 3px solid rgba(41,98,255,0.25); border-top-color: var(--blue); animation: spin 0.9s linear infinite; }
+.loading-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  padding: 24px 28px; width: min(460px, 92vw); box-shadow: var(--shadow); text-align: center;
+}
+.loading-spinner {
+  width: 40px; height: 40px; margin: 0 auto 14px;
+  border: 3px solid var(--surface-3); border-top-color: var(--blue);
+  border-radius: 50%; animation: spin 0.9s linear infinite;
+}
 @keyframes spin { to { transform: rotate(360deg); } }
-.loader-percent { position: absolute; font-size: 15px; font-weight: 800; letter-spacing: 0.04em; color: #ffffff; z-index: 2; }
-.loader-title { font-size: 14px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: #ffffff; }
-.loader-status { font-size: 12px; color: var(--muted); font-weight: 600; letter-spacing: 0.02em; min-height: 16px; text-align: center; padding: 0 16px; max-width: 90%; }
-.loader-hint { font-size: 10.5px; color: #5b6172; letter-spacing: 0.03em; }
-
-.chart-loading-overlay.buffering .loader-title { display: none; }
-.chart-loading-overlay.buffering .loader-hint { display: none; }
-.chart-loading-overlay.buffering .loader-ring-wrap { width: 72px; height: 72px; }
-.chart-loading-overlay.buffering .loader-ring { width: 72px; height: 72px; }
-.chart-loading-overlay.buffering .loader-spinner::before { width: 30px; height: 30px; border-width: 2.5px; }
+.loading-title { font-size: 14px; font-weight: 800; color: #fff; margin-bottom: 4px; }
+.loading-stage {
+  font-size: 11.5px; color: var(--text); margin-bottom: 12px; min-height: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.loading-bar { height: 5px; background: var(--surface-3); border-radius: 5px; overflow: hidden; margin-bottom: 14px; }
+.loading-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, var(--blue), var(--green));
+  border-radius: 5px; transition: width 0.3s ease;
+}
+.loading-steps {
+  list-style: none; margin: 0; padding: 0; text-align: left;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.loading-step {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 11px; font-weight: 600; color: var(--muted);
+  padding: 5px 8px; border-radius: 7px; background: var(--surface-2);
+  border: 1px solid transparent; transition: all 0.2s ease;
+}
+.loading-step.active { color: #fff; border-color: rgba(41,98,255,0.45); background: rgba(41,98,255,0.14); }
+.loading-step.done { color: #6ee7c2; border-color: rgba(8,153,129,0.3); background: rgba(8,153,129,0.08); }
+.loading-step .step-pct { margin-left: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; opacity: 0.85; }
 
 .chart-toggles-card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); }
 .chart-toggles-title { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-right: 4px; flex-shrink: 0; }
@@ -173,6 +196,14 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
 .label-toggle-btn:hover { color: #fff; border-color: var(--blue); }
 .label-toggle-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); box-shadow: 0 0 0 1px rgba(41,98,255,0.4) inset; }
 .label-toggle-btn.avg-btn { cursor: default; background: rgba(41,98,255,0.12); color: #7ea6ff; border-color: rgba(41,98,255,0.4); }
+.mode-switch-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid rgba(126,166,255,0.45); background: rgba(41,98,255,0.12);
+  color: #b8ceff; border-radius: 14px; padding: 4px 12px;
+  font-size: 10px; font-weight: 800; text-decoration: none;
+  letter-spacing: 0.04em; white-space: nowrap; transition: all 0.15s ease;
+}
+.mode-switch-btn:hover { background: var(--blue); border-color: var(--blue); color: #fff; }
 .label-toggle-btn[data-indicator="ema9"].active { background: #2962ff; border-color: #2962ff; }
 .label-toggle-btn[data-indicator="ema21"].active { background: #f5c451; border-color: #f5c451; color: #111; }
 .label-toggle-btn[data-indicator="emaCross"].active { background: linear-gradient(90deg, #089981 0%, #f23645 100%); border-color: transparent; }
@@ -867,6 +898,11 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
     <span class="tf-current-badge" id="currentIntervalBadge">
       <span class="tf-badge-dot"></span><span id="currentIntervalBadgeText">1m</span>
     </span>
+    <div class="tf-divider"></div>
+    <a id="switchChartModeBtn" href="#" class="mode-switch-btn"
+       title="Switch to Pro Chart (/pro-chart/...)">
+      <i class="bi bi-cpu"></i><span id="switchChartModeLabel">Pro Chart</span>
+    </a>
   </div>
 
   <div class="chart-toggles-card" id="labelToggleBar">
@@ -1069,25 +1105,18 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
     <div id="chart"></div>
 
     <div class="chart-loading-overlay" id="chartLoadingOverlay" aria-live="polite" aria-busy="true">
-      <div class="loader-ring-wrap">
-        <svg class="loader-ring" viewBox="0 0 100 100" aria-hidden="true">
-          <defs>
-            <linearGradient id="loaderRingGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%"  stop-color="#2962ff"/>
-              <stop offset="50%" stop-color="#089981"/>
-              <stop offset="100%" stop-color="#f5c451"/>
-            </linearGradient>
-          </defs>
-          <circle class="ring-track"    cx="50" cy="50" r="45"></circle>
-          <circle class="ring-glow"     cx="50" cy="50" r="45" id="loaderRingGlow"></circle>
-          <circle class="ring-progress" cx="50" cy="50" r="45" id="loaderRingProgress"></circle>
-        </svg>
-        <div class="loader-spinner"></div>
-        <div class="loader-percent" id="loaderPercent">0%</div>
+      <div class="loading-card">
+        <div class="loading-spinner"></div>
+        <div class="loading-title" id="loaderTitle">Preparing Standard Chart…</div>
+        <div class="loading-stage" id="loaderStatus">Initializing</div>
+        <div class="loading-bar"><div class="loading-fill" id="loaderFill"></div></div>
+        <ul class="loading-steps" id="loaderSteps">
+          <li class="loading-step" data-step="0"><i class="bi bi-circle"></i><span>Fetch intraday &amp; historical candles</span><span class="step-pct">25%</span></li>
+          <li class="loading-step" data-step="1"><i class="bi bi-circle"></i><span>Aggregate timeframe &amp; build chart</span><span class="step-pct">60%</span></li>
+          <li class="loading-step" data-step="2"><i class="bi bi-circle"></i><span>Compute indicators, pivots &amp; signals</span><span class="step-pct">85%</span></li>
+          <li class="loading-step" data-step="3"><i class="bi bi-circle"></i><span>Sync subscription &amp; connect live feed</span><span class="step-pct">100%</span></li>
+        </ul>
       </div>
-      <div class="loader-title" id="loaderTitle">Loading Chart</div>
-      <div class="loader-status" id="loaderStatus">Fetching candles from Upstox…</div>
-      <div class="loader-hint">Historical · Intraday · Indicators · Rendering</div>
     </div>
 
     <div class="level-status-bar" id="level-status">
@@ -1430,36 +1459,39 @@ function formatNextOpenLabel(date) {
 // CHART LOADING OVERLAY CONTROLLER
 // ============================================================
 const LoadingOverlay = (function () {
-  const overlay   = document.getElementById("chartLoadingOverlay");
-  const ring      = document.getElementById("loaderRingProgress");
-  const glow      = document.getElementById("loaderRingGlow");
-  const percentEl = document.getElementById("loaderPercent");
-  const titleEl   = document.getElementById("loaderTitle");
-  const statusEl  = document.getElementById("loaderStatus");
+  const overlay  = document.getElementById("chartLoadingOverlay");
+  const fillEl   = document.getElementById("loaderFill");
+  const titleEl  = document.getElementById("loaderTitle");
+  const statusEl = document.getElementById("loaderStatus");
+  const stepsEl  = document.getElementById("loaderSteps");
+  const stepThresholds = [25, 60, 85, 100];
+  let hideTimer = null;
 
-  const CIRCUMFERENCE = 2 * Math.PI * 45;
-
-  let currentPct = 0, targetPct = 0, animating = false, hideTimer = null;
-
-  function _render() {
-    const pct = Math.max(0, Math.min(100, targetPct));
-    currentPct = pct;
-    const offset = CIRCUMFERENCE * (1 - pct / 100);
-    if (ring) ring.style.strokeDashoffset = offset;
-    if (glow) glow.style.strokeDashoffset = offset;
-    if (percentEl) percentEl.textContent = Math.round(pct) + "%";
+  function _syncSteps(pct) {
+    if (!stepsEl) return;
+    const items = stepsEl.querySelectorAll(".loading-step");
+    let activeIdx = -1;
+    for (let i = 0; i < stepThresholds.length; i++) {
+      if (pct < stepThresholds[i]) { activeIdx = i; break; }
+    }
+    items.forEach((li, idx) => {
+      const icon = li.querySelector("i");
+      const done = activeIdx === -1 || idx < activeIdx;
+      const active = idx === activeIdx;
+      li.classList.toggle("done", done);
+      li.classList.toggle("active", active);
+      if (icon) {
+        icon.className = done ? "bi bi-check-circle-fill"
+          : active ? "bi bi-arrow-repeat"
+          : "bi bi-circle";
+      }
+    });
   }
-  function _animateTo(target) {
-    targetPct = target;
-    if (animating) return;
-    animating = true;
-    (function step() {
-      const diff = targetPct - currentPct;
-      if (Math.abs(diff) < 0.4) { currentPct = targetPct; _render(); animating = false; return; }
-      currentPct += diff * 0.18; _render(); requestAnimationFrame(step);
-    })();
+  function setProgress(pct) {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    if (fillEl) fillEl.style.width = clamped + "%";
+    _syncSteps(clamped);
   }
-  function setProgress(pct) { _animateTo(pct); }
   function setStatus(text, title) {
     if (statusEl && typeof text === "string") statusEl.textContent = text;
     if (titleEl && typeof title === "string") titleEl.textContent = title;
@@ -1468,18 +1500,14 @@ const LoadingOverlay = (function () {
     if (!overlay) return;
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
     overlay.classList.remove("hidden");
-    overlay.classList.add("buffering");
     overlay.setAttribute("aria-busy", "true");
-    setStatus(message || "Buffering…", "");
+    setStatus(message || "Buffering past candles…", "Loading Historical Data");
+    setProgress(40);
   }
-  function hideBuffering() {
-    if (!overlay) return;
-    overlay.classList.remove("buffering");
-    hide(0);
-  }
+  function hideBuffering() { hide(0); }
   function hide(delay) {
     if (!overlay) return;
-    const ms = Number.isFinite(delay) ? delay : 220;
+    const ms = Number.isFinite(delay) ? delay : 200;
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
       overlay.classList.add("hidden");
@@ -1488,9 +1516,10 @@ const LoadingOverlay = (function () {
     }, ms);
   }
   function reset() {
-    currentPct = 0; targetPct = 0; animating = false; _render();
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    setProgress(0);
+    setStatus("Initializing", "Preparing Standard Chart…");
     if (overlay) {
-      overlay.classList.remove("buffering");
       overlay.classList.remove("hidden");
       overlay.setAttribute("aria-busy", "true");
     }
@@ -4274,7 +4303,7 @@ searchResults.addEventListener("click", function (e) {
   if (!key) return;
   searchResults.classList.remove("visible");
   globalSearchInput.value = "";
-  window.open("/chart/" + encodeURIComponent(key), "_self");
+  window.open(buildChartModeUrl(key, "standard"), "_self");
 });
 
 try { currentInstrumentKey = JSON.parse(document.getElementById("instrument-key-data").textContent); } catch (error) { console.error("Unable to parse instrument key:", error); }
@@ -4404,7 +4433,7 @@ async function doSwapOption() {
   try {
     const oppKey = await findOppositeInstrumentKey(swapResolvedMeta, opp);
     if (oppKey && oppKey !== currentInstrumentKey) {
-      window.open("/chart/" + encodeURIComponent(oppKey), "_self");
+      window.open(buildChartModeUrl(oppKey, "standard"), "_self");
       return;
     }
     if (swapOptionLabel) swapOptionLabel.textContent = "Not found";
@@ -4799,9 +4828,26 @@ if (freezePriceScaleBtn) {
 // ============================================================
 // BOOTSTRAP THE CHART
 // ============================================================
+function buildChartModeUrl(key, mode) {
+  const encoded = encodeURIComponent(key || "");
+  const prefix = mode === "pro" ? "/pro-chart/" : "/chart/";
+  return `${prefix}${encoded}${window.location.search || ""}`;
+}
+function syncChartModeSwitchUi() {
+  const btn = document.getElementById("switchChartModeBtn");
+  const lbl = document.getElementById("switchChartModeLabel");
+  if (!btn) return;
+  const isPro = window.location.pathname.startsWith("/pro-chart/");
+  const target = isPro ? "standard" : "pro";
+  btn.href = currentInstrumentKey ? buildChartModeUrl(currentInstrumentKey, target) : (target === "pro" ? "/pro-chart" : "/chart");
+  if (lbl) lbl.textContent = target === "pro" ? "Pro Chart" : "Standard Chart";
+  btn.title = `Switch to ${target === "pro" ? "Pro Chart (/pro-chart/...)" : "Standard Chart (/chart/...)" }`;
+}
+
 async function bootstrapChart() {
   try {
     initTimeframeUI();
+    syncChartModeSwitchUi();
 
     LoadingOverlay.reset();
     LoadingOverlay.setProgress(6);
