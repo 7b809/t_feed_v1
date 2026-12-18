@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 from core.config import (
     TIMEZONE, MARKET_OPEN_HOUR, MARKET_OPEN_MINUTE,
-    MARKET_CLOSE_HOUR, MARKET_CLOSE_MINUTE, CANDLE_FETCH_SECOND,
+    CANDLE_FETCH_SECOND,
 )
 from core.logger import get_logger
 from repositories.isolation_repository import get_daily
@@ -32,16 +32,10 @@ def run_startup_recovery(now: datetime | None = None) -> dict:
     ohlc_due = current.replace(hour=9, minute=16, second=CANDLE_FETCH_SECOND, microsecond=0)
     isolation_due = current.replace(hour=9, minute=18, second=CANDLE_FETCH_SECOND, microsecond=0)
     market_open = current.replace(hour=MARKET_OPEN_HOUR, minute=MARKET_OPEN_MINUTE, second=0, microsecond=0)
-    market_close = current.replace(
-        hour=MARKET_CLOSE_HOUR, minute=MARKET_CLOSE_MINUTE,
-        second=CANDLE_FETCH_SECOND, microsecond=0,
-    )
 
     if current < readiness_start:
         return {"status": "before_readiness_window", "trading_date": trading_date}
 
-    # Recheck live dependencies on every intraday startup; a morning READY
-    # record may be stale after a token rotation or network interruption.
     readiness_result = run_readiness_check()
     if not readiness_result.get("ready"):
         logger.error("Startup recovery stopped: infrastructure readiness is not ready")
@@ -65,8 +59,10 @@ def run_startup_recovery(now: datetime | None = None) -> dict:
             workers = resume_feeds_from_daily_isolation()
             completed.append({"stage": "websocket_resume", "workers": workers})
 
-    if current >= market_open + timedelta(minutes=1) and current <= market_close:
-        candle_result = backfill_today_candles(current)
+    if current >= market_open + timedelta(minutes=1):
+        # Use actual time after recovery API calls, so candles completed while
+        # recovery was running are included too. The backfill caps at market close.
+        candle_result = backfill_today_candles()
         completed.append({"stage": "minute_candle_backfill", "result": candle_result})
 
     result = {

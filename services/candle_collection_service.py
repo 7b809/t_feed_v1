@@ -62,11 +62,12 @@ def backfill_today_candles(now: datetime | None = None) -> dict:
 
     Upstox History V3 returns the current day's intraday candle series. Each
     stored candle is deduplicated by candle_end, so this can safely run after
-    a restart without duplicating previously collected minutes.
+    a restart without duplicating previously collected minutes. It also works
+    after market close, using the configured close boundary as its cutoff.
     """
     current = (now or datetime.now(ZoneInfo(TIMEZONE))).astimezone(ZoneInfo(TIMEZONE))
     market_open, market_close = _market_window(current)
-    if current < market_open + timedelta(minutes=1) or current > market_close:
+    if current < market_open + timedelta(minutes=1):
         return {"status": "outside_market_window", "trading_date": current.date().isoformat()}
 
     isolation = load_isolated_instruments()
@@ -75,7 +76,10 @@ def backfill_today_candles(now: datetime | None = None) -> dict:
         return {"status": "awaiting_today_isolation", "trading_date": trading_date}
 
     instruments = _selected_instruments(isolation)
-    completed_through = current.replace(second=0, microsecond=0)
+    completed_through = min(
+        current.replace(second=0, microsecond=0),
+        market_close.replace(second=0, microsecond=0),
+    )
     saved_count = 0
     skipped_count = 0
     failed = []
@@ -121,7 +125,7 @@ def backfill_today_candles(now: datetime | None = None) -> dict:
         "skipped_count": skipped_count,
         "failed": failed,
     }
-    logger.info("Startup intraday candle backfill %s | saved=%s | failed=%s",
+    logger.info("Intraday candle backfill %s | saved=%s | failed=%s",
                 result["status"], saved_count, len(failed))
     return result
 

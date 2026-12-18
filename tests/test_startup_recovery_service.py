@@ -32,7 +32,7 @@ def test_startup_midday_runs_missing_stages_then_backfills(monkeypatch):
     monkeypatch.setattr(service, "run_isolation_stage", isolate)
     monkeypatch.setattr(service, "load_isolated_instruments", lambda: isolation if "isolation" in state else None)
     monkeypatch.setattr(service, "resume_feeds_from_daily_isolation", lambda: calls.append("resume") or [])
-    monkeypatch.setattr(service, "backfill_today_candles", lambda now: calls.append("backfill") or {"status": "completed"})
+    monkeypatch.setattr(service, "backfill_today_candles", lambda now=None: calls.append("backfill") or {"status": "completed"})
 
     result = service.run_startup_recovery(NOW)
 
