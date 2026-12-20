@@ -77,13 +77,7 @@ POST /api/webhooks/tradingview
 
 The receiver identifies the event from the JSON body: \`webhook_type=supertrend_webhook\`, \`webhook_type=xm_levels_webhook\`, or the legacy exit shape (\`exit: true\`, \`tagid\`, \`eventid\`, \`target\`). It preserves the complete original payload and adds normalized fields. The Pine Script's \`tag_id\`/\`tagid\` correlates the Supertrend, XM Levels and exit events into one signal record.
 
-Configure an optional shared secret in the server \`.env\`:
-
-\`\`\`dotenv
-TRADINGVIEW_WEBHOOK_SECRET=replace-with-a-long-random-secret
-\`\`\`
-
-When configured, set the TradingView alert webhook URL to \`https://YOUR_HOST/api/webhooks/tradingview?secret=replace-with-a-long-random-secret\`. TradingView's webhook URL supports this query-string approach; the receiver also accepts \`X-Webhook-Secret\` for clients that can send custom headers. Leave the setting blank only when the endpoint is intentionally exposed without shared-secret authentication.
+No webhook secret is required for the current testing phase. TradingView can POST directly to `https://YOUR_HOST/api/webhooks/tradingview`.
 
 Successful events are stored in MongoDB collection **\`webhook_events\`**, one document per date (\`_id=YYYY-MM-DD\`). The document's \`signals\` object is keyed by \`tag_id\`; each signal has an append-only \`events\` array, so all three event types share the same signal group. Local JSON mirrors this structure at \`storage/tradingview_webhooks/YYYY-MM-DD.json\`.
 

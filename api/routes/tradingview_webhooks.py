@@ -1,10 +1,8 @@
 """Single endpoint for all TradingView alert payloads."""
 import json
-import secrets
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from core.config import (TIMEZONE, TRADINGVIEW_WEBHOOK_SECRET,
-                         TRADINGVIEW_WEBHOOK_STORAGE_DIR)
+from core.config import TIMEZONE, TRADINGVIEW_WEBHOOK_STORAGE_DIR
 from services.tradingview_webhook_service import (
     TradingViewWebhookService, WebhookStorageError,
 )
@@ -22,17 +20,8 @@ def _service() -> TradingViewWebhookService:
 
 
 @router.post("/tradingview")
-async def receive_tradingview_webhook(
-    request: Request,
-    x_webhook_secret: str | None = Header(default=None, alias="X-Webhook-Secret"),
-):
+async def receive_tradingview_webhook(request: Request):
     """Accept supertrend, XM-levels, and legacy exit payloads at one URL."""
-    if TRADINGVIEW_WEBHOOK_SECRET and not secrets.compare_digest(
-        (x_webhook_secret or request.query_params.get("secret", "")),
-        TRADINGVIEW_WEBHOOK_SECRET
-    ):
-        raise HTTPException(status_code=401, detail="Invalid webhook secret")
-
     raw_body = await request.body()
     try:
         payload = json.loads(raw_body)
