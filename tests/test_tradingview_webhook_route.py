@@ -21,12 +21,15 @@ def make_client():
     return TestClient(app)
 
 
-def test_single_endpoint_accepts_all_payload_shapes(monkeypatch):
+def test_single_endpoint_accepts_legacy_exit_payload(monkeypatch):
     stub = StubService()
     monkeypatch.setattr(route_module, "_service", lambda: stub)
-    monkeypatch.setattr(route_module, "TRADINGVIEW_WEBHOOK_SECRET", "")
-    client = make_client()
-    response = client.post("/api/webhooks/tradingview", json={"tagid": "tag-1", "eventid": "e", "target": 1, "exit": True})
+
+    response = make_client().post(
+        "/api/webhooks/tradingview",
+        json={"tagid": "tag-1", "eventid": "e", "target": 1, "exit": True},
+    )
+
     assert response.status_code == 200
     assert stub.payload["exit"] is True
 
@@ -34,8 +37,9 @@ def test_single_endpoint_accepts_all_payload_shapes(monkeypatch):
 def test_unprocessed_payload_returns_202(monkeypatch):
     stub = StubService({"status": "unprocessed", "reason": "unknown"})
     monkeypatch.setattr(route_module, "_service", lambda: stub)
-    monkeypatch.setattr(route_module, "TRADINGVIEW_WEBHOOK_SECRET", "")
+
     response = make_client().post("/api/webhooks/tradingview", json={"unexpected": True})
+
     assert response.status_code == 202
     assert response.json()["status"] == "unprocessed"
 
@@ -43,18 +47,22 @@ def test_unprocessed_payload_returns_202(monkeypatch):
 def test_malformed_json_is_forwarded_to_quarantine_processor(monkeypatch):
     stub = StubService({"status": "unprocessed", "reason": "unsupported"})
     monkeypatch.setattr(route_module, "_service", lambda: stub)
-    monkeypatch.setattr(route_module, "TRADINGVIEW_WEBHOOK_SECRET", "")
-    response = make_client().post("/api/webhooks/tradingview", content="{not-json", headers={"content-type": "application/json"})
+
+    response = make_client().post(
+        "/api/webhooks/tradingview",
+        content="{not-json",
+        headers={"content-type": "application/json"},
+    )
+
     assert response.status_code == 202
     assert "_malformed_json" in stub.payload
 
 
-def test_shared_secret_can_be_supplied_as_tradingview_url_query_parameter(monkeypatch):
+def test_endpoint_does_not_require_shared_secret(monkeypatch):
     stub = StubService()
     monkeypatch.setattr(route_module, "_service", lambda: stub)
-    monkeypatch.setattr(route_module, "TRADINGVIEW_WEBHOOK_SECRET", "top-secret")
-    client = make_client()
-    denied = client.post("/api/webhooks/tradingview", json={})
-    allowed = client.post("/api/webhooks/tradingview?secret=top-secret", json={})
-    assert denied.status_code == 401
-    assert allowed.status_code == 200
+
+    response = make_client().post("/api/webhooks/tradingview", json={"test": True})
+
+    assert response.status_code == 200
+    assert stub.payload == {"test": True}
