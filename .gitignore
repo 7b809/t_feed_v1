@@ -15,7 +15,11 @@ htmlcov/
 venv/
 myenv/
 ENV/
-
+temp/
+ouput/
+data/
+results/
+storage/
 # Runtime
 logs/
 logs_text/
