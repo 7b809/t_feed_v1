@@ -28,5 +28,10 @@ storage/isolated/*.tmp
 storage/websockets_feed/
 storage/websockets_feed/*.tmp
 
+# Build
+build/
+dist/
+*.egg-info/
+
 # TradingView webhook event archives (runtime data; do not commit)
 storage/tradingview_webhooks/
