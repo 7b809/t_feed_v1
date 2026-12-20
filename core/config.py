@@ -41,6 +41,10 @@ MARKET_CLOSE_MINUTE = int(_env("MARKET_CLOSE_MINUTE", "40"))
 CANDLE_FETCH_SECOND = 10
 CANDLE_INTERVAL = "I1"
 
+# TradingView webhook ingestion. One endpoint routes events by payload shape.
+TRADINGVIEW_WEBHOOK_SECRET = _env("TRADINGVIEW_WEBHOOK_SECRET")
+TRADINGVIEW_WEBHOOK_STORAGE_DIR = PROJECT_ROOT / "storage"
+
 # Scheduled daily backup of storage/ to MEGA.
 MEGA_ENABLED = _bool("MEGA_ENABLED", "true")
 MEGA_EMAIL = _env("MEGA_EMAIL")

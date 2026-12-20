@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from api.routes.health import router as health_router
+from api.routes.tradingview_webhooks import router as tradingview_webhook_router
 from core.config import (APP_ENV, APP_NAME, PROJECT_ROOT, TIMEZONE, MEGA_ENABLED,
     MEGA_EMAIL, MEGA_PASSWORD, MEGA_BACKUP_ROOT, MEGA_BACKUP_RETENTION,
     MEGA_BACKUP_STAGING_DIR, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)
@@ -63,8 +64,9 @@ async def lifespan(_: FastAPI):
         logger.info("%s stopped", APP_NAME)
 
 
-app = FastAPI(title=APP_NAME, version="0.4.0", lifespan=lifespan)
+app = FastAPI(title=APP_NAME, version="0.5.0", lifespan=lifespan)
 app.include_router(health_router)
+app.include_router(tradingview_webhook_router)
 
 
 @app.get("/", tags=["system"])
