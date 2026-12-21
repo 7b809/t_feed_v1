@@ -54,6 +54,25 @@ def _valid_date(value: Any) -> str | None:
     return value
 
 
+def _calculate_pair_monitor_target(entry_price: Any) -> float | None:
+    """Mirror Pine f_calcExitTargetBase() for Pair Monitor entry prices."""
+    if entry_price is None:
+        return None
+    if isinstance(entry_price, bool):
+        raise WebhookValidationError("pair monitor entry_price must be numeric or null")
+    try:
+        price = float(entry_price)
+    except (TypeError, ValueError):
+        raise WebhookValidationError("pair monitor entry_price must be numeric or null")
+    if not __import__("math").isfinite(price):
+        raise WebhookValidationError("pair monitor entry_price must be finite")
+    if price <= 120.0:
+        return price + 40.0
+    if price <= 200.0:
+        return price + 50.0
+    return price + 60.0
+
+
 def _date_from_tag(tag_id: Any) -> str | None:
     if not isinstance(tag_id, str):
         return None
@@ -157,6 +176,7 @@ def normalize_payload(payload: Mapping[str, Any], received_at: datetime | None =
             "pe_ltp": payload.get("pe_ltp"),
             "confirmed_price": payload.get("confirmed_price"),
             "entry_price": payload.get("entry_price"),
+            "calculated_target": _calculate_pair_monitor_target(payload.get("entry_price")),
             "entry_hit_ist": payload.get("entry_hit_ist"),
             "is_valid": str(payload.get("is_valid")).lower(),
         }
