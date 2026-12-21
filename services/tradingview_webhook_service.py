@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -64,7 +65,7 @@ def _calculate_pair_monitor_target(entry_price: Any) -> float | None:
         price = float(entry_price)
     except (TypeError, ValueError):
         raise WebhookValidationError("pair monitor entry_price must be numeric or null")
-    if not __import__("math").isfinite(price):
+    if not math.isfinite(price):
         raise WebhookValidationError("pair monitor entry_price must be finite")
     if price <= 120.0:
         return price + 40.0
