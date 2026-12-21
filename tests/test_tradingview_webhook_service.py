@@ -220,7 +220,54 @@ def test_normalizes_new_pair_monitor_signal_without_changing_legacy_shapes():
     assert event["normalized"]["ce_signal"] == "BUY"
     assert event["normalized"]["pe_signal"] == "SELL"
     assert event["normalized"]["entry_hit_ist"] is None
+    assert event["normalized"]["calculated_target"] == 145.5
     assert event["payload"]["pair"] == "CE_BUY+PE_SELL"
+
+
+@pytest.mark.parametrize(
+    ("entry_price", "expected_target"),
+    [
+        (105.5, 145.5),
+        (120.0, 160.0),
+        (120.01, 170.01),
+        (200.0, 250.0),
+        (200.01, 260.01),
+        (None, None),
+        ("105.5", 145.5),
+    ],
+)
+def test_pair_monitor_calculated_target_matches_pine_thresholds(entry_price, expected_target):
+    payload = pair_monitor_payload()
+    payload["entry_price"] = entry_price
+
+    event = normalize_payload(payload)
+
+    assert event["normalized"]["calculated_target"] == expected_target
+
+
+def test_pair_monitor_calculated_target_is_saved_in_mongodb_and_local_archive(service):
+    payload = pair_monitor_payload()
+    payload["entry_price"] = 105.5
+
+    result = service.ingest(payload)
+
+    mongo_doc = service.db["webhook_events"].docs["2026-12-21"]
+    mongo_event = mongo_doc["signals"][result["tag_id"]]["events"][0]
+    assert mongo_event["normalized"]["entry_price"] == 105.5
+    assert mongo_event["normalized"]["calculated_target"] == 145.5
+
+    local_path = service.storage_dir / "tradingview_webhooks" / "2026-12-21.json"
+    local_doc = json.loads(local_path.read_text())
+    local_event = local_doc["signals"][result["tag_id"]]["events"][0]
+    assert local_event["normalized"]["calculated_target"] == 145.5
+
+
+def test_pair_monitor_rejects_non_numeric_or_non_finite_entry_price():
+    for invalid_price in ("not-a-price", float("nan"), float("inf"), True):
+        payload = pair_monitor_payload()
+        payload["entry_price"] = invalid_price
+        with pytest.raises(WebhookValidationError):
+            normalize_payload(payload)
 
 
 def test_pair_monitor_no_match_is_processed_as_daily_event(service):
