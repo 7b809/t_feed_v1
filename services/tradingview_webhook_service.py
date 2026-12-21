@@ -74,6 +74,9 @@ def normalize_payload(payload: Mapping[str, Any], received_at: datetime | None =
         received = received.replace(tzinfo=timezone.utc)
     received_text = received.astimezone(timezone.utc).isoformat()
     webhook_type = payload.get("webhook_type")
+    meta = payload.get("meta") if isinstance(payload.get("meta"), Mapping) else {}
+    tag_id = None
+    storage_bucket = "processed"
 
     if webhook_type == "supertrend_webhook":
         event_type = "supertrend"
@@ -84,18 +87,75 @@ def normalize_payload(payload: Mapping[str, Any], received_at: datetime | None =
     elif payload.get("exit") is True:
         event_type = "exit"
         tag_id = payload.get("tagid")
+    elif "is_valid" in payload and "datetime_ist" in payload and "date" in payload:
+        validity = str(payload.get("is_valid")).strip().lower()
+        if validity not in {"yes", "no"}:
+            raise WebhookValidationError("pair monitor is_valid must be 'yes' or 'no'")
+        event_type = "pair_monitor_signal" if validity == "yes" else "pair_monitor_no_match"
+        storage_bucket = "processed" if validity == "yes" else "processed_events"
     else:
         raise WebhookValidationError("unsupported webhook payload shape")
 
-    if not isinstance(tag_id, str) or not _TAG_RE.fullmatch(tag_id):
-        raise WebhookValidationError("missing or invalid tag_id/tagid")
+    if event_type in {"supertrend", "xm_levels", "exit"}:
+        if not isinstance(tag_id, str) or not _TAG_RE.fullmatch(tag_id):
+            raise WebhookValidationError("missing or invalid tag_id/tagid")
 
-    meta = payload.get("meta") if isinstance(payload.get("meta"), Mapping) else {}
-    event_date = _valid_date(meta.get("date")) or _date_from_tag(tag_id)
-    if event_date is None:
-        event_date = received.astimezone(ZoneInfo(timezone_name)).date().isoformat()
+    event_date = (
+        _valid_date(payload.get("date")) if event_type.startswith("pair_monitor")
+        else _valid_date(meta.get("date")) or _date_from_tag(tag_id)
+    )
+    event_date = event_date or received.astimezone(ZoneInfo(timezone_name)).date().isoformat()
 
-    if event_type == "supertrend":
+    if event_type.startswith("pair_monitor"):
+        datetime_ist = payload.get("datetime_ist")
+        if not isinstance(datetime_ist, str) or not datetime_ist.strip():
+            raise WebhookValidationError("pair monitor payload requires datetime_ist")
+        if _valid_date(payload.get("date")) is None:
+            raise WebhookValidationError("pair monitor payload requires a valid date")
+        if event_type == "pair_monitor_signal":
+            required = ("strike", "ce_symbol", "pe_symbol", "ce_signal", "pe_signal", "pair")
+            missing = [key for key in required if payload.get(key) in (None, "")]
+            if missing:
+                raise WebhookValidationError("valid pair monitor payload missing: " + ", ".join(missing))
+            if payload.get("pair") not in {"CE_BUY+PE_SELL", "PE_BUY+CE_SELL"}:
+                raise WebhookValidationError("pair monitor pair value is unsupported")
+            if payload.get("ce_signal") not in {"BUY", "SELL"} or payload.get("pe_signal") not in {"BUY", "SELL"}:
+                raise WebhookValidationError("pair monitor CE/PE signals must be BUY or SELL")
+            try:
+                strike = int(payload["strike"])
+            except (TypeError, ValueError):
+                raise WebhookValidationError("pair monitor strike must be an integer")
+            if strike <= 0:
+                raise WebhookValidationError("pair monitor strike must be positive")
+            try:
+                signal_dt = datetime.strptime(datetime_ist.replace(" IST", ""), "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                raise WebhookValidationError("datetime_ist must use YYYY-MM-DD HH:MM:SS IST")
+            pair_slug = "CE_BUY_PE_SELL" if payload["pair"] == "CE_BUY+PE_SELL" else "PE_BUY_CE_SELL"
+            tag_id = f"{event_date.replace('-', '')}-{signal_dt.strftime('%H%M%S')}-{strike}-{pair_slug}"
+            if not _TAG_RE.fullmatch(tag_id):
+                raise WebhookValidationError("generated pair monitor tag_id is invalid")
+        else:
+            tag_id = None
+        normalized = {
+            "date": event_date,
+            "datetime_ist": datetime_ist,
+            "nifty_ltp": payload.get("nifty_ltp"),
+            "strike": payload.get("strike"),
+            "ce_symbol": payload.get("ce_symbol"),
+            "pe_symbol": payload.get("pe_symbol"),
+            "ce_signal": payload.get("ce_signal"),
+            "pe_signal": payload.get("pe_signal"),
+            "pair": payload.get("pair"),
+            "ce_ltp": payload.get("ce_ltp"),
+            "pe_ltp": payload.get("pe_ltp"),
+            "confirmed_price": payload.get("confirmed_price"),
+            "entry_price": payload.get("entry_price"),
+            "entry_hit_ist": payload.get("entry_hit_ist"),
+            "is_valid": str(payload.get("is_valid")).lower(),
+        }
+        indicator = str(payload.get("indicator") or "adv_supertrend_pair_monitor")
+    elif event_type == "supertrend":
         if not isinstance(payload.get("signal_event"), str) or not payload.get("signal_event"):
             raise WebhookValidationError("supertrend payload requires signal_event")
         normalized = {
@@ -144,6 +204,7 @@ def normalize_payload(payload: Mapping[str, Any], received_at: datetime | None =
         "tag_id": tag_id,
         "date": event_date,
         "received_at": received_text,
+        "storage_bucket": storage_bucket,
         "normalized": normalized,
         "payload": _json_safe(payload),
     }
@@ -217,8 +278,8 @@ class TradingViewWebhookService:
             "date": date,
             "timezone": self.timezone_name,
             "source": "tradingview",
-            ("signals" if bucket == "processed" else "events"):
-                ({} if bucket == "processed" else []),
+            "signals": {},
+            "events": [],
         }
         collection.update_one(
             {"_id": date},
@@ -287,7 +348,8 @@ class TradingViewWebhookService:
                 raise
             return {"status": "unprocessed", "reason": failed["reason"], **persisted}
 
-        persisted = self._persist("processed", "webhook_events", event)
+        bucket = event.get("storage_bucket", "processed")
+        persisted = self._persist(bucket, "webhook_events", event)
         return {
             "status": "processed",
             "event_type": event["event_type"],
