@@ -48,7 +48,12 @@ class FakeCollection:
             parts = key.split(".")
             value = doc
             for part in parts:
-                value = value.get(part) if isinstance(value, dict) else None
+                if isinstance(value, dict):
+                    value = value.get(part)
+                elif isinstance(value, list):
+                    value = [item.get(part) for item in value if isinstance(item, dict)]
+                else:
+                    value = None
             if isinstance(value, list):
                 if expected not in value:
                     return None
@@ -184,3 +189,67 @@ def test_local_archive_survives_mongodb_failure(tmp_path, supertrend_payload):
     path = tmp_path / "tradingview_webhooks" / "2026-12-20.json"
     assert path.exists()
     assert len(json.loads(path.read_text())["signals"][supertrend_payload["tag_id"]]["events"]) == 1
+
+
+
+def pair_monitor_payload(is_valid="yes"):
+    return {
+        "date": "2026-12-21",
+        "datetime_ist": "2026-12-21 09:20:15 IST",
+        "nifty_ltp": 26100.5,
+        "strike": 26000 if is_valid == "yes" else None,
+        "ce_symbol": "NSE:NIFTY261222C26000" if is_valid == "yes" else None,
+        "pe_symbol": "NSE:NIFTY261222P26000" if is_valid == "yes" else None,
+        "ce_signal": "BUY" if is_valid == "yes" else None,
+        "pe_signal": "SELL" if is_valid == "yes" else None,
+        "pair": "CE_BUY+PE_SELL" if is_valid == "yes" else None,
+        "ce_ltp": 120.5 if is_valid == "yes" else None,
+        "pe_ltp": 110.5 if is_valid == "yes" else None,
+        "confirmed_price": 120.5 if is_valid == "yes" else None,
+        "entry_price": 105.5 if is_valid == "yes" else None,
+        "entry_hit_ist": None,
+        "is_valid": is_valid,
+    }
+
+
+def test_normalizes_new_pair_monitor_signal_without_changing_legacy_shapes():
+    event = normalize_payload(pair_monitor_payload())
+    assert event["event_type"] == "pair_monitor_signal"
+    assert event["tag_id"] == "20261221-092015-26000-CE_BUY_PE_SELL"
+    assert event["date"] == "2026-12-21"
+    assert event["normalized"]["ce_signal"] == "BUY"
+    assert event["normalized"]["pe_signal"] == "SELL"
+    assert event["normalized"]["entry_hit_ist"] is None
+    assert event["payload"]["pair"] == "CE_BUY+PE_SELL"
+
+
+def test_pair_monitor_no_match_is_processed_as_daily_event(service):
+    payload = pair_monitor_payload("no")
+    result = service.ingest(payload)
+    assert result["status"] == "processed"
+    assert result["event_type"] == "pair_monitor_no_match"
+    assert result["tag_id"] is None
+    doc = service.db["webhook_events"].docs["2026-12-21"]
+    assert len(doc["events"]) == 1
+    assert doc["events"][0]["normalized"]["is_valid"] == "no"
+    assert "signals" in doc
+
+
+def test_pair_monitor_signal_duplicate_is_idempotent(service):
+    payload = pair_monitor_payload()
+    first = service.ingest(payload)
+    second = service.ingest(payload)
+    assert first["event_id"] == second["event_id"]
+    doc = service.db["webhook_events"].docs["2026-12-21"]
+    assert len(doc["signals"][first["tag_id"]]["events"]) == 1
+
+
+def test_pair_monitor_rejects_invalid_validity_or_missing_signal_fields():
+    payload = pair_monitor_payload()
+    payload["is_valid"] = "maybe"
+    with pytest.raises(WebhookValidationError):
+        normalize_payload(payload)
+    payload = pair_monitor_payload()
+    payload["strike"] = None
+    with pytest.raises(WebhookValidationError):
+        normalize_payload(payload)
