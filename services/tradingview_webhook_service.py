@@ -65,7 +65,7 @@ def _date_from_tag(tag_id: Any) -> str | None:
 
 def normalize_payload(payload: Mapping[str, Any], received_at: datetime | None = None,
                        timezone_name: str = "Asia/Kolkata") -> dict[str, Any]:
-    """Identify one of the three Pine Script payload shapes and normalize it."""
+    """Identify supported Pine payload shapes and normalize them for persistence."""
     if not isinstance(payload, Mapping):
         raise WebhookValidationError("JSON payload must be an object")
 
@@ -121,6 +121,12 @@ def normalize_payload(payload: Mapping[str, Any], received_at: datetime | None =
                 raise WebhookValidationError("pair monitor pair value is unsupported")
             if payload.get("ce_signal") not in {"BUY", "SELL"} or payload.get("pe_signal") not in {"BUY", "SELL"}:
                 raise WebhookValidationError("pair monitor CE/PE signals must be BUY or SELL")
+            expected_signals = (
+                ("BUY", "SELL") if payload["pair"] == "CE_BUY+PE_SELL"
+                else ("SELL", "BUY")
+            )
+            if (payload["ce_signal"], payload["pe_signal"]) != expected_signals:
+                raise WebhookValidationError("pair monitor signals do not match pair value")
             try:
                 strike = int(payload["strike"])
             except (TypeError, ValueError):
